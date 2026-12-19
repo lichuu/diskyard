@@ -494,6 +494,7 @@ func (m *placementMover) moveOne(ctx context.Context, src, dst *placementSide, c
 
 	m.at("before journal copied")
 	rec, err = m.journal.Advance(rec.OpID, PhaseCopied, func(r *HandoffRecord) {
+		r.SourceChangeTime = cp.Source.Ctime.Nano()
 		r.Staged = handoffIDFrom(cp.Staged)
 		r.SHA256 = cp.SHA256
 	})
@@ -637,7 +638,11 @@ func (m *placementMover) retire(ctx context.Context, rec HandoffRecord, src *pla
 	if err != nil {
 		return rec, "", fmt.Errorf("cannot read the original of %s again: %w", rec.RelPath, err)
 	}
-	if hex.EncodeToString(sum) != rec.SHA256 {
+	var after unix.Stat_t
+	if err := unix.Fstat(fd, &after); err != nil {
+		return rec, "", err
+	}
+	if after.Ctim != st.Ctim || (rec.SourceChangeTime != 0 && after.Ctim.Nano() != rec.SourceChangeTime) || hex.EncodeToString(sum) != rec.SHA256 {
 		return rec, changed, nil
 	}
 	if err := unix.Renameat2(parent, base, src.recovery, rec.OpID, unix.RENAME_NOREPLACE); err != nil {

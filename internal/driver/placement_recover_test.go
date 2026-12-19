@@ -364,3 +364,25 @@ func TestPlacementRunClearsTheNote(t *testing.T) {
 	}
 	f.settled(t)
 }
+
+// The published file has the old permissions if someone changed the
+// original while the agent was down. Matching content alone is insufficient.
+func TestPlacementRecoverKeepsChangedPermissions(t *testing.T) {
+	const rel = "done/2026/photos/a.raw"
+	f := newMoveFixture(t)
+	if _, _, crashed := f.run(crashAt("after journal published", 1)); crashed == nil {
+		t.Fatal("never reached publish")
+	}
+	src := filepath.Join(f.primary, rel)
+	if err := os.Chmod(src, 0400); err != nil {
+		t.Fatal(err)
+	}
+	r := f.restart(t, exclusiveCheck)
+	if r.Finished != 0 || len(r.Unresolved) != 1 || f.handoffsLeft(t) != 1 {
+		t.Fatalf("reconciliation silently retired the changed original: %+v", r)
+	}
+	if st, err := os.Stat(src); err != nil || st.Mode().Perm() != 0400 {
+		t.Fatalf("lost source permissions: %v %v", st, err)
+	}
+	checkFile(t, filepath.Join(f.secondary, rel), f.want[rel], "published copy")
+}

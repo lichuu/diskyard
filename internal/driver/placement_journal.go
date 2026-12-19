@@ -110,6 +110,10 @@ type HandoffRecord struct {
 	Recovery HandoffFileID `json:"recovery"` // the original after retirement
 	SHA256   string        `json:"sha256"`   // of the source and the staged copy
 
+	// chmod, chown and xattr changes leave size and mtime intact. Compare
+	// ctime until retirement only, because the rename itself changes it.
+	SourceChangeTime int64 `json:"sourceCtimeNs,omitempty"`
+
 	// The lasting identity (UUID) of the two filesystems. Device numbers are
 	// given out anew at every boot, and a recovery copy kept for parity
 	// outlives one: placementMover.rebase.
