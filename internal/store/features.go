@@ -242,16 +242,52 @@ func (s *Store) ListAlerts(ctx context.Context, includeResolved bool) ([]domain.
 
 // --- SQLite Time-Series Metrics (replaces v1's 10MB gzipped-JSON RRD) ---
 
+const insertMetricSQL = `INSERT INTO metrics(ts, tier, series, mean, max, samples) VALUES(?, ?, ?, ?, ?, 1)
+ ON CONFLICT(tier, series, ts) DO UPDATE SET
+   mean=(mean*samples + excluded.mean)/(samples + 1),
+   samples=samples + 1,
+   max=MAX(max, excluded.max)`
+
 func (s *Store) InsertMetric(ctx context.Context, ts int64, tier, series string, mean, maxVal float64) error {
-	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO metrics(ts, tier, series, mean, max, samples) VALUES(?, ?, ?, ?, ?, 1)
-		 ON CONFLICT(tier, series, ts) DO UPDATE SET
-		   mean=(mean*samples + excluded.mean)/(samples + 1),
-		   samples=samples + 1,
-		   max=MAX(max, excluded.max)`,
-		ts, tier, series, mean, maxVal,
-	)
+	_, err := s.db.ExecContext(ctx, insertMetricSQL, ts, tier, series, mean, maxVal)
 	return err
+}
+
+type MetricSample struct {
+	At     time.Time
+	Series string
+	Value  float64
+}
+
+// InsertMetricSamples commits a batch and its rollups together. A failed
+// write leaves all tiers at the previous sample.
+func (s *Store) InsertMetricSamples(ctx context.Context, samples []MetricSample) error {
+	if len(samples) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmt, err := tx.PrepareContext(ctx, insertMetricSQL)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	tiers := [...]struct {
+		name  string
+		width time.Duration
+	}{{"raw", 15 * time.Second}, {"hourly", time.Hour}, {"daily", 24 * time.Hour}}
+	for _, sample := range samples {
+		for _, tier := range tiers {
+			ts := sample.At.Truncate(tier.width).Unix()
+			if _, err := stmt.ExecContext(ctx, ts, tier.name, sample.Series, sample.Value, sample.Value); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) QueryMetrics(ctx context.Context, tier string, sinceUnix int64) (map[string][]domain.MetricPoint, error) {

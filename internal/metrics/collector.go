@@ -44,7 +44,7 @@ type Collector struct {
 	hasNet         bool
 	lastPoolSample time.Time
 	lastSnap       map[string]float64
-	stopCh         chan struct{}
+	cancel         context.CancelFunc
 	doneCh         chan struct{}
 }
 
@@ -83,23 +83,28 @@ func NewCollector(st *store.Store, host driver.Host, mock bool) *Collector {
 
 func (c *Collector) Start(ctx context.Context) {
 	c.mu.Lock()
-	if c.stopCh != nil {
+	if c.cancel != nil {
 		c.mu.Unlock()
 		return
 	}
-	stopCh := make(chan struct{})
+	ctx, cancel := context.WithCancel(ctx)
 	doneCh := make(chan struct{})
-	c.stopCh = stopCh
+	c.cancel = cancel
 	c.doneCh = doneCh
 	c.mu.Unlock()
 
 	if c.mock {
 		c.seedMockHistory(ctx)
+		c.sampleOnce(ctx, time.Now().UTC())
 	}
-	c.sampleOnce(ctx, time.Now().UTC())
 
 	go func() {
 		defer close(doneCh)
+		defer cancel()
+		// A slow storage agent must not delay the first HTTP request.
+		if !c.mock && ctx.Err() == nil {
+			c.sampleOnce(ctx, time.Now().UTC())
+		}
 		tick := time.NewTicker(15 * time.Second)
 		prune := time.NewTicker(1 * time.Hour)
 		defer tick.Stop()
@@ -108,12 +113,10 @@ func (c *Collector) Start(ctx context.Context) {
 			select {
 			case <-ctx.Done():
 				return
-			case <-stopCh:
-				return
 			case t := <-tick.C:
-				c.sampleOnce(context.Background(), t.UTC())
+				c.sampleOnce(ctx, t.UTC())
 			case t := <-prune.C:
-				_ = c.store.PruneOldMetrics(context.Background(), t.UTC())
+				_ = c.store.PruneOldMetrics(ctx, t.UTC())
 			}
 		}
 	}()
@@ -121,13 +124,16 @@ func (c *Collector) Start(ctx context.Context) {
 
 func (c *Collector) Stop() {
 	c.mu.Lock()
-	ch := c.stopCh
-	done := c.doneCh
-	c.stopCh = nil
+	cancel, done := c.cancel, c.doneCh
 	c.mu.Unlock()
-	if ch != nil {
-		close(ch)
+	if cancel != nil {
+		cancel()
 		<-done
+		c.mu.Lock()
+		if c.doneCh == done {
+			c.cancel, c.doneCh = nil, nil
+		}
+		c.mu.Unlock()
 	}
 }
 
@@ -143,6 +149,7 @@ func (c *Collector) seedMockHistory(ctx context.Context) {
 			disks = stor.Disks
 		}
 	}
+	var batch metricBatch
 	for i := 30; i >= 1; i-- {
 		ts := now.Add(-time.Duration(i) * 2 * time.Minute)
 		phase := float64(i) * 0.35
@@ -150,16 +157,17 @@ func (c *Collector) seedMockHistory(ctx context.Context) {
 		mem := 42 + 4*math.Sin(phase*0.5)
 		diskMB := math.Max(0.5, 22+18*math.Sin(phase*1.3))
 		netMB := math.Max(0.2, 8+7*math.Cos(phase*0.9))
-		c.writePoint(ctx, ts, "cpu_pct", cpu)
-		c.writePoint(ctx, ts, "mem_pct", mem)
-		c.writePoint(ctx, ts, "disk_mbps", diskMB)
-		c.writePoint(ctx, ts, "net_mbps", netMB)
+		batch.add(ts, "cpu_pct", cpu)
+		batch.add(ts, "mem_pct", mem)
+		batch.add(ts, "disk_mbps", diskMB)
+		batch.add(ts, "net_mbps", netMB)
 		for n, d := range disks {
 			if d.TempC != nil {
-				c.writePoint(ctx, ts, DiskTempSeries(d), float64(*d.TempC)+math.Round(2*math.Sin(phase*0.6+float64(n))))
+				batch.add(ts, DiskTempSeries(d), float64(*d.TempC)+math.Round(2*math.Sin(phase*0.6+float64(n))))
 			}
 		}
 	}
+	_ = c.store.InsertMetricSamples(ctx, batch)
 }
 
 func (c *Collector) sampleOnce(ctx context.Context, now time.Time) {
@@ -176,10 +184,12 @@ func (c *Collector) sampleOnce(ctx context.Context, now time.Time) {
 		diskMB = c.readDiskMBps(now)
 		netMB = c.readNetMBps(now)
 	}
-	c.writePoint(ctx, now, "cpu_pct", cpu)
-	c.writePoint(ctx, now, "mem_pct", mem)
-	c.writePoint(ctx, now, "disk_mbps", diskMB)
-	c.writePoint(ctx, now, "net_mbps", netMB)
+	var batch metricBatch
+	batch.add(now, "cpu_pct", cpu)
+	batch.add(now, "mem_pct", mem)
+	batch.add(now, "disk_mbps", diskMB)
+	batch.add(now, "net_mbps", netMB)
+	c.writeBatch(ctx, batch)
 	c.samplePoolsIfDue(ctx, now)
 }
 
@@ -188,7 +198,7 @@ func (c *Collector) samplePoolsIfDue(ctx context.Context, now time.Time) {
 		return
 	}
 	c.mu.Lock()
-	if !c.lastPoolSample.IsZero() && now.Sub(c.lastPoolSample) < 5*time.Minute {
+	if elapsed := now.Sub(c.lastPoolSample); !c.lastPoolSample.IsZero() && elapsed >= 0 && elapsed < 5*time.Minute {
 		c.mu.Unlock()
 		return
 	}
@@ -199,9 +209,10 @@ func (c *Collector) samplePoolsIfDue(ctx context.Context, now time.Time) {
 	if err != nil {
 		return
 	}
+	var batch metricBatch
 	for _, d := range stor.Disks {
 		if d.TempC != nil {
-			c.writePoint(ctx, now, DiskTempSeries(d), float64(*d.TempC))
+			batch.add(now, DiskTempSeries(d), float64(*d.TempC))
 		}
 	}
 	var totalSize, totalUsed int64
@@ -210,17 +221,24 @@ func (c *Collector) samplePoolsIfDue(ctx context.Context, now time.Time) {
 			continue
 		}
 		pct := clampPct(100.0 * float64(p.UsedBytes) / float64(p.SizeBytes))
-		c.writePoint(ctx, now, fmt.Sprintf("pool_used_pct:%s:%s", p.Kind, p.Name), pct)
+		batch.add(now, fmt.Sprintf("pool_used_pct:%s:%s", p.Kind, p.Name), pct)
 		// The bytes too: a pool that gets a bigger or another disk changes its
 		// percent without a file being written, and the Overview charts bytes.
-		c.writePoint(ctx, now, fmt.Sprintf("pool_used_bytes:%s:%s", p.Kind, p.Name), float64(p.UsedBytes))
+		batch.add(now, fmt.Sprintf("pool_used_bytes:%s:%s", p.Kind, p.Name), float64(p.UsedBytes))
 		totalSize += p.SizeBytes
 		totalUsed += p.UsedBytes
 	}
 	if totalSize > 0 {
 		aggPct := clampPct(100.0 * float64(totalUsed) / float64(totalSize))
-		c.writePoint(ctx, now, "storage_used_pct", aggPct)
+		batch.add(now, "storage_used_pct", aggPct)
+	} else {
+		// A successful inspection with no measurable pools supersedes the
+		// previous gauge. Its historical points still belong in the store.
+		c.mu.Lock()
+		delete(c.lastSnap, "storage_used_pct")
+		c.mu.Unlock()
 	}
+	c.writeBatch(ctx, batch)
 }
 
 // DiskTempSeries names a disk's temperature history. It goes by serial number:
@@ -242,16 +260,23 @@ func clampPct(v float64) float64 {
 	return v
 }
 
-func (c *Collector) writePoint(ctx context.Context, now time.Time, series string, val float64) {
+type metricBatch []store.MetricSample
+
+func (batch *metricBatch) add(at time.Time, series string, value float64) {
+	*batch = append(*batch, store.MetricSample{At: at, Series: series, Value: value})
+}
+
+func (c *Collector) writeBatch(ctx context.Context, batch metricBatch) {
+	// Prometheus gets individual pools and disks from a fresh inspection.
+	// Keep only host gauges here so removed disks do not accumulate.
 	c.mu.Lock()
-	c.lastSnap[series] = val
+	for _, sample := range batch {
+		if _, ok := sampledHelp[sample.Series]; ok {
+			c.lastSnap[sample.Series] = sample.Value
+		}
+	}
 	c.mu.Unlock()
-	rawTS := now.Truncate(15 * time.Second).Unix()
-	hourTS := now.Truncate(time.Hour).Unix()
-	dayTS := now.Truncate(24 * time.Hour).Unix()
-	_ = c.store.InsertMetric(ctx, rawTS, "raw", series, val, val)
-	_ = c.store.InsertMetric(ctx, hourTS, "hourly", series, val, val)
-	_ = c.store.InsertMetric(ctx, dayTS, "daily", series, val, val)
+	_ = c.store.InsertMetricSamples(ctx, batch)
 }
 
 func (c *Collector) Query(ctx context.Context, rangeKey string) (domain.MetricsHistory, error) {

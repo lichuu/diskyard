@@ -179,6 +179,34 @@ func TestPruneOldMetrics(t *testing.T) {
 	}
 }
 
+func TestCollectorDoesNotCommitPartialRollups(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "db.sqlite")
+	st, err := store.Open(path, filepath.Join(dir, "master.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	db, err := store.OpenRawForTest(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TRIGGER reject_daily BEFORE INSERT ON metrics
+		WHEN NEW.tier = 'daily' BEGIN SELECT RAISE(ABORT, 'write failed'); END`); err != nil {
+		t.Fatal(err)
+	}
+	col := metrics.NewCollector(st, nil, true)
+	col.SampleOnceForTest(ctx, time.Now().UTC())
+	for _, tier := range []string{"raw", "hourly", "daily"} {
+		got, err := st.QueryMetrics(ctx, tier, 0)
+		if err != nil || len(got) != 0 {
+			t.Fatalf("partial %s sample after failed rollup: %v, %v", tier, got, err)
+		}
+	}
+}
+
 func TestCollectorRollupsAndPrometheusExposition(t *testing.T) {
 	st := openTestStore(t)
 	host := driver.NewMock()
@@ -396,6 +424,34 @@ func (s *stubStorageHost) InspectStorage(_ context.Context) (domain.StorageRepor
 		return domain.StorageReport{}, s.err
 	}
 	return s.report, nil
+}
+
+func TestPoolSampleReflectsClockRollbackAndLastPoolRemoval(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	host := &stubStorageHost{MockHost: driver.NewMock()}
+	host.report.Pools = []domain.Pool{{Kind: "zfs", Name: "tank", SizeBytes: 100, UsedBytes: 50}}
+	col := metrics.NewCollector(st, host, true)
+	now := time.Now().UTC().Truncate(15 * time.Second)
+	col.SampleOnceForTest(ctx, now)
+
+	// An NTP correction after boot must not suppress the next sample.
+	now = now.Add(-time.Hour)
+	host.report.Pools[0].UsedBytes = 60
+	col.SampleOnceForTest(ctx, now)
+	if !strings.Contains(col.RenderPrometheus(ctx), "diskyard_storage_used_pct 60.00") {
+		t.Error("clock rollback left the old pool utilization in place")
+	}
+
+	host.report.Pools = nil
+	col.SampleOnceForTest(ctx, now.Add(2*time.Hour))
+	if strings.Contains(col.RenderPrometheus(ctx), "diskyard_storage_used_pct") {
+		t.Error("still reporting utilization after the last pool disappeared")
+	}
+	history, err := st.QueryMetrics(ctx, "raw", now.Unix()-1)
+	if err != nil || len(history["storage_used_pct"]) != 2 {
+		t.Fatalf("expected both historical samples, got %v, %v", history["storage_used_pct"], err)
+	}
 }
 
 func TestHistoricalPoolUtilizationAndLongQueryRanges(t *testing.T) {
@@ -1040,4 +1096,43 @@ func TestPrometheusBuildInfo(t *testing.T) {
 	}
 	var nilCol *metrics.Collector
 	nilCol.Attach("2.1.0", nil) // a server without metrics
+}
+
+type waitingInventory struct {
+	driver.Host
+	started chan struct{}
+}
+
+func (h waitingInventory) InspectStorage(ctx context.Context) (domain.StorageReport, error) {
+	close(h.started)
+	<-ctx.Done()
+	return domain.StorageReport{}, ctx.Err()
+}
+
+func TestCollectorDoesNotBlockServingOrStoppingOnInventory(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	h := waitingInventory{Host: driver.NewMock(), started: make(chan struct{})}
+	col := metrics.NewCollector(openTestStore(t), h, false)
+	started := make(chan struct{})
+	go func() { col.Start(ctx); close(started) }()
+	select {
+	case <-h.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("no inventory started")
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Error("startup blocked on inventory")
+	}
+	stopped := make(chan struct{})
+	go func() { col.Stop(); close(stopped) }()
+	select {
+	case <-stopped:
+	case <-time.After(time.Second):
+		cancel()
+		<-stopped
+		t.Error("stop did not cancel the pending inventory")
+	}
 }

@@ -131,21 +131,13 @@ func (c *Collector) RenderPrometheus(ctx context.Context) string {
 	}
 	w.family("diskyard_build_info", "Always 1; the version label is the running diskyard.", one("1", "version", version))
 
-	// Per-pool and per-disk samples are labelled families further down, from
-	// the storage report.
 	keys := make([]string, 0, len(snap))
 	for k := range snap {
-		if !strings.HasPrefix(k, "pool_used_pct:") && !strings.HasPrefix(k, "pool_used_bytes:") && !strings.HasPrefix(k, "disk_temp_c:") {
-			keys = append(keys, k)
-		}
+		keys = append(keys, k)
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
-		help := sampledHelp[k]
-		if help == "" {
-			help = "The last sampled " + k + "."
-		}
-		w.family("diskyard_"+k, help, one(fmt.Sprintf("%.2f", snap[k])))
+		w.family("diskyard_"+k, sampledHelp[k], one(fmt.Sprintf("%.2f", snap[k])))
 	}
 
 	if shares, err := c.store.ListShares(ctx); err == nil {
