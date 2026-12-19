@@ -122,3 +122,52 @@ func TestUpdateJobKeepsScheduleUnlessGiven(t *testing.T) {
 		t.Fatalf("cleared schedule: %+v err=%v, %d scheduled", j, err, entries())
 	}
 }
+
+// A CLI edit can land before the web scheduler's next refresh. Fire the
+// old cron callback directly to exercise that window without waiting.
+func TestScheduleRechecksCurrentJob(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(":memory:", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	j := domain.Job{ID: "night", Name: "night", Kind: "backup.restic", Spec: []byte(`{"paths":["/srv/media"],"repo":"local"}`), Enabled: true, Schedule: "@every 24h"}
+	if err := st.UpsertJob(ctx, j); err != nil {
+		t.Fatal(err)
+	}
+	e := NewEngine(st, driver.NewMock(), nil)
+	if err := e.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer e.Stop()
+	old := e.cron.Entries()[0].Job
+	for _, schedule := range []string{"@every 48h", ""} {
+		j.Schedule = schedule
+		if err := st.UpsertJob(ctx, j); err != nil {
+			t.Fatal(err)
+		}
+		old.Run()
+		if runs, err := st.ListJobRuns(ctx, j.ID, 10); err != nil || len(runs) != 0 {
+			t.Fatalf("obsolete schedule started a run after change to %q: %+v, %v", schedule, runs, err)
+		}
+	}
+	if _, err := e.Trigger(ctx, j.ID, "catch-up"); err == nil {
+		t.Fatal("stale catch-up ran a manual-only job")
+	}
+}
+
+func TestWhileIdleFailsClosedOnReadError(t *testing.T) {
+	st, err := store.Open(":memory:", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := NewEngine(st, nil, nil)
+	st.Close()
+	if err := e.WhileIdle("job", func() error {
+		t.Fatal("edit ran when the status of other processes was unknown")
+		return nil
+	}); err == nil {
+		t.Fatal("expected idle check to report the store failure")
+	}
+}

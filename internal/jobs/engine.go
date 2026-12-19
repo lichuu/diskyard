@@ -194,9 +194,9 @@ func (e *Engine) reloadLocked(ctx context.Context) error {
 		if !j.Enabled || j.Schedule == "" {
 			continue
 		}
-		jobID := j.ID
-		if _, err := next.AddFunc(j.Schedule, func() {
-			_, _ = e.Trigger(context.Background(), jobID, "schedule")
+		jobID, schedule := j.ID, j.Schedule
+		if _, err := next.AddFunc(schedule, func() {
+			_, _ = e.trigger(context.Background(), jobID, "schedule", schedule, "")
 		}); err != nil {
 			return fmt.Errorf("job %q: %w", j.Name, err)
 		}
@@ -221,12 +221,14 @@ func (e *Engine) WhileIdle(jobID string, fn func() error) error {
 		return ErrJobRunning
 	}
 	// A run in another process (the command line) holds the job too.
-	if list, err := e.store.RunningJobRuns(context.Background(), jobID); err == nil {
-		now := time.Now()
-		for _, r := range list {
-			if !abandoned(r, now) {
-				return ErrJobRunning
-			}
+	list, err := e.store.RunningJobRuns(context.Background(), jobID)
+	if err != nil {
+		return fmt.Errorf("check running jobs: %w", err)
+	}
+	now := time.Now()
+	for _, r := range list {
+		if !abandoned(r, now) {
+			return ErrJobRunning
 		}
 	}
 	return fn()
@@ -292,14 +294,24 @@ func (e *Engine) ValidateJob(j domain.Job) error {
 
 // Trigger launches a job asynchronously, returning the created JobRun immediately.
 func (e *Engine) Trigger(ctx context.Context, jobID, trigger string) (domain.JobRun, error) {
-	return e.trigger(ctx, jobID, trigger, "")
+	return e.trigger(ctx, jobID, trigger, "", "")
 }
 
-func (e *Engine) trigger(ctx context.Context, jobID, trigger, note string) (domain.JobRun, error) {
+func (e *Engine) trigger(ctx context.Context, jobID, trigger, schedule, note string) (domain.JobRun, error) {
 	return e.start(ctx, jobID, trigger, note, func(j domain.Job) (string, runFunc, error) {
 		if (trigger == "schedule" || trigger == "catch-up") && !j.Enabled {
 			// Paused after the schedule was built (by another process).
 			return "", nil, errors.New("job is paused")
+		}
+		// The CLI may have changed the schedule before the next reload, or
+		// another run may have finished since catchUp listed the jobs.
+		if schedule != "" && j.Schedule != schedule {
+			return "", nil, errors.New("job schedule changed")
+		}
+		if trigger == "catch-up" {
+			if _, due := missedRun(j, time.Now()); !due {
+				return "", nil, errors.New("no missed run to catch up")
+			}
 		}
 		d, ok := e.drivers[j.Kind]
 		if !ok {

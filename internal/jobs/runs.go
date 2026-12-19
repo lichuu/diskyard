@@ -309,7 +309,7 @@ func (e *Engine) catchUp(ctx context.Context) {
 			continue
 		}
 		note := fmt.Sprintf("Its scheduled run at %s was missed while Diskyard was not running; running it now.", at.Format("2006-01-02 15:04 MST"))
-		_, _ = e.trigger(ctx, j.ID, "catch-up", note)
+		_, _ = e.trigger(ctx, j.ID, "catch-up", j.Schedule, note)
 	}
 }
 
