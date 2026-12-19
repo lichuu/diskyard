@@ -306,6 +306,40 @@ func TestRestoreInPlaceKeepsTheCurrentVersion(t *testing.T) {
 	}
 }
 
+type restoreLogFunc func(string)
+
+func (f restoreLogFunc) Write(p []byte) (int, error) {
+	f(string(p))
+	return len(p), nil
+}
+
+func TestRestoreInPlacePreservesConcurrentWrite(t *testing.T) {
+	repo := fakeResticRepo(t)
+	live := t.TempDir()
+	doc := live + "/doc.txt"
+	put(t, repo+doc, "snapshot")
+	put(t, doc, "original")
+	// A client saves a new copy after the original moves aside.
+	log := restoreLogFunc(func(line string) {
+		if strings.Contains(line, "Moved the current") {
+			put(t, doc, "new save")
+		}
+	})
+	_, err := NewLinux().RestoreBackup(context.Background(), domain.BackupRestoreRequest{
+		Repo: repo, SnapshotID: "a1b2c3d4", Path: doc, TargetDir: live, InPlace: true,
+	}, testCreds, log)
+	if got := readText(t, doc); got != "new save" {
+		t.Fatalf("lost concurrent write, found %q", got)
+	}
+	kept, _ := filepath.Glob(doc + ".before-restore-*")
+	if len(kept) != 1 || readText(t, kept[0]) != "original" || err == nil || !strings.Contains(err.Error(), kept[0]) {
+		t.Fatalf("previous copy %v, error %v", kept, err)
+	}
+	if files := entries(t, live); len(files) != 2 {
+		t.Fatalf("unfinished restore left behind: %v", files)
+	}
+}
+
 func TestFailedOrCanceledRestoreLeavesNothingBehind(t *testing.T) {
 	for _, mode := range []string{".fail", ".slow"} {
 		t.Run(mode, func(t *testing.T) {

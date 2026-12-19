@@ -206,20 +206,18 @@ func (h *LinuxHost) RestoreBackup(ctx context.Context, req domain.BackupRestoreR
 	}
 
 	// Over the original: keep the current version beside it, then swap.
-	kept := ""
-	if _, err := os.Lstat(req.Path); err == nil {
-		kept, err = freeName(filepath.Join(req.TargetDir, name+".before-restore-"+stamp))
-		if err != nil {
-			return "", err
-		}
-		if err := os.Rename(req.Path, kept); err != nil {
-			return "", fmt.Errorf("could not move the current %s aside: %w", req.Path, err)
-		}
+	kept, err := keepBeforeRestore(req.Path, stamp)
+	if err != nil {
+		return "", fmt.Errorf("could not move the current %s aside: %w", req.Path, err)
+	}
+	if kept != "" {
 		_, _ = fmt.Fprintf(logOut, "Moved the current %s to %s\n", req.Path, kept)
 	}
-	if err := os.Rename(restored, req.Path); err != nil {
+	if err := renameRestoreExclusive(restored, req.Path); err != nil {
 		if kept != "" {
-			_ = os.Rename(kept, req.Path)
+			if rollbackErr := renameRestoreExclusive(kept, req.Path); rollbackErr != nil {
+				return "", fmt.Errorf("could not put the restored copy in place: %w. Could not undo the move to %s: %w", err, kept, rollbackErr)
+			}
 		}
 		return "", fmt.Errorf("could not put the restored copy in place: %w", err)
 	}
@@ -373,7 +371,22 @@ func modeWiderThanACL(mode os.FileMode, acl []byte) bool {
 		group &= l.mask
 	}
 	perm := uint16(mode.Perm())
-	return (perm>>6)&^l.userObj != 0 || (perm>>3)&7&^group != 0 || perm&7&^l.other != 0
+	groupMode, otherMode := (perm>>3)&7, perm&7
+	if (perm>>6)&^l.userObj != 0 || groupMode&^group != 0 || otherMode&^l.other != 0 {
+		return true
+	}
+	for _, entry := range l.named {
+		// Without its entry a named group member may get the "other"
+		// bits. A named user could also be in the owning group.
+		fallback := otherMode
+		if entry.tag == aclTagUser {
+			fallback |= groupMode
+		}
+		if !l.hasMask || fallback&^(entry.perm&l.mask) != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func orWhole(p string) string {
@@ -418,15 +431,27 @@ func sameDevice(a, b os.FileInfo) bool {
 	return !okA || !okB || sa.Dev == sb.Dev
 }
 
-// freeName returns p, or p-2, p-3, ... whichever does not exist yet.
-func freeName(p string) (string, error) {
+// Clients can save files between any two steps of an in-place restore,
+// including during rollback. Never replace a name that has appeared.
+func renameRestoreExclusive(from, to string) error {
+	return unix.Renameat2(unix.AT_FDCWD, from, unix.AT_FDCWD, to, unix.RENAME_NOREPLACE)
+}
+
+func keepBeforeRestore(current, stamp string) (string, error) {
+	p := current + ".before-restore-" + stamp
 	for i := 1; i < 100; i++ {
 		c := p
 		if i > 1 {
 			c = fmt.Sprintf("%s-%d", p, i)
 		}
-		if _, err := os.Lstat(c); errors.Is(err, os.ErrNotExist) {
+		err := renameRestoreExclusive(current, c)
+		switch {
+		case err == nil:
 			return c, nil
+		case errors.Is(err, os.ErrNotExist):
+			return "", nil
+		case !errors.Is(err, os.ErrExist):
+			return "", err
 		}
 	}
 	return "", fmt.Errorf("no free name next to %s", p)
