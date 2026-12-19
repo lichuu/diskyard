@@ -467,3 +467,21 @@ func TestPlacementCopyKeepsSourceAccessTime(t *testing.T) {
 		t.Fatalf("source access time moved from %v to %v", before.Atim, after.Atim)
 	}
 }
+
+func TestPlacementCopyDoesNotInheritStagingACL(t *testing.T) {
+	srcDir, stageDir := t.TempDir(), t.TempDir()
+	path := filepath.Join(srcDir, "report")
+	if err := os.WriteFile(path, []byte("private"), 0640); err != nil {
+		t.Fatal(err)
+	}
+	acl := encodeACL(aclList{userObj: 7, groupObj: 0, other: 0, mask: 7, hasMask: true, named: []aclNamed{{tag: aclTagUser, id: 4242, perm: 7}}})
+	if err := unix.Setxattr(stageDir, xattrACLDefault, acl, 0); err != nil {
+		t.Skipf("filesystem without POSIX ACLs: %v", err)
+	}
+	if _, err := PlacementCopy(context.Background(), openDirFd(t, srcDir), "report", openDirFd(t, stageDir), "copy"); err != nil {
+		t.Fatal(err)
+	}
+	if !maps.Equal(fileAttrs(t, path), fileAttrs(t, filepath.Join(stageDir, "copy"))) {
+		t.Fatal("copy inherited extra permissions from staging")
+	}
+}

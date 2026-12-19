@@ -158,11 +158,13 @@ func PlacementCopy(ctx context.Context, srcDirFd int, name string, stageDirFd in
 	// Restore everything the hash read cannot change. Times come after
 	// verification (reading the staged file would move its atime) and
 	// before a final flush that persists them.
-	if err := copyXattrs(srcFd, stageFd); err != nil {
-		return res, fmt.Errorf("copy extended attributes of %q: %w", name, err)
-	}
 	if err := unix.Fchown(stageFd, int(before.uid), int(before.gid)); err != nil {
 		return res, fmt.Errorf("restore ownership of %q: %w", stageName, err)
+	}
+	// A default ACL inherited from staging can grant access the source
+	// never had when chmod restores the group bits. Remove it before chmod.
+	if err := matchXattrs(srcFd, stageFd); err != nil {
+		return res, fmt.Errorf("copy extended attributes of %q: %w", name, err)
 	}
 	// After the chown, which clears setuid/setgid, and after the ACL
 	// xattr, which rewrites the mode bits it encodes.
