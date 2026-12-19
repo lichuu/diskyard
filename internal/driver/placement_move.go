@@ -172,11 +172,6 @@ func splitPlacementPath(rel string) ([]string, string, error) {
 		return nil, "", err
 	}
 	parts := strings.Split(rel, "/")
-	for _, p := range parts {
-		if p == "" {
-			return nil, "", fmt.Errorf("path %q has an empty part", rel)
-		}
-	}
 	if parts[0] == placementPrivateName {
 		return nil, "", fmt.Errorf("path %q is inside the mover's private area", rel)
 	}

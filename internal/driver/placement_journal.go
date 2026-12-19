@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"unicode/utf8"
 )
 
 // The handoff journal is the agent's own record of file handoffs that are not
@@ -210,6 +211,9 @@ func checkHandoff(rec HandoffRecord) error {
 	if rec.OpID == "" {
 		return errors.New("no operation id")
 	}
+	if !isBaseName(rec.OpID) {
+		return errors.New("invalid operation id")
+	}
 	if rec.RuleID == "" {
 		return errors.New("no rule id")
 	}
@@ -242,6 +246,11 @@ func checkHandoff(rec HandoffRecord) error {
 	return nil
 }
 
+// Operation IDs double as names under the staging and recovery directories.
+func isBaseName(name string) bool {
+	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\x00") && utf8.ValidString(name)
+}
+
 // checkHandoffPath keeps a recorded path inside the two directories it belongs
 // to: the journal never lets a handoff name something outside them.
 func checkHandoffPath(p string) error {
@@ -250,12 +259,10 @@ func checkHandoffPath(p string) error {
 		return errors.New("no relative path")
 	case strings.HasPrefix(p, "/"):
 		return fmt.Errorf("path %q is not relative", p)
-	case strings.ContainsRune(p, 0):
-		return errors.New("path contains a NUL")
 	}
 	for _, part := range strings.Split(p, "/") {
-		if part == "." || part == ".." {
-			return fmt.Errorf("path %q escapes its directory", p)
+		if !isBaseName(part) {
+			return fmt.Errorf("path %q has an invalid component", p)
 		}
 	}
 	return nil

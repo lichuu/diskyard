@@ -240,6 +240,9 @@ func TestHandoffJournalRejectsBadRecords(t *testing.T) {
 		{"an escaping path", "a/../../b", nil},
 		{"a dotted path", "./a", nil},
 		{"an empty path", "", nil},
+		{"an empty component", "a//b", nil},
+		{"a non-UTF-8 path", "bad\xff", nil},
+		{"a nested operation name", "a.bin", func(r *HandoffRecord) { r.OpID = "part/name" }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

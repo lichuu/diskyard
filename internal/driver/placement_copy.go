@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strings"
 
 	"golang.org/x/sys/unix"
 )
@@ -255,8 +254,6 @@ func PlacementCopy(ctx context.Context, srcDirFd int, name string, stageDirFd in
 		SHA256: hex.EncodeToString(stagedSum),
 	}, nil
 }
-
-func isBaseName(name string) bool { return name != "" && !strings.ContainsRune(name, '/') }
 
 // copyFileData copies the data extents of src to dst at the same
 // offsets, leaving holes as holes, then sets the exact size. A

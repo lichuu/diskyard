@@ -1030,3 +1030,25 @@ func TestPlacementPrivateAreaMustBeTheMovers(t *testing.T) {
 		t.Fatalf("the mover used a private area it did not make: %v", err)
 	}
 }
+
+// Linux accepts arbitrary bytes, while JSON replaces invalid UTF-8. A name
+// that cannot round-trip through the journal must stay on the source.
+func TestPlacementMoveSkipsUnrecordableNames(t *testing.T) {
+	f := newMoveFixture(t)
+	f.parity = true
+	const bad = "done/bad\xff"
+	const valid = "done/bad\uFFFD"
+	for _, rel := range []string{bad, valid} {
+		f.write(t, rel, 20, 0640)
+	}
+	rep, err, _ := f.run(nil)
+	if err != nil || rep.MovedFiles != 4 || len(rep.Skipped) != 1 || rep.Skipped[0].Code != "invalid_utf8" {
+		t.Fatalf("move: %+v %v", rep, err)
+	}
+	checkFile(t, filepath.Join(f.primary, bad), f.want[bad], "unrecordable source")
+	checkFile(t, filepath.Join(f.secondary, valid), f.want[valid], "valid destination")
+	j := openJournal(t, f.journal)
+	if len(j.Corrupt()) != 0 || j.Len() != 4 {
+		t.Fatalf("journal: %d records, corrupt: %v", j.Len(), j.Corrupt())
+	}
+}

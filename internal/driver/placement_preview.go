@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"diskyard/internal/domain"
 
@@ -321,6 +322,11 @@ func scanPlacementCandidates(ctx context.Context, p domain.PlacementRule, probe 
 		case e.skip != "":
 			finding(&v.Skipped, e.skip, path)
 		case dest != "" && e.tier != dest && e.mode&unix.S_IFMT == unix.S_IFREG:
+			// JSON would replace invalid bytes and lose the original name at restart.
+			if !utf8.ValidString(path) {
+				finding(&v.Skipped, "invalid_utf8", fmt.Sprintf("%q", path))
+				continue
+			}
 			v.EligibleFiles++
 			v.EligibleBytes += e.size
 			eligible = append(eligible, placementCandidate{rel: path, tier: e.tier, dir: e.dir, size: e.size, dev: e.dev, ino: e.ino, mtime: e.mtime})
