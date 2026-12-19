@@ -45,8 +45,14 @@ func (s *Server) streamRun(w http.ResponseWriter, r *http.Request, dest string, 
 	var res any
 	release, err := s.dests.take(r.Context(), dest, sw)
 	if err == nil {
-		res, err = run(sw)
-		release()
+		// net/http recovers driver panics. Release the destination even
+		// then, and before writing the final response to a slow client.
+		func() {
+			defer release()
+			if err = r.Context().Err(); err == nil {
+				res, err = run(sw)
+			}
+		}()
 	}
 	last := streamFrame{Done: true}
 	if err != nil {
