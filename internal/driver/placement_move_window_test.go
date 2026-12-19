@@ -25,6 +25,7 @@ import (
 type countingAccess struct {
 	acquired, released int
 	hold               time.Duration
+	releaseErr         error
 }
 
 func (a *countingAccess) Acquire(context.Context) (func() error, error) {
@@ -32,7 +33,7 @@ func (a *countingAccess) Acquire(context.Context) (func() error, error) {
 	return func() error {
 		time.Sleep(a.hold)
 		a.released++
-		return nil
+		return a.releaseErr
 	}, nil
 }
 
@@ -388,5 +389,18 @@ func TestPlacementPreviewAndOpenRunsRecallNothing(t *testing.T) {
 	job.MinAge = 24 * time.Hour
 	if _, err := runPlacementMove(context.Background(), job, deps); err != nil || len(d.acc.asked) != 0 || d.acc.acquired != 1 {
 		t.Fatalf("err %v, asked %v, acquired %d", err, d.acc.asked, d.acc.acquired)
+	}
+}
+
+func TestPlacementClosingRunFailsIfFolderStaysClosed(t *testing.T) {
+	f := newMoveFixture(t)
+	acc := &countingAccess{releaseErr: errors.New("failed to reopen view")}
+	rep, err := runPlacementMove(context.Background(), f.job(), closingDeps(f, acc, nil))
+	if rep.MovedFiles != 3 || acc.released != 1 || len(rep.Blocked) != 1 {
+		t.Fatalf("unexpected move: %+v, releases %d", rep, acc.released)
+	}
+	var log bytes.Buffer
+	if got := reportPlacementMove(&log, true, rep, err); !errors.Is(got, acc.releaseErr) {
+		t.Fatalf("job was not failed with the reopening error: %v, %s", got, log.String())
 	}
 }

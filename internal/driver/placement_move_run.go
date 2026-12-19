@@ -474,8 +474,8 @@ func placementMoveTiers(rule domain.PlacementRule) (string, string, error) {
 // blocked, scans, and hands each eligible file over, never filling a
 // destination past its reserve. Cancelling stops it at the next boundary a
 // restart can recover from.
-func runPlacementMove(ctx context.Context, job placementMoveJob, deps placementMoveDeps) (*PlacementMoveReport, error) {
-	rep := &PlacementMoveReport{Direction: job.Rule.Direction, Skipped: []domain.PlacementFinding{}, Blocked: []string{}}
+func runPlacementMove(ctx context.Context, job placementMoveJob, deps placementMoveDeps) (rep *PlacementMoveReport, runErr error) {
+	rep = &PlacementMoveReport{Direction: job.Rule.Direction, Skipped: []domain.PlacementFinding{}, Blocked: []string{}}
 	from, to, err := placementMoveTiers(job.Rule)
 	if err != nil {
 		return rep, err
@@ -517,7 +517,9 @@ func runPlacementMove(ctx context.Context, job placementMoveJob, deps placementM
 			rep.ClosedMs = time.Since(closedAt).Milliseconds()
 		}
 		if rerr != nil {
-			rep.Blocked = append(rep.Blocked, "access to the folder was not given back: "+rerr.Error())
+			failure := fmt.Errorf("access to the folder was not given back: %w", rerr)
+			rep.Blocked = append(rep.Blocked, failure.Error())
+			runErr = errors.Join(runErr, failure)
 		}
 	}()
 
@@ -538,7 +540,9 @@ func runPlacementMove(ctx context.Context, job placementMoveJob, deps placementM
 	var unresolved []string
 	defer func() {
 		if err := notePlacementUnresolved(job.JournalDir, unresolved); err != nil {
-			rep.Blocked = append(rep.Blocked, "the list of moves that need review could not be saved: "+err.Error())
+			failure := fmt.Errorf("the list of moves that need review could not be saved: %w", err)
+			rep.Blocked = append(rep.Blocked, failure.Error())
+			runErr = errors.Join(runErr, failure)
 		}
 	}()
 	m := &placementMover{ruleID: job.RuleID, ruleRev: job.Revision, journal: journal, parity: job.Parity, busy: deps.busy, fault: deps.fault}
