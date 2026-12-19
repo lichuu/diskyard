@@ -164,6 +164,28 @@ func TestRusticDoesNotPruneWithoutResticsCheck(t *testing.T) {
 	})
 }
 
+func TestRusticRetentionRejectsAmbiguousInventory(t *testing.T) {
+	// A repeated snapshot can otherwise be both kept and forgotten.
+	snapshot := `{"id":"` + rusticTestID + `","time":"2026-12-02T03:00:00Z","tags":["diskyard-job:j1"]}`
+	group := `{"snapshots":[` + snapshot + `]}`
+	for name, listing := range map[string]string{
+		"duplicate":          "[" + group + "," + group + "]",
+		"missing group data": "[" + group + ",{}]",
+		"null list":          "null",
+		"null snapshot":      `[{"snapshots":[null]}]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, req := writerTest(t, true)
+			writeHook(t, dir, "snapshots", "echo '"+listing+"'; exit 0")
+			_, err := NewLinux().RunBackup(context.Background(), req, nil)
+			runs := strings.Join(readLines(t, filepath.Join(dir, "runs")), "\n")
+			if !errors.Is(err, errBackupKept) || !errors.As(err, new(nothingForgotten)) || strings.Contains(runs, "[forget]") || strings.Contains(runs, "[prune]") {
+				t.Fatalf("retention with unreliable inventory: %v\n%s", err, runs)
+			}
+		})
+	}
+}
+
 func TestRusticBackupMustProveItself(t *testing.T) {
 	for name, c := range map[string]struct{ hook, want string }{
 		"stopped, status 0":   {"echo '[INFO] Ctrl-C received, shutting down...' >&2; exit 0", "stopped before it finished"},
@@ -387,6 +409,25 @@ func TestS3LocksAreListedWithASignedRequest(t *testing.T) {
 	}
 }
 
+func TestRusticRejectsIncompleteS3LockListings(t *testing.T) {
+	for name, body := range map[string]string{
+		"error with HTTP 200": "<Error><Code>InternalError</Code></Error>",
+		"missing token":       "<ListBucketResult><IsTruncated>true</IsTruncated></ListBucketResult>",
+		"missing key":         "<ListBucketResult><IsTruncated>false</IsTruncated><Contents/></ListBucketResult>",
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, body)
+			}))
+			defer server.Close()
+			b := s3Bucket{endpoint: server.URL, bucket: "bucket"}
+			if _, err := b.locks("nas")(context.Background()); err == nil {
+				t.Fatal("an incomplete listing was treated as an unlocked repository")
+			}
+		})
+	}
+}
+
 func TestB2AndRcloneLocks(t *testing.T) {
 	saved, local := b2AuthorizeURL, b2LocalAPI
 	t.Cleanup(func() { b2AuthorizeURL, b2LocalAPI = saved, local })
@@ -398,6 +439,10 @@ func TestB2AndRcloneLocks(t *testing.T) {
 			_, _ = fmt.Fprintf(w, `{"accountId":"acc","apiUrl":%q,"authorizationToken":"tok","allowed":{"bucketId":"b1","bucketName":"nas-backups"}}`, srv.URL)
 		case strings.HasSuffix(r.URL.Path, "b2_list_file_names") && r.Header.Get("Authorization") == "tok":
 			_ = json.NewDecoder(r.Body).Decode(&asked)
+			if asked["prefix"] == "missing/locks/" {
+				_, _ = io.WriteString(w, "{}")
+				return
+			}
 			_, _ = fmt.Fprintf(w, `{"files":[{"fileName":"r/locks/%s","uploadTimestamp":1797465600000}],"nextFileName":null}`, testLockName)
 		default:
 			w.WriteHeader(http.StatusForbidden)
@@ -411,6 +456,13 @@ func TestB2AndRcloneLocks(t *testing.T) {
 	}
 	if locks, err := addr.locks(context.Background()); err != nil || len(locks) != 1 || locks[0].name != testLockName || locks[0].at.IsZero() || asked["prefix"] != "r/locks/" {
 		t.Fatalf("%v, %v, asked %v", locks, err, asked)
+	}
+	missing, err := rusticAddress("b2:nas-backups:missing", map[string]string{"B2_ACCOUNT_ID": "i", "B2_ACCOUNT_KEY": "k"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := missing.locks(context.Background()); err == nil {
+		t.Error("a B2 response missing the file list passed for no locks")
 	}
 
 	dir := fakeTools(t, map[string]string{"rclone": `echo "$*" > "@DIR@/args"
@@ -429,6 +481,12 @@ echo '[{"Name":"` + testLockName + `","ModTime":"2000-01-01T00:00:00.000000000Z"
 	fakeTools(t, map[string]string{"rclone": "exit 1"})
 	if _, err := rcloneLocks("offsite:")(context.Background()); err == nil {
 		t.Fatal("a failed listing passed for no locks")
+	}
+	for _, body := range []string{"null", "[{}]"} {
+		fakeTools(t, map[string]string{"rclone": "echo '" + body + "'"})
+		if _, err := rcloneLocks("offsite:")(context.Background()); err == nil {
+			t.Errorf("rclone response %s passed for no locks", body)
+		}
 	}
 }
 

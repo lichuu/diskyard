@@ -99,6 +99,14 @@ func (l *rusticLog) Write(p []byte) (int, error) {
 	}
 }
 
+func (l *rusticLog) finish(what string, err error) error {
+	l.flush()
+	if err == nil && l.stopped {
+		return fmt.Errorf("rustic %s was stopped before it finished", what)
+	}
+	return err
+}
+
 func (l *rusticLog) flush() {
 	if len(l.partial) > 0 {
 		l.line(l.partial)
@@ -132,15 +140,12 @@ func (r *rusticRepo) write(ctx context.Context, what string, logOut io.Writer, a
 	}
 	stdout := &cappedBuffer{max: maxBackupToolOutput}
 	cmd.Stdout, cmd.Stderr = stdout, log
-	err = cmd.Run()
-	log.flush()
+	err = log.finish(what, cmd.Run())
 	switch {
 	case ctx.Err() != nil:
 		return nil, log, fmt.Errorf("rustic %s: %w", what, ctx.Err())
 	case err != nil:
 		return stdout.Bytes(), log, &rusticError{err, r.sess.mask(rusticFailure("rustic "+what, err, string(log.keep.Bytes())).Error())}
-	case log.stopped:
-		return nil, log, fmt.Errorf("rustic %s was stopped before it finished", what)
 	}
 	return stdout.Bytes(), log, nil
 }
@@ -280,19 +285,19 @@ func (r *rusticRepo) Forget(ctx context.Context, tag string, keep retention, pru
 		}
 	}
 	if err := r.ReadyToWrite(ctx, logOut); err != nil {
-		return done, err
+		return done, nothingForgotten{err}
 	}
 	out, err := r.run(ctx, "snapshots", "snapshots", "--json")
 	if err != nil {
-		return done, err
+		return done, nothingForgotten{err}
 	}
 	all, err := decodeRusticSnapshots(out)
 	if err != nil {
-		return done, err
+		return done, nothingForgotten{err}
 	}
 	kept, remove, err := snapshotsToForget(all, tag, keep)
 	if err != nil {
-		return done, err
+		return done, nothingForgotten{err}
 	}
 	_, _ = fmt.Fprintf(logOut, "Keeping %d snapshot(s) of this job, removing %d\n", kept, len(remove))
 	for ids := range slices.Chunk(remove, maxForgetIDs) {

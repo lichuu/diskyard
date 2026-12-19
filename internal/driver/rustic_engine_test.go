@@ -78,6 +78,50 @@ func runs(t *testing.T, dir string) [][]string {
 	return out
 }
 
+func TestRusticInterruptedReadsDoNotReportSuccess(t *testing.T) {
+	// Rustic 0.12 exits successfully on SIGINT, even mid-restore.
+	fakeTools(t, map[string]string{"rustic": `shift 4
+case "$1" in
+  check|restore) printf '[INFO] Ctrl-C received, shutting down...' >&2 ;;
+  list|snapshots|dump)
+    if [ "$1" = snapshots ]; then echo '[]'; fi
+    printf '[INFO] Ctrl-C received, shutting down...' >&2 ;;
+  ls) exit 0 ;;
+  *) exit 1 ;;
+esac`})
+	ctx := context.Background()
+	var log bytes.Buffer
+	h := NewLinux()
+	repo := t.TempDir()
+	if sum, err := h.VerifyBackup(ctx, repo, testCreds, "rustic", "", false, 0, &log); err == nil || !strings.Contains(err.Error(), "stopped") || strings.Contains(log.String(), "found no errors") {
+		t.Errorf("interrupted check: %q, %v, log %q", sum, err, log.String())
+	}
+	dir := t.TempDir()
+	req := domain.BackupRestoreRequest{Repo: repo, SnapshotID: rusticTestID, TargetDir: dir, Engine: "rustic"}
+	if sum, err := h.RestoreBackup(ctx, req, testCreds, &log); err == nil || !strings.Contains(err.Error(), "stopped") || len(entries(t, dir)) != 0 {
+		t.Errorf("interrupted restore: %q, %v, files %v", sum, err, entries(t, dir))
+	}
+	if _, err := h.ListBackupFiles(ctx, repo, testCreds, "rustic", rusticTestID, "/"); err == nil {
+		t.Error("accepted an empty response as a listing")
+	}
+	r, err := rusticEngine{}.Open(repo, testCreds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if _, err := r.Snapshots(ctx); err == nil {
+		t.Error("accepted an interrupted snapshot list")
+	}
+	if _, err := r.(*rusticRepo).indexPacks(ctx); err == nil {
+		t.Error("accepted an interrupted pack count")
+	}
+	empty := filepath.Join(dir, "empty")
+	put(t, empty, "")
+	if err := r.(*rusticRepo).compareRestored(ctx, rusticTestID, "/empty", empty); err == nil {
+		t.Error("accepted an interrupted dump as an empty file")
+	}
+}
+
 func TestRusticVerifyChecksRestoresAndCompares(t *testing.T) {
 	dir := fakeTools(t, map[string]string{"rustic": fakeRustic})
 	tmp := t.TempDir()
@@ -166,6 +210,13 @@ func TestRusticVerifyChecksRestoresAndCompares(t *testing.T) {
 			t.Fatalf("password leaked into arguments or log: %q", text)
 		}
 	}
+}
+
+func TestRusticVerifyRefusesIdlePipe(t *testing.T) {
+	local := filepath.Join(t.TempDir(), "file")
+	checkIdlePipe(t, local, func() error {
+		return (&rusticRepo{}).compareRestored(context.Background(), rusticTestID, "/file", local)
+	})
 }
 
 func TestRusticVerifyFindsADifferentRestore(t *testing.T) {

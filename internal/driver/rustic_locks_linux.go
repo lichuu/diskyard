@@ -147,9 +147,17 @@ func localLocks(repo string) lockLister {
 		}
 		var locks []repoLock
 		for _, e := range entries {
-			if fi, err := e.Info(); err == nil {
-				locks = append(locks, repoLock{e.Name(), fi.ModTime()})
+			if !resticLockNameRe.MatchString(e.Name()) {
+				continue
 			}
+			fi, err := e.Info()
+			if errors.Is(err, fs.ErrNotExist) {
+				continue // released during the listing
+			}
+			if err != nil {
+				return nil, err
+			}
+			locks = append(locks, repoLock{e.Name(), fi.ModTime()})
 		}
 		return locks, nil
 	}
@@ -178,6 +186,9 @@ func rcloneLocks(target string) lockLister {
 			}
 			return nil, fmt.Errorf("rclone lsjson: %w: %s", err, stderr.String())
 		}
+		if stdout.overflow {
+			return nil, errors.New("rclone lock listing exceeded the output limit")
+		}
 		var files []struct {
 			Name    string
 			ModTime string
@@ -185,8 +196,14 @@ func rcloneLocks(target string) lockLister {
 		if err := json.Unmarshal(stdout.Bytes(), &files); err != nil {
 			return nil, fmt.Errorf("reading rclone's listing: %w", err)
 		}
+		if files == nil {
+			return nil, errors.New("rclone returned a null lock listing")
+		}
 		var locks []repoLock
 		for _, f := range files {
+			if f.Name == "" {
+				return nil, errors.New("rclone returned a lock entry without a name")
+			}
 			at, _ := time.Parse(time.RFC3339Nano, f.ModTime)
 			if at.Year() < 2001 {
 				at = time.Time{} // rclone's stand-in for storage without times
@@ -228,7 +245,13 @@ func (b *b2Bucket) locks(root string) lockLister {
 			if err := s.call(ctx, "b2_list_file_names", req, &out); err != nil {
 				return nil, err
 			}
+			if out.Files == nil {
+				return nil, errors.New("B2 returned no file list for repository locks")
+			}
 			for _, f := range out.Files {
+				if f.FileName == "" {
+					return nil, errors.New("B2 returned a lock entry without a file name")
+				}
 				l := repoLock{name: path.Base(f.FileName)}
 				if f.UploadTimestamp > 0 {
 					l.at = time.UnixMilli(f.UploadTimestamp)
@@ -264,6 +287,7 @@ func (b s3Bucket) locks(root string) lockLister {
 				return nil, err
 			}
 			var out struct {
+				XMLName  xml.Name `xml:"ListBucketResult"`
 				Contents []struct {
 					Key          string
 					LastModified time.Time
@@ -275,10 +299,16 @@ func (b s3Bucket) locks(root string) lockLister {
 				return nil, fmt.Errorf("reading the S3 listing: %w", err)
 			}
 			for _, o := range out.Contents {
+				if o.Key == "" {
+					return nil, errors.New("S3 returned a lock entry without a key")
+				}
 				locks = append(locks, repoLock{path.Base(o.Key), o.LastModified})
 			}
-			if next = out.NextContinuationToken; !out.IsTruncated || next == "" {
+			if !out.IsTruncated {
 				return locks, nil
+			}
+			if next = out.NextContinuationToken; next == "" {
+				return nil, errors.New("S3 truncated the lock listing without a continuation token")
 			}
 		}
 		return nil, errors.New("the repository holds too many locks to list")

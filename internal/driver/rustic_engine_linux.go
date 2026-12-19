@@ -327,9 +327,9 @@ func (r *rusticRepo) run(ctx context.Context, what string, args ...string) ([]by
 		return nil, err
 	}
 	stdout := &cappedBuffer{max: maxBackupToolOutput}
-	stderr := &cappedBuffer{max: 1 << 20}
+	stderr := newRusticLog(io.Discard)
 	cmd.Stdout, cmd.Stderr = stdout, stderr
-	err = cmd.Run()
+	err = stderr.finish(what, cmd.Run())
 	if err == nil && stdout.overflow {
 		err = fmt.Errorf("output exceeded %d bytes", maxBackupToolOutput)
 	}
@@ -337,7 +337,7 @@ func (r *rusticRepo) run(ctx context.Context, what string, args ...string) ([]by
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("rustic %s: %w", what, ctx.Err())
 		}
-		return nil, errors.New(r.sess.mask(rusticFailure("rustic "+what, err, string(stderr.Bytes())).Error()))
+		return nil, errors.New(r.sess.mask(rusticFailure("rustic "+what, err, string(stderr.keep.Bytes())).Error()))
 	}
 	return stdout.Bytes(), nil
 }
@@ -371,8 +371,26 @@ func decodeRusticSnapshots(out []byte) ([]rusticSnapshot, error) {
 	if err := json.Unmarshal(out, &groups); err != nil {
 		return nil, fmt.Errorf("reading rustic's snapshot list: %w", err)
 	}
+	if groups == nil {
+		return nil, errors.New("rustic returned a null snapshot list")
+	}
 	var all []rusticSnapshot
+	seen := make(map[string]bool)
 	for _, g := range groups {
+		if g.Snapshots == nil {
+			return nil, errors.New("rustic returned a group without a snapshot list")
+		}
+		for _, s := range g.Snapshots {
+			if !domain.BackupSnapshotIDRe.MatchString(s.ID) {
+				return nil, fmt.Errorf("rustic listed a snapshot with invalid ID %q", s.ID)
+			}
+			// Counting a snapshot twice can put the same ID on both
+			// sides of a retention decision.
+			if seen[s.ID] {
+				return nil, fmt.Errorf("rustic listed snapshot %s more than once", s.ID)
+			}
+			seen[s.ID] = true
+		}
 		all = append(all, g.Snapshots...)
 	}
 	return all, nil
@@ -393,9 +411,6 @@ func parseRusticSnapshots(out []byte) ([]domain.BackupSnapshot, error) {
 	}
 	var all []timed
 	for _, s := range list {
-		if len(s.ID) < 8 {
-			return nil, fmt.Errorf("rustic listed a snapshot with ID %q", s.ID)
-		}
 		sn := domain.BackupSnapshot{ID: s.ID[:8], Time: s.Time, Hostname: s.Hostname, Paths: s.Paths}
 		if len(s.Tags) > 0 {
 			sn.Tags = s.Tags
@@ -483,7 +498,7 @@ func (r *rusticRepo) ls(ctx context.Context, snapshot, dir string, recursive boo
 	if err != nil {
 		return err
 	}
-	stderr := &cappedBuffer{max: 1 << 20}
+	stderr := newRusticLog(io.Discard)
 	cmd.Stderr = stderr
 	out, err := cmd.StdoutPipe()
 	if err != nil {
@@ -493,12 +508,12 @@ func (r *rusticRepo) ls(ctx context.Context, snapshot, dir string, recursive boo
 		return err
 	}
 	stopped, readErr := readRusticNodes(bufio.NewReaderSize(out, 64<<10), visit)
-	if stopped || readErr != nil {
+	if stopped || (readErr != nil && !errors.Is(readErr, io.EOF)) {
 		// Nothing reads the rest: without a stop Rustic would wait forever
 		// to write it.
 		cancel()
 	}
-	waitErr := cmd.Wait()
+	waitErr := stderr.finish("ls", cmd.Wait())
 	if stopped {
 		return nil
 	}
@@ -506,19 +521,19 @@ func (r *rusticRepo) ls(ctx context.Context, snapshot, dir string, recursive boo
 		if ctx.Err() != nil && readErr == nil {
 			return fmt.Errorf("rustic ls: %w", ctx.Err())
 		}
-		if strings.Contains(string(stderr.Bytes()), "not found in tree") {
+		if strings.Contains(string(stderr.keep.Bytes()), "not found in tree") {
 			return errNotInSnapshot
 		}
-		if readErr != nil && rusticErrors(string(stderr.Bytes())) == "" {
+		if readErr != nil && !errors.Is(readErr, io.EOF) && rusticErrors(string(stderr.keep.Bytes())) == "" {
 			// Stopped by Diskyard after output it could not read.
 			return fmt.Errorf("rustic ls: reading its listing: %w", readErr)
 		}
-		if strings.Contains(string(stderr.Bytes()), "path contains invalid UTF-8 characters") {
+		if strings.Contains(string(stderr.keep.Bytes()), "path contains invalid UTF-8 characters") {
 			// The file is in the snapshot and restores; Rustic only cannot
 			// print its name.
 			return errNameNotUTF8
 		}
-		return errors.New(r.sess.mask(rusticFailure("rustic ls", waitErr, string(stderr.Bytes())).Error()))
+		return errors.New(r.sess.mask(rusticFailure("rustic ls", waitErr, string(stderr.keep.Bytes())).Error()))
 	}
 	if readErr != nil {
 		return fmt.Errorf("rustic ls: %w", readErr)
@@ -531,11 +546,12 @@ func (r *rusticRepo) ls(ctx context.Context, snapshot, dir string, recursive boo
 // whole.
 func readRusticNodes(in io.Reader, visit func(rusticNode) bool) (stopped bool, err error) {
 	dec := json.NewDecoder(in)
-	if _, err := dec.Token(); err != nil {
-		if errors.Is(err, io.EOF) {
-			return false, nil // Rustic failed before it printed anything
-		}
+	open, err := dec.Token()
+	if err != nil {
 		return false, err
+	}
+	if open != json.Delim('[') {
+		return false, errors.New("expected a JSON array of snapshot entries")
 	}
 	for dec.More() {
 		var n rusticNode
@@ -550,6 +566,9 @@ func readRusticNodes(in io.Reader, visit func(rusticNode) bool) (stopped bool, e
 		if !visit(n) {
 			return true, nil
 		}
+	}
+	if _, err := dec.Token(); err != nil {
+		return false, fmt.Errorf("incomplete snapshot listing: %w", err)
 	}
 	return false, nil
 }
@@ -623,6 +642,25 @@ func (r *rusticRepo) resolve(ctx context.Context, snapshot string) (string, erro
 	return id, nil
 }
 
+// runLogged streams both channels through a single writer. On SIGINT
+// Rustic can exit with status zero even during a check or restore.
+func (r *rusticRepo) runLogged(ctx context.Context, logOut io.Writer, args ...string) error {
+	cmd, err := r.command(ctx, args...)
+	if err != nil {
+		return err
+	}
+	log := newRusticLog(&maskingWriter{w: logOut, mask: r.sess.mask})
+	cmd.Stdout, cmd.Stderr = log, log
+	err = log.finish(args[0], cmd.Run())
+	if ctx.Err() != nil {
+		return fmt.Errorf("rustic %s: %w", args[0], ctx.Err())
+	}
+	if err != nil {
+		return errors.New(r.sess.mask(rusticFailure("rustic "+args[0], err, string(log.keep.Bytes())).Error()))
+	}
+	return nil
+}
+
 // Restore restores into target under each item's full path, as restic
 // does. Rustic writes the item it is given into the destination it is
 // given, so a file is restored into the folder it was in, and a folder
@@ -664,18 +702,8 @@ func (r *rusticRepo) Restore(ctx context.Context, snapshot, p, target string, ve
 			return err
 		}
 	}
-	cmd, err := r.command(ctx, "restore", "--numeric-id", "--", arg, dest)
-	if err != nil {
+	if err := r.runLogged(ctx, logOut, "restore", "--numeric-id", "--", arg, dest); err != nil {
 		return err
-	}
-	stderr := &cappedBuffer{max: 1 << 20}
-	out := &maskingWriter{w: logOut, mask: r.sess.mask}
-	cmd.Stdout, cmd.Stderr = out, io.MultiWriter(out, stderr)
-	if err := cmd.Run(); err != nil {
-		if ctx.Err() != nil {
-			return fmt.Errorf("rustic restore: %w", ctx.Err())
-		}
-		return errors.New(r.sess.mask(rusticFailure("rustic restore", err, string(stderr.Bytes())).Error()))
 	}
 	if p != "" && self.Type == "dir" {
 		if err := applyRusticMeta(dest, self); err != nil {
@@ -761,7 +789,7 @@ func (r *rusticRepo) verifyRestored(ctx context.Context, snapshot, p string, sel
 // restored copy at local side by side. The copy is opened without
 // following a symlink.
 func (r *rusticRepo) compareRestored(ctx context.Context, snapshot, p, local string) error {
-	fd, err := unix.Open(local, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	fd, err := unix.Open(local, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK|unix.O_NOCTTY, 0)
 	if err != nil {
 		return fmt.Errorf("the restored %s cannot be read: %w", p, err)
 	}
@@ -780,7 +808,7 @@ func (r *rusticRepo) compareRestored(ctx context.Context, snapshot, p, local str
 	if err != nil {
 		return err
 	}
-	stderr := &cappedBuffer{max: 1 << 20}
+	stderr := newRusticLog(io.Discard)
 	cmd.Stderr = stderr
 	out, err := cmd.StdoutPipe()
 	if err != nil {
@@ -793,14 +821,14 @@ func (r *rusticRepo) compareRestored(ctx context.Context, snapshot, p, local str
 	if !same || cmpErr != nil {
 		cancel()
 	}
-	waitErr := cmd.Wait()
+	waitErr := stderr.finish("dump", cmd.Wait())
 	switch {
 	case cmpErr != nil:
 		return fmt.Errorf("comparing the restored %s: %w", p, cmpErr)
 	case !same:
 		return fmt.Errorf("the restored %s differs from the snapshot", p)
 	case waitErr != nil:
-		return errors.New(r.sess.mask(rusticFailure("rustic dump", waitErr, string(stderr.Bytes())).Error()))
+		return errors.New(r.sess.mask(rusticFailure("rustic dump", waitErr, string(stderr.keep.Bytes())).Error()))
 	}
 	return nil
 }
@@ -860,18 +888,8 @@ func (r *rusticRepo) Check(ctx context.Context, subset string, logOut io.Writer)
 			args = append(args, fmt.Sprintf("--read-data-subset=%d/%d", plan.n, plan.m))
 		}
 	}
-	cmd, err := r.command(ctx, args...)
-	if err != nil {
+	if err := r.runLogged(ctx, logOut, args...); err != nil {
 		return err
-	}
-	stderr := &cappedBuffer{max: 1 << 20}
-	out := &maskingWriter{w: logOut, mask: r.sess.mask}
-	cmd.Stdout, cmd.Stderr = out, io.MultiWriter(out, stderr)
-	if err := cmd.Run(); err != nil {
-		if ctx.Err() != nil {
-			return fmt.Errorf("rustic check: %w", ctx.Err())
-		}
-		return errors.New(r.sess.mask(rusticFailure("rustic check", err, string(stderr.Bytes())).Error()))
 	}
 	_, _ = fmt.Fprintln(logOut, "rustic check found no errors")
 	return nil
@@ -899,7 +917,7 @@ func (r *rusticRepo) indexPacks(ctx context.Context) ([]rusticPack, error) {
 	if err != nil {
 		return nil, err
 	}
-	stderr := &cappedBuffer{max: 1 << 20}
+	stderr := newRusticLog(io.Discard)
 	cmd.Stderr = stderr
 	out, err := cmd.StdoutPipe()
 	if err != nil {
@@ -912,13 +930,13 @@ func (r *rusticRepo) indexPacks(ctx context.Context) ([]rusticPack, error) {
 	if readErr != nil {
 		cancel()
 	}
-	waitErr := cmd.Wait()
+	waitErr := stderr.finish("list indexpacks", cmd.Wait())
 	switch {
-	case waitErr != nil && (readErr == nil || rusticErrors(string(stderr.Bytes())) != ""):
+	case waitErr != nil && (readErr == nil || rusticErrors(string(stderr.keep.Bytes())) != ""):
 		if ctx.Err() != nil && readErr == nil {
 			return nil, fmt.Errorf("rustic list indexpacks: %w", ctx.Err())
 		}
-		return nil, errors.New(r.sess.mask(rusticFailure("rustic list indexpacks", waitErr, string(stderr.Bytes())).Error()))
+		return nil, errors.New(r.sess.mask(rusticFailure("rustic list indexpacks", waitErr, string(stderr.keep.Bytes())).Error()))
 	case readErr != nil:
 		return nil, fmt.Errorf("rustic list indexpacks: %w", readErr)
 	}
