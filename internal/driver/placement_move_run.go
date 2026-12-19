@@ -246,6 +246,20 @@ func (m *placementMover) reconcile(ctx context.Context, act bool) (placementReco
 	return out, nil
 }
 
+// A killed process can leave a visible rename before either directory
+// was flushed. Repeat both flushes before recording the rename as durable.
+func (s *placementSide) flushObservedRename(rel string, private int) error {
+	parent, _, err := s.openParent(rel)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(parent)
+	if err := unix.Fsync(parent); err != nil {
+		return err
+	}
+	return unix.Fsync(private)
+}
+
 func (m *placementMover) reconcileOne(ctx context.Context, rec HandoffRecord, act bool, out *placementReconcile) error {
 	block := func(why string) { out.blocked = append(out.blocked, why) }
 	for {
@@ -295,6 +309,9 @@ func (m *placementMover) reconcileOne(ctx context.Context, rec HandoffRecord, ac
 				return nil
 			}
 		case ActionRecordPublished:
+			if err := dst.flushObservedRename(rec.RelPath, dst.staging); err != nil {
+				return fmt.Errorf("cannot flush publication of %s: %w", rec.RelPath, err)
+			}
 			next, err := m.journal.Advance(rec.OpID, PhasePublished, nil)
 			if err != nil {
 				return persistErr(rec.RelPath, "was published", err)
@@ -318,6 +335,9 @@ func (m *placementMover) reconcileOne(ctx context.Context, rec HandoffRecord, ac
 				continue
 			}
 		case ActionRecordRetired:
+			if err := src.flushObservedRename(rec.RelPath, src.recovery); err != nil {
+				return fmt.Errorf("cannot flush retirement of %s: %w", rec.RelPath, err)
+			}
 			var st unix.Stat_t
 			if err := unix.Fstatat(src.recovery, rec.OpID, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
 				block(fmt.Sprintf("%s (handoff %s): the recovery copy cannot be read again (%v); every copy is kept for review", rec.RelPath, rec.OpID, err))

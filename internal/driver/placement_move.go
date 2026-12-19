@@ -285,9 +285,12 @@ func isHandoffFile(st *unix.Stat_t, id HandoffFileID) bool {
 }
 
 func openNoATime(dirfd int, name string) (int, error) {
-	fd, err := unix.Openat(dirfd, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NOATIME, 0)
+	// A FIFO can replace a scanned file before we open it. Reach the
+	// caller's regular-file check without waiting for a writer.
+	const flags = unix.O_RDONLY | unix.O_NOFOLLOW | unix.O_CLOEXEC | unix.O_NONBLOCK | unix.O_NOCTTY
+	fd, err := unix.Openat(dirfd, name, flags|unix.O_NOATIME, 0)
 	if err == unix.EPERM {
-		fd, err = unix.Openat(dirfd, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		fd, err = unix.Openat(dirfd, name, flags, 0)
 	}
 	return fd, err
 }

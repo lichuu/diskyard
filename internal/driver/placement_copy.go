@@ -112,10 +112,7 @@ func PlacementCopy(ctx context.Context, srcDirFd int, name string, stageDirFd in
 
 	// O_NOATIME: copying must not change the source, its access time
 	// included. Only the owner or root may ask for it.
-	srcFd, err := unix.Openat(srcDirFd, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NOATIME, 0)
-	if err == unix.EPERM {
-		srcFd, err = unix.Openat(srcDirFd, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	}
+	srcFd, err := openNoATime(srcDirFd, name)
 	if err != nil {
 		return res, fmt.Errorf("open source %q: %w", name, err)
 	}

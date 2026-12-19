@@ -485,3 +485,36 @@ func TestPlacementCopyDoesNotInheritStagingACL(t *testing.T) {
 		t.Fatal("copy inherited extra permissions from staging")
 	}
 }
+
+// A path can change after the scan. A FIFO with no writer must not keep
+// the folder closed waiting for open to return.
+func TestPlacementCopyRefusesIdlePipe(t *testing.T) {
+	src, stage := t.TempDir(), t.TempDir()
+	srcFd, stageFd := openDirFd(t, src), openDirFd(t, stage)
+	checkIdlePipe(t, filepath.Join(src, "pipe"), func() error {
+		_, err := PlacementCopy(context.Background(), srcFd, "pipe", stageFd, "copy")
+		return err
+	})
+}
+
+func checkIdlePipe(t *testing.T, path string, read func() error) {
+	t.Helper()
+	if err := unix.Mkfifo(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- read() }()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "not a regular file") {
+			t.Fatalf("FIFO: %v", err)
+		}
+	case <-time.After(time.Second):
+		// Let a blocked reader exit before cleaning up the fixture.
+		if fd, err := unix.Open(path, unix.O_RDWR|unix.O_NONBLOCK, 0); err == nil {
+			defer unix.Close(fd)
+			<-done
+		}
+		t.Fatal("opening a non-regular file waited for a writer")
+	}
+}

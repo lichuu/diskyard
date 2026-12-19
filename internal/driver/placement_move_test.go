@@ -1052,3 +1052,51 @@ func TestPlacementMoveSkipsUnrecordableNames(t *testing.T) {
 		t.Fatalf("journal: %d records, corrupt: %v", j.Len(), j.Corrupt())
 	}
 }
+
+// After a process crash a rename can be visible but still unflushed. A path-only
+// descriptor supports the same lookups but makes fsync fail deterministically.
+func TestPlacementReconcileFlushesObservedRenames(t *testing.T) {
+	for _, tc := range []struct {
+		point string
+		phase HandoffPhase
+	}{
+		{"after publish", PhaseCopied},
+		{"after retire", PhasePublished},
+	} {
+		t.Run(tc.point, func(t *testing.T) {
+			f := newMoveFixture(t)
+			if _, _, crashed := f.run(crashAt(tc.point, 1)); crashed == nil {
+				t.Fatal("never reached rename")
+			}
+			m := &placementMover{ruleID: "r1", journal: openJournal(t, f.journal)}
+			defer m.closeSides()
+			for _, dir := range f.branches() {
+				side, err := openPlacementSide(dir, "", 0, 0, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				m.sides = append(m.sides, side)
+			}
+			fd := &m.sides[1].staging
+			if tc.phase == PhasePublished {
+				fd = &m.sides[0].recovery
+			}
+			pathOnly, err := unix.Openat(*fd, ".", unix.O_PATH|unix.O_CLOEXEC, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			unix.Close(*fd)
+			*fd = pathOnly
+			if _, err := m.reconcile(context.Background(), true); !errors.Is(err, unix.EBADF) {
+				t.Fatalf("reconciliation ignored failed directory flush: %v", err)
+			}
+			if left := m.journal.Unfinished(); len(left) != 1 || left[0].Phase != tc.phase {
+				t.Fatalf("advanced before flush: %+v", left)
+			}
+			if r := f.reconcile(t); r.finished != 1 {
+				t.Fatalf("retry: %+v", r)
+			}
+			f.checkVisible(t)
+		})
+	}
+}
