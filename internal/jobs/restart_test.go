@@ -223,8 +223,12 @@ func TestARunOfAnotherProcessIsLeftAloneAndNotOverlapped(t *testing.T) {
 	env := newRestartEnv(t)
 	ctx := context.Background()
 	j := newBackupJob(t, env.st, "bk-cli")
+	j, err := env.st.GetJob(ctx, j.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	other := store.RunOwner{Token: "cli-process", PID: os.Getppid()}
-	if err := env.st.ClaimJobRun(ctx, domain.JobRun{ID: "r-cli", JobID: j.ID, Kind: j.Kind, Trigger: "manual", StartedAt: time.Now().UTC().Format(time.RFC3339Nano)}, other); err != nil {
+	if err := env.st.ClaimJobRun(ctx, domain.JobRun{ID: "r-cli", JobID: j.ID, Kind: j.Kind, Trigger: "manual", StartedAt: time.Now().UTC().Format(time.RFC3339Nano)}, other, j.UpdatedAt); err != nil {
 		t.Fatal(err)
 	}
 	eng := env.engine(t)
@@ -250,8 +254,12 @@ func TestARunOfAGoneProcessDoesNotHoldTheJob(t *testing.T) {
 	d := &countingDriver{kind: "test.block"}
 	j := env.job(t, domain.Job{ID: "job-gone", Kind: "test.block", Enabled: true})
 	eng := env.engine(t, d)
+	j, err := env.st.GetJob(ctx, j.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	gone := store.RunOwner{Token: "dead-process", PID: deadPID(t)}
-	if err := env.st.ClaimJobRun(ctx, domain.JobRun{ID: "r-dead", JobID: j.ID, Kind: j.Kind, Trigger: "manual", StartedAt: time.Now().UTC().Format(time.RFC3339Nano)}, gone); err != nil {
+	if err := env.st.ClaimJobRun(ctx, domain.JobRun{ID: "r-dead", JobID: j.ID, Kind: j.Kind, Trigger: "manual", StartedAt: time.Now().UTC().Format(time.RFC3339Nano)}, gone, j.UpdatedAt); err != nil {
 		t.Fatal(err)
 	}
 	run, err := eng.Trigger(ctx, j.ID, "manual")

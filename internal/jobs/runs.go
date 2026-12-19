@@ -119,7 +119,7 @@ func (e *Engine) start(ctx context.Context, jobID, trigger, note string, prepare
 		Trigger: trigger, Status: "running", StartedAt: started.Format(time.RFC3339Nano),
 	}
 	processRuns.Store(run.ID, struct{}{})
-	if err := e.claim(ctx, run); err != nil {
+	if err := e.claim(ctx, run, j.UpdatedAt); err != nil {
 		processRuns.Delete(run.ID)
 		release()
 		return domain.JobRun{}, err
@@ -180,10 +180,10 @@ func (e *Engine) start(ctx context.Context, jobID, trigger, note string, prepare
 
 // claim records run as its job's run in progress. A run in the way whose
 // process is gone is closed first.
-func (e *Engine) claim(ctx context.Context, run domain.JobRun) error {
-	err := e.store.ClaimJobRun(ctx, run, processOwner)
+func (e *Engine) claim(ctx context.Context, run domain.JobRun, updatedAt string) error {
+	err := e.store.ClaimJobRun(ctx, run, processOwner, updatedAt)
 	if errors.Is(err, store.ErrRunInProgress) && e.closeAbandoned(ctx, run.JobID) {
-		err = e.store.ClaimJobRun(ctx, run, processOwner)
+		err = e.store.ClaimJobRun(ctx, run, processOwner, updatedAt)
 	}
 	if errors.Is(err, store.ErrRunInProgress) {
 		return ErrJobRunning

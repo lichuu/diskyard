@@ -2,6 +2,8 @@ package jobs
 
 import (
 	"context"
+	"errors"
+	"io"
 	"strings"
 	"testing"
 
@@ -169,5 +171,34 @@ func TestWhileIdleFailsClosedOnReadError(t *testing.T) {
 		return nil
 	}); err == nil {
 		t.Fatal("expected idle check to report the store failure")
+	}
+}
+
+func TestRunRechecksRevisionWhenClaiming(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(":memory:", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	j := domain.Job{ID: "night", Name: "night", Kind: "test", Enabled: true}
+	if err := st.UpsertJob(ctx, j); err != nil {
+		t.Fatal(err)
+	}
+	e := NewEngine(st, nil, nil)
+	defer e.Stop()
+	_, err = e.start(ctx, j.ID, "schedule", "", func(old domain.Job) (string, runFunc, error) {
+		// Another process pauses the job between reading and claiming it.
+		j.Enabled = false
+		if err := st.UpsertJob(ctx, j); err != nil {
+			t.Fatal(err)
+		}
+		return old.Kind, func(context.Context, io.Writer) (string, error) { return "stale", nil }, nil
+	})
+	if !errors.Is(err, store.ErrStale) {
+		t.Fatalf("stale run claim: %v", err)
+	}
+	if runs, err := st.ListJobRuns(ctx, j.ID, 10); err != nil || len(runs) != 0 {
+		t.Fatalf("stale claim recorded a run: %+v, %v", runs, err)
 	}
 }

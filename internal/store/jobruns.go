@@ -58,15 +58,15 @@ func (s *Store) ensureJobRunOwner(ctx context.Context) error {
 }
 
 // ClaimJobRun records r as the job's run in progress, owned by owner, unless
-// the job already has one: then nothing is recorded and ErrRunInProgress is
-// returned. The check and the insert are one statement, so two processes
-// can never both start a run of the same job.
-func (s *Store) ClaimJobRun(ctx context.Context, r domain.JobRun, owner RunOwner) error {
+// the job changed since preparation or already has a run in progress.
+// Checking both in the insert closes the race with a CLI edit or pause.
+func (s *Store) ClaimJobRun(ctx context.Context, r domain.JobRun, owner RunOwner, updatedAt string) error {
 	res, err := s.db.ExecContext(ctx,
 		`INSERT INTO job_runs(id, job_id, kind, trigger, status, summary, log_text, started_at, finished_at, duration_ms, owner, owner_pid, heartbeat_at)
 		 SELECT ?, ?, ?, ?, 'running', '', '', ?, NULL, 0, ?, ?, ?
-		 WHERE NOT EXISTS (SELECT 1 FROM job_runs WHERE job_id = ? AND status = 'running')`,
-		r.ID, r.JobID, r.Kind, r.Trigger, r.StartedAt, owner.Token, owner.PID, nowUTC(), r.JobID,
+		 FROM jobs WHERE id = ? AND updated_at = ?
+		 AND NOT EXISTS (SELECT 1 FROM job_runs WHERE job_id = ? AND status = 'running')`,
+		r.ID, r.JobID, r.Kind, r.Trigger, r.StartedAt, owner.Token, owner.PID, nowUTC(), r.JobID, updatedAt, r.JobID,
 	)
 	if err != nil {
 		return err
@@ -74,6 +74,14 @@ func (s *Store) ClaimJobRun(ctx context.Context, r domain.JobRun, owner RunOwner
 	if n, err := res.RowsAffected(); err != nil {
 		return err
 	} else if n == 0 {
+		var current string
+		err := s.db.QueryRowContext(ctx, "SELECT updated_at FROM jobs WHERE id = ?", r.JobID).Scan(&current)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err != nil || current != updatedAt {
+			return ErrStale
+		}
 		return ErrRunInProgress
 	}
 	return nil
