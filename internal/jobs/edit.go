@@ -34,11 +34,12 @@ func invalidf(format string, args ...any) error {
 // the stored one as a whole. To clear the schedule (a job run only by hand),
 // point Schedule at "".
 type JobChange struct {
-	Name     *string
-	Kind     string // optional; must match the job's kind
-	Schedule *string
-	Enabled  *bool
-	Spec     json.RawMessage
+	ExpectedUpdatedAt string
+	Name              *string
+	Kind              string // optional; must match the job's kind
+	Schedule          *string
+	Enabled           *bool
+	Spec              json.RawMessage
 	// Secret replaces the job's password or key; empty keeps the stored one.
 	Secret      string
 	ClearSecret bool
@@ -81,7 +82,7 @@ func JobRepo(kind string, spec json.RawMessage) (tool, repo string) {
 // SaveJobSecrets stores a job's typed secret (pointing the spec's
 // secretName at it) and its repository's storage credentials. It returns
 // the spec to save.
-func SaveJobSecrets(ctx context.Context, st *store.Store, j domain.Job, secret string, creds map[string]string, clearCreds []string) (json.RawMessage, error) {
+func SaveJobSecrets(ctx context.Context, st store.Secrets, j domain.Job, secret string, creds map[string]string, clearCreds []string) (json.RawMessage, error) {
 	spec := j.Spec
 	tool, repo := JobRepo(j.Kind, spec)
 	if len(creds) > 0 || len(clearCreds) > 0 {
@@ -141,6 +142,9 @@ func (e *Engine) UpdateJob(ctx context.Context, id string, ch JobChange) (domain
 	cur, err := e.store.GetJob(ctx, id)
 	if err != nil {
 		return domain.Job{}, err
+	}
+	if ch.ExpectedUpdatedAt != "" && cur.UpdatedAt != ch.ExpectedUpdatedAt {
+		return domain.Job{}, fmt.Errorf("job changed, reopen it before saving: %w", store.ErrStale)
 	}
 	if ch.ClearSecret && ch.Secret != "" {
 		return domain.Job{}, invalidf("give a new secret or clear it, not both")
@@ -205,28 +209,33 @@ func (e *Engine) UpdateJob(ctx context.Context, id string, ch JobChange) (domain
 	runChange := canonicalJSON(cur.Spec) != canonicalJSON(next.Spec) || ch.Secret != "" || ch.ClearSecret || ch.ReportToken != "" ||
 		len(ch.RepoCredentials) > 0 || len(ch.ClearRepoCredentials) > 0
 	save := func() error {
-		spec, err := SaveJobSecrets(ctx, e.store, next, ch.Secret, ch.RepoCredentials, ch.ClearRepoCredentials)
-		if err != nil {
-			return err
-		}
-		if next.Spec, err = saveReportToken(ctx, e.store, id, cur.Spec, spec, ch.ReportToken); err != nil {
-			return err
-		}
-		upsert := e.store.UpsertJob
-		if !runChangesContent(ch, cur.Spec, next.Spec) {
-			upsert = func(ctx context.Context, j domain.Job) error {
-				return e.store.UpsertJobSameContent(ctx, j, cur.UpdatedAt)
+		return e.store.WithJobWrite(ctx, func(w *store.JobWrite) error {
+			spec, err := SaveJobSecrets(ctx, w, next, ch.Secret, ch.RepoCredentials, ch.ClearRepoCredentials)
+			if err != nil {
+				return err
 			}
-		}
-		if err := upsert(ctx, next); err != nil {
-			return &InvalidJobError{Msg: err.Error()}
-		}
-		if ch.ClearSecret {
-			return e.store.DeleteSecret(ctx, JobSecretName(id))
-		}
-		return nil
+			if next.Spec, err = saveReportToken(ctx, w, id, cur.Spec, spec, ch.ReportToken); err != nil {
+				return err
+			}
+			if ch.ClearSecret {
+				if err := w.DeleteSecret(ctx, JobSecretName(id)); err != nil {
+					return err
+				}
+			}
+			if err := w.SaveJob(ctx, next, !runChangesContent(ch, cur.Spec, next.Spec), runChange); err != nil {
+				if errors.Is(err, store.ErrRunInProgress) {
+					return ErrJobRunning
+				}
+				if errors.Is(err, store.ErrStale) {
+					return err
+				}
+				return &InvalidJobError{Msg: err.Error()}
+			}
+			return nil
+		})
 	}
 	if runChange {
+		e.closeAbandoned(ctx, id)
 		err = e.WhileIdle(id, save)
 	} else {
 		err = save()
@@ -290,9 +299,13 @@ func (e *Engine) SetEnabled(ctx context.Context, id string, enabled bool) (domai
 		return domain.Job{}, err
 	}
 	if j.Enabled != enabled {
-		base := j.UpdatedAt
 		j.Enabled = enabled
-		if err := e.store.UpsertJobSameContent(ctx, j, base); err != nil {
+		if err := e.store.WithJobWrite(ctx, func(w *store.JobWrite) error {
+			return w.SaveJob(ctx, j, true, false)
+		}); err != nil {
+			if errors.Is(err, store.ErrStale) {
+				return domain.Job{}, err
+			}
 			return domain.Job{}, &InvalidJobError{Msg: err.Error()}
 		}
 		if err := e.Reload(context.WithoutCancel(ctx)); err != nil {
@@ -332,8 +345,20 @@ func RemoteUsers(ctx context.Context, st *store.Store, name string) ([]string, e
 	return users, nil
 }
 
-// SaveNewReportToken stores a new job's report token; it returns the spec to
-// save.
-func SaveNewReportToken(ctx context.Context, st *store.Store, jobID string, spec json.RawMessage, token string) (json.RawMessage, error) {
-	return saveReportToken(ctx, st, jobID, nil, spec, token)
+// CreateJob stores a validated job and all its credentials in one transaction.
+func CreateJob(ctx context.Context, st *store.Store, j domain.Job, secret string, creds map[string]string, reportToken string) error {
+	j.UpdatedAt = ""
+	return st.WithJobWrite(ctx, func(w *store.JobWrite) error {
+		spec, err := SaveJobSecrets(ctx, w, j, secret, creds, nil)
+		if err != nil {
+			return err
+		}
+		if j.Spec, err = saveReportToken(ctx, w, j.ID, nil, spec, reportToken); err != nil {
+			return err
+		}
+		if err := w.SaveJob(ctx, j, false, false); err != nil {
+			return fmt.Errorf("%w: %w", store.ErrConflict, err)
+		}
+		return nil
+	})
 }

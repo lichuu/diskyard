@@ -10,6 +10,7 @@ import (
 
 	"diskyard/internal/domain"
 	"diskyard/internal/jobs"
+	"diskyard/internal/store"
 )
 
 func resticJob(id string) domain.Job {
@@ -233,5 +234,57 @@ func TestNextRunsPreview(t *testing.T) {
 	}
 	if _, err := jobs.NextRuns("0 25 * * *", from, 3); err == nil {
 		t.Fatal("hour 25 accepted")
+	}
+}
+
+func TestRejectedJobEditKeepsCredentials(t *testing.T) {
+	eng, st, _, _ := newTestJobsEnv(t)
+	ctx := context.Background()
+	j := resticJob("offsite")
+	spec, err := jobs.SaveJobSecrets(ctx, st, j, "old", map[string]string{"AWS_ACCESS_KEY_ID": "old-key"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.Spec = spec
+	if err := st.UpsertJob(ctx, j); err != nil {
+		t.Fatal(err)
+	}
+	_, err = eng.UpdateJob(ctx, j.ID, jobs.JobChange{
+		Secret: "new", RepoCredentials: map[string]string{"AWS_ACCESS_KEY_ID": "new-key"},
+		ReportToken: "no-report-address",
+	})
+	if !jobs.IsInvalid(err) || !strings.Contains(err.Error(), "report address") {
+		t.Fatalf("edit without a report address: %v", err)
+	}
+	const repo = "s3:http://minio:9000/bucket"
+	for _, name := range []string{jobs.JobSecretName(j.ID), "restic:" + repo} {
+		if got, err := st.GetSecret(ctx, name); err != nil || string(got) != "old" {
+			t.Errorf("%s changed on a rejected edit: %q, %v", name, got, err)
+		}
+	}
+	if got, err := jobs.LoadRepoEnv(ctx, st, "restic", repo); err != nil || got["AWS_ACCESS_KEY_ID"] != "old-key" {
+		t.Errorf("credentials changed on a rejected edit: %v, %v", got, err)
+	}
+}
+
+func TestDuplicateJobCreationRollsBackPendingCredentials(t *testing.T) {
+	_, st, _, _ := newTestJobsEnv(t)
+	ctx := t.Context()
+	j := resticJob("offsite")
+	if err := jobs.CreateJob(ctx, st, j, "first", nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := jobs.CreateJob(ctx, st, j, "second", map[string]string{"AWS_ACCESS_KEY_ID": "second"}, ""); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("duplicate creation: %v", err)
+	}
+	const repo = "s3:http://minio:9000/bucket"
+	for _, key := range []string{jobs.JobSecretName(j.ID), "restic:" + repo} {
+		got, err := st.GetSecret(ctx, key)
+		if err != nil || string(got) != "first" {
+			t.Errorf("original credential lost: %v", err)
+		}
+	}
+	if env, err := jobs.LoadRepoEnv(ctx, st, "restic", repo); err != nil || len(env) != 0 {
+		t.Fatalf("credentials survived a rejected creation: %v", err)
 	}
 }

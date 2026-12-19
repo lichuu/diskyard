@@ -69,7 +69,7 @@ func validateReport(spec json.RawMessage) error {
 // saveReportToken stores the token typed for a job's report and records in
 // the spec that there is one. A stored token goes only to the address it was
 // given for: another address drops it.
-func saveReportToken(ctx context.Context, st *store.Store, jobID string, cur, next json.RawMessage, token string) (json.RawMessage, error) {
+func saveReportToken(ctx context.Context, st store.Secrets, jobID string, cur, next json.RawMessage, token string) (json.RawMessage, error) {
 	r, err := specReport(next)
 	if err != nil {
 		return nil, invalidf("spec must be a JSON object")

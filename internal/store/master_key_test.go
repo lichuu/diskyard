@@ -50,3 +50,68 @@ func TestConcurrentFirstOpenUsesOneMasterKey(t *testing.T) {
 		t.Fatalf("master key permissions: %v (%v)", info, err)
 	}
 }
+
+func TestMissingOrReplacedKeyCannotSplitAnExistingStore(t *testing.T) {
+	dir := t.TempDir()
+	db, key := filepath.Join(dir, "diskyard.db"), filepath.Join(dir, "master.key")
+	st, err := Open(db, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := t.Context()
+	if err := st.PutSecret(ctx, "test", []byte("fixture")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SnapshotSettings(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(key, key+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	refuse := func() {
+		t.Helper()
+		if other, err := Open(db, key); err == nil {
+			other.Close()
+			t.Error("opened encrypted store with a different key")
+		}
+	}
+	refuse()
+	if _, err := os.Stat(key); !os.IsNotExist(err) {
+		t.Error("created a replacement key for an encrypted store")
+	}
+	if _, err := OpenSecretBox(key); err != nil {
+		t.Fatal(err)
+	}
+	refuse()
+	if _, err := st.SnapshotSettings(ctx); err == nil {
+		t.Error("backed up the wrong master key")
+	}
+	backup := st.SettingsBackupDir()
+	cp, err := Open(filepath.Join(backup, "diskyard.db"), filepath.Join(backup, "master.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cp.Close()
+	if got, err := cp.GetSecret(ctx, "test"); err != nil || string(got) != "fixture" {
+		t.Fatal("prior settings backup is unreadable")
+	}
+}
+
+func TestUnreadableSecretReturnsError(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(filepath.Join(dir, "db"), filepath.Join(dir, "key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.PutSecret(t.Context(), "fixture", []byte("value")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec("UPDATE secrets SET nonce = X'' WHERE name = 'fixture'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.GetSecret(t.Context(), "fixture"); err == nil {
+		t.Fatal("corrupt record accepted")
+	}
+}

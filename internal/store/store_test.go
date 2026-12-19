@@ -151,10 +151,13 @@ func TestJobContentSinceSurvivesOnlySameContentSaves(t *testing.T) {
 	}
 	created, _ := st.GetJob(ctx, "j1")
 	since := created.UpdatedAt
+	save := func(j domain.Job) error {
+		return st.WithJobWrite(ctx, func(w *store.JobWrite) error { return w.SaveJob(ctx, j, true, false) })
+	}
 
 	time.Sleep(time.Millisecond)
 	created.Enabled = false
-	if err := st.UpsertJobSameContent(ctx, created, created.UpdatedAt); err != nil {
+	if err := save(created); err != nil {
 		t.Fatal(err)
 	}
 	paused, _ := st.GetJob(ctx, "j1")
@@ -162,19 +165,19 @@ func TestJobContentSinceSurvivesOnlySameContentSaves(t *testing.T) {
 		t.Fatalf("pause: updated %s, content since %s, want %s", paused.UpdatedAt, st.JobContentSince(ctx, paused), since)
 	}
 
-	// A save based on an older version of the job keeps nothing.
-	time.Sleep(time.Millisecond)
-	if err := st.UpsertJobSameContent(ctx, paused, created.UpdatedAt); err != nil {
-		t.Fatal(err)
+	// A stale edit must not undo the pause or invalidate the backup evidence.
+	created.Enabled = true
+	if err := save(created); !errors.Is(err, store.ErrStale) {
+		t.Fatalf("stale save: %v", err)
 	}
 	cur, _ := st.GetJob(ctx, "j1")
-	if st.JobContentSince(ctx, cur) != cur.UpdatedAt {
-		t.Fatalf("stale base: content since %s, want %s", st.JobContentSince(ctx, cur), cur.UpdatedAt)
+	if cur.Enabled || cur.UpdatedAt != paused.UpdatedAt || st.JobContentSince(ctx, cur) != since {
+		t.Fatalf("stale save changed the job: %+v", cur)
 	}
 
 	// Any ordinary save is a change of content.
 	time.Sleep(time.Millisecond)
-	if err := st.UpsertJobSameContent(ctx, cur, cur.UpdatedAt); err != nil {
+	if err := save(cur); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(time.Millisecond)

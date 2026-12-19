@@ -20,6 +20,7 @@ import (
 // credentials and report token. A spec that is given replaces the whole
 // stored spec.
 type jobUpdateBody struct {
+	ExpectedUpdatedAt    string            `json:"expectedUpdatedAt,omitempty" doc:"Reject the edit if the stored job changed since this updatedAt value."`
 	Name                 *string           `json:"name,omitempty" doc:"Omit to keep the job's name"`
 	Kind                 string            `json:"kind,omitempty" doc:"Optional; must equal the job's kind"`
 	Schedule             *string           `json:"schedule,omitempty" doc:"5-field cron expression or a shortcut such as @daily; \"\" clears it so the job runs only by hand. Omit to keep the job's schedule"`
@@ -36,7 +37,7 @@ func jobErr(err error) error {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		return huma.Error404NotFound("job not found")
-	case errors.Is(err, jobs.ErrJobRunning):
+	case errors.Is(err, jobs.ErrJobRunning), errors.Is(err, store.ErrStale), errors.Is(err, store.ErrConflict):
 		return huma.Error409Conflict(err.Error())
 	case jobs.IsAdminOnly(err), jobs.IsScope(err):
 		return huma.Error403Forbidden(err.Error())
@@ -111,8 +112,12 @@ func (s *Server) registerJobEditOps(api huma.API) {
 		if err := jobs.CheckKindScope(cur.Kind, p.Can); err != nil {
 			return nil, jobErr(err)
 		}
+		if b.ExpectedUpdatedAt == "" {
+			b.ExpectedUpdatedAt = cur.UpdatedAt
+		}
 		j, err := s.Jobs.UpdateJob(ctx, in.ID, jobs.JobChange{
-			Name: b.Name, Kind: b.Kind, Schedule: b.Schedule, Enabled: b.Enabled, Spec: b.Spec,
+			ExpectedUpdatedAt: b.ExpectedUpdatedAt,
+			Name:              b.Name, Kind: b.Kind, Schedule: b.Schedule, Enabled: b.Enabled, Spec: b.Spec,
 			Secret: b.Secret, ClearSecret: b.ClearSecret,
 			RepoCredentials: b.RepoCredentials, ClearRepoCredentials: b.ClearRepoCredentials,
 			ReportToken: b.ReportToken,
@@ -292,16 +297,8 @@ func (s *Server) registerJobEditOps(api huma.API) {
 		if repo == "" {
 			return nil, huma.Error400BadRequest("repository is required")
 		}
-		if in.Body.Password != "" {
-			if tool != "restic" {
-				return nil, huma.Error400BadRequest("set the password of a " + tool + " repository on its job")
-			}
-			if err := s.Store.PutSecret(ctx, "restic:"+repo, []byte(in.Body.Password)); err != nil {
-				return nil, huma.Error500InternalServerError(err.Error())
-			}
-		}
-		if err := jobs.SaveRepoCredentials(ctx, s.Store, tool, repo, in.Body.Credentials, in.Body.Clear); err != nil {
-			return nil, huma.Error400BadRequest(err.Error())
+		if err := jobs.SetRepoCredentials(ctx, s.Store, tool, repo, in.Body.Password, in.Body.Credentials, in.Body.Clear); err != nil {
+			return nil, jobErr(err)
 		}
 		s.audit(ctx, p, "backup.credentials", redactRepoForAudit(repo), "ok", tool)
 		v, err := s.repoCredentialsView(ctx, tool, repo, "", nil)

@@ -32,8 +32,8 @@ var (
 
 // Store wraps the single WAL-mode SQLite database for diskyard v2.
 type Store struct {
-	db       *sql.DB
-	box      *SecretBox
+	db *sql.DB
+	secretStore
 	mountOps sync.Map // mount IDs being reconciled or removed
 	dbPath   string
 	keyPath  string
@@ -70,14 +70,14 @@ func Open(dbPath, masterKeyPath string) (*Store, error) {
 	var box *SecretBox
 	if masterKeyPath != "" {
 		var err error
-		box, err = OpenSecretBox(masterKeyPath)
+		box, err = openDatabaseKey(db, masterKeyPath)
 		if err != nil {
 			_ = db.Close()
 			return nil, err
 		}
 	}
 
-	s := &Store{db: db, box: box, dbPath: dbPath, keyPath: masterKeyPath}
+	s := &Store{db: db, secretStore: secretStore{q: db, box: box}, dbPath: dbPath, keyPath: masterKeyPath}
 	if err := s.migrate(context.Background()); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -684,29 +684,52 @@ func (s *Store) DeleteJob(ctx context.Context, id string) error {
 
 func jobContentFlag(id string) string { return "job_content:" + id }
 
-// UpsertJobSameContent saves j like UpsertJob, for a change the caller has
-// checked leaves what the job does and where alone (its name, schedule,
-// pause state, retention or report). The job's updated_at still moves, for
-// the scheduler, but JobContentSince keeps the time of its last real change,
-// so runs from before a pause or a rename still count. baseUpdatedAt is the
-// UpdatedAt the caller's change was based on: if the job changed since, the
-// change is saved as an ordinary one.
-func (s *Store) UpsertJobSameContent(ctx context.Context, j domain.Job, baseUpdatedAt string) error {
-	if err := s.CheckDeclarative(ctx, DeclJob, j.ID); err != nil {
-		return err
-	}
+// JobWrite keeps a job, its credentials and its content timestamp atomic.
+// Use the transaction's secret methods inside the callback, never the store's.
+type JobWrite struct {
+	secretStore
+	tx *sql.Tx
+}
+
+func (s *Store) WithJobWrite(ctx context.Context, fn func(*JobWrite) error) error {
 	tx, err := s.db.BeginTx(context.WithoutCancel(ctx), nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if err := fn(&JobWrite{secretStore: secretStore{q: tx, box: s.box}, tx: tx}); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// SaveJob requires the version read before preparing the edit. An empty
+// UpdatedAt means create only. A change to the work itself also requires
+// that no process has claimed a run since the editor checked.
+func (w *JobWrite) SaveJob(ctx context.Context, j domain.Job, sameContent, requireIdle bool) error {
+	tx := w.tx
+	if err := checkDeclarative(ctx, tx, DeclJob, j.ID); err != nil {
+		return err
+	}
 	var updated string
-	err = tx.QueryRowContext(ctx, `SELECT updated_at FROM jobs WHERE id = ?`, j.ID).Scan(&updated)
+	err := tx.QueryRowContext(ctx, "SELECT updated_at FROM jobs WHERE id = ?", j.ID).Scan(&updated)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
+	if j.UpdatedAt != updated || (err == nil && j.UpdatedAt == "") {
+		return fmt.Errorf("job changed or was removed, reload before retrying: %w", ErrStale)
+	}
+	if requireIdle {
+		var busy bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM job_runs WHERE job_id = ? AND status = 'running')", j.ID).Scan(&busy); err != nil {
+			return err
+		}
+		if busy {
+			return ErrRunInProgress
+		}
+	}
 	since := ""
-	if err == nil && updated == baseUpdatedAt {
+	if sameContent && updated != "" {
 		since, err = jobContentSince(ctx, tx, j.ID, updated)
 		if err != nil {
 			return err
@@ -716,20 +739,16 @@ func (s *Store) UpsertJobSameContent(ctx context.Context, j domain.Job, baseUpda
 	if err := upsertJob(ctx, tx, j, now); err != nil {
 		return err
 	}
-	if since == "" {
-		_, err = tx.ExecContext(ctx, `DELETE FROM config WHERE key = ?`, metaKeyPrefix+jobContentFlag(j.ID))
-	} else {
-		err = setMetaFlag(ctx, tx, jobContentFlag(j.ID), now+" "+since)
+	if since != "" {
+		return setMetaFlag(ctx, tx, jobContentFlag(j.ID), now+" "+since)
 	}
-	if err != nil {
-		return err
-	}
-	return tx.Commit()
+	_, err = tx.ExecContext(ctx, `DELETE FROM config WHERE key = ?`, metaKeyPrefix+jobContentFlag(j.ID))
+	return err
 }
 
 // JobContentSince is when what job j does, and where, last changed: its
 // UpdatedAt, unless the change that set UpdatedAt was saved by
-// UpsertJobSameContent. Any other write of the job moves UpdatedAt past the
+// SaveJob with sameContent. Any other write of the job moves UpdatedAt past the
 // recorded one, so the answer falls back to UpdatedAt: it errs towards
 // treating earlier runs as out of date.
 func (s *Store) JobContentSince(ctx context.Context, j domain.Job) string {

@@ -861,11 +861,7 @@ func (s *Server) baseTools() []toolDef {
 						return nil, err
 					}
 				}
-				var err error
-				if j.Spec, err = jobs.SaveJobSecrets(ctx, s.Store, j, p.Secret, p.RepoCredentials, nil); err != nil {
-					return nil, err
-				}
-				if err := s.Store.UpsertJob(ctx, j); err != nil {
+				if err := jobs.CreateJob(ctx, s.Store, j, p.Secret, p.RepoCredentials, ""); err != nil {
 					return nil, err
 				}
 				if c := jobs.MoveConsent(j.Spec); c != "" {
@@ -1133,15 +1129,8 @@ func (s *Server) baseTools() []toolDef {
 				if p.Tool == "" {
 					p.Tool = "restic"
 				}
-				if p.Password != "" {
-					if p.Tool != "restic" {
-						return nil, fmt.Errorf("set the password of a %s repository on its job", p.Tool)
-					}
-					if err := s.Store.PutSecret(ctx, "restic:"+p.Repo, []byte(p.Password)); err != nil {
-						return nil, err
-					}
-				}
-				if err := jobs.SaveRepoCredentials(ctx, s.Store, p.Tool, p.Repo, p.Credentials, p.Clear); err != nil {
+				p.Repo = strings.TrimSpace(p.Repo)
+				if err := jobs.SetRepoCredentials(ctx, s.Store, p.Tool, p.Repo, p.Password, p.Credentials, p.Clear); err != nil {
 					return nil, err
 				}
 				return jobs.RepoCredentialStatus(ctx, s.Store, p.Tool, p.Repo)

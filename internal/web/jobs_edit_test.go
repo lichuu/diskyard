@@ -61,7 +61,7 @@ func TestJobEditAPI(t *testing.T) {
 
 	// Edit every field; the form sends no secret and no credentials.
 	rec = doJSON(h, "PUT", "/api/v1/jobs/"+job.ID, map[string]any{
-		"name": "Offsite weekly", "schedule": "30 3 * * 0", "enabled": true,
+		"expectedUpdatedAt": job.UpdatedAt, "name": "Offsite weekly", "schedule": "30 3 * * 0", "enabled": true,
 		"spec": map[string]any{"repo": repo, "paths": []string{"/srv/media", "/srv/docs"}, "keepDaily": 3, "keepWeekly": 4},
 	}, c, "")
 	if rec.Code != http.StatusOK {
@@ -77,6 +77,22 @@ func TestJobEditAPI(t *testing.T) {
 	}
 	if !strings.Contains(string(edited.Spec), `"engine":"rustic"`) {
 		t.Fatalf("edit lost the program: %s", edited.Spec)
+	}
+
+	// A second tab still has the old form. A stale save must not change
+	// the new schedule or commit any password writes.
+	rec = doJSON(h, "PUT", "/api/v1/jobs/"+job.ID, map[string]any{
+		"expectedUpdatedAt": job.UpdatedAt, "schedule": "", "secret": "stale-password",
+	}, c, "")
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("stale job edit: %d %s", rec.Code, rec.Body.String())
+	}
+	current, err := srv.Store.GetJob(t.Context(), job.ID)
+	if err != nil || current.UpdatedAt != edited.UpdatedAt || current.Schedule != edited.Schedule {
+		t.Fatalf("stale save changed job: %+v %v", current, err)
+	}
+	if got, err := srv.Store.GetSecret(t.Context(), jobs.JobSecretName(job.ID)); err != nil || string(got) != "repo-password" {
+		t.Fatal("stale save changed password")
 	}
 
 	for _, path := range []string{"/pause", "/resume"} {
@@ -297,5 +313,45 @@ func TestJobEditKeepsWhatItLeavesOut(t *testing.T) {
 	kept("cleared schedule", j, "Offsite C", "", 10)
 	if stored, err := srv.Store.GetJob(context.Background(), job.ID); err != nil || stored.Schedule != "" {
 		t.Fatalf("stored after clearing: %+v err=%v", stored, err)
+	}
+}
+
+func TestRejectedJobCreateKeepsRepositoryPassword(t *testing.T) {
+	srv, _ := newTestServer(t, false)
+	c := setupAdmin(t, srv)
+	ctx := context.Background()
+	const repo = "s3:http://minio:9000/bucket"
+	if err := srv.Store.PutSecret(ctx, "restic:"+repo, []byte("original")); err != nil {
+		t.Fatal(err)
+	}
+	rec := doJSON(srv.Handler(), "POST", "/api/v1/jobs", map[string]any{
+		"name": "Offsite", "kind": "backup.restic", "enabled": true,
+		"spec":   map[string]any{"repo": repo, "paths": []string{"/srv/media"}},
+		"secret": "replacement", "reportToken": "no-report-address",
+	}, c, "")
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "report address") {
+		t.Fatalf("expected report rejection: %d %s", rec.Code, rec.Body.String())
+	}
+	if got, err := srv.Store.GetSecret(ctx, "restic:"+repo); err != nil || string(got) != "original" {
+		t.Fatalf("rejected job changed the repository password: %q, %v", got, err)
+	}
+}
+
+func TestRejectedRepoCredentialsKeepPassword(t *testing.T) {
+	srv, _ := newTestServer(t, false)
+	c := setupAdmin(t, srv)
+	ctx := context.Background()
+	const repo = "s3:http://minio:9000/bucket"
+	if err := srv.Store.PutSecret(ctx, "restic:"+repo, []byte("original")); err != nil {
+		t.Fatal(err)
+	}
+	rec := doJSON(srv.Handler(), "PUT", "/api/v1/backups/credentials", map[string]any{
+		"repo": repo, "password": "replacement", "credentials": map[string]string{"unknown": "no"},
+	}, c, "")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected unsupported credential rejection: %d %s", rec.Code, rec.Body.String())
+	}
+	if got, err := srv.Store.GetSecret(ctx, "restic:"+repo); err != nil || string(got) != "original" {
+		t.Fatalf("rejected credentials changed the repository password: %q, %v", got, err)
 	}
 }

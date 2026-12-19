@@ -1386,14 +1386,8 @@ func (s *Server) registerJobOps(api huma.API) {
 		if err := s.Jobs.ValidateJob(j); err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
-		if j.Spec, err = jobs.SaveJobSecrets(ctx, s.Store, j, in.Body.Secret, in.Body.RepoCredentials, nil); err != nil {
+		if err := jobs.CreateJob(ctx, s.Store, j, in.Body.Secret, in.Body.RepoCredentials, in.Body.ReportToken); err != nil {
 			return nil, jobErr(err)
-		}
-		if j.Spec, err = jobs.SaveNewReportToken(ctx, s.Store, j.ID, j.Spec, in.Body.ReportToken); err != nil {
-			return nil, jobErr(err)
-		}
-		if err := s.Store.UpsertJob(ctx, j); err != nil {
-			return nil, huma.Error409Conflict(err.Error())
 		}
 		if err := s.Jobs.Reload(context.WithoutCancel(ctx)); err != nil {
 			return nil, huma.Error500InternalServerError("Change saved but schedules could not be refreshed", err)
@@ -1403,7 +1397,10 @@ func (s *Server) registerJobOps(api huma.API) {
 			s.audit(ctx, p, "job.move_consent", j.Name, "ok", c)
 		}
 		s.Events.Publish("jobs")
-		saved, _ := s.Store.GetJob(ctx, j.ID)
+		saved, err := s.Store.GetJob(ctx, j.ID)
+		if err != nil {
+			return nil, jobErr(err)
+		}
 		return &struct{ Body domain.Job }{Body: saved}, nil
 	})
 

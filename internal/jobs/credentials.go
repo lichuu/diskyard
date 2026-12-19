@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strings"
 
 	"diskyard/internal/domain"
 	"diskyard/internal/store"
@@ -25,7 +26,14 @@ func repoEnvSecretName(tool, repo string) string {
 
 // LoadRepoEnv returns the stored storage credentials of a repository.
 func LoadRepoEnv(ctx context.Context, st *store.Store, tool, repo string) (map[string]string, error) {
-	if st == nil || repo == "" {
+	if st == nil {
+		return map[string]string{}, nil
+	}
+	return loadRepoEnv(ctx, st, tool, repo)
+}
+
+func loadRepoEnv(ctx context.Context, st store.Secrets, tool, repo string) (map[string]string, error) {
+	if repo == "" {
 		return map[string]string{}, nil
 	}
 	b, err := st.GetSecret(ctx, repoEnvSecretName(tool, repo))
@@ -42,10 +50,29 @@ func LoadRepoEnv(ctx context.Context, st *store.Store, tool, repo string) (map[s
 	return env, nil
 }
 
+// SetRepoCredentials changes a repository password and storage keys together.
+func SetRepoCredentials(ctx context.Context, st *store.Store, tool, repo, password string, set map[string]string, clear []string) error {
+	repo = strings.TrimSpace(repo)
+	return st.WithJobWrite(ctx, func(w *store.JobWrite) error {
+		if password != "" {
+			if tool != "restic" {
+				return invalidf("set the password of a %s repository on its job", tool)
+			}
+			if err := w.PutSecret(ctx, "restic:"+repo, []byte(password)); err != nil {
+				return err
+			}
+		}
+		if err := SaveRepoCredentials(ctx, w, tool, repo, set, clear); err != nil {
+			return &InvalidJobError{Msg: err.Error()}
+		}
+		return nil
+	})
+}
+
 // SaveRepoCredentials stores storage credentials for a repository: a key
 // with a non-empty value is set, a key in clear is removed, and every other
 // stored key is kept, so a form can leave secrets it does not show blank.
-func SaveRepoCredentials(ctx context.Context, st *store.Store, tool, repo string, set map[string]string, clear []string) error {
+func SaveRepoCredentials(ctx context.Context, st store.Secrets, tool, repo string, set map[string]string, clear []string) error {
 	if repo == "" {
 		return errors.New("repository is required")
 	}
@@ -69,7 +96,7 @@ func SaveRepoCredentials(ctx context.Context, st *store.Store, tool, repo string
 	if len(typed) == 0 && len(clear) == 0 {
 		return nil
 	}
-	env, err := LoadRepoEnv(ctx, st, tool, repo)
+	env, err := loadRepoEnv(ctx, st, tool, repo)
 	if err != nil {
 		return err
 	}

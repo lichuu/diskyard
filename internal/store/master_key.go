@@ -4,6 +4,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -22,6 +23,10 @@ func OpenSecretBox(keyPath string) (*SecretBox, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read master key: %w", err)
 	}
+	return boxFromKey(keyPath, key)
+}
+
+func boxFromKey(keyPath string, key []byte) (*SecretBox, error) {
 	if len(key) != 32 {
 		return nil, fmt.Errorf("master key at %s must be 32 bytes (got %d)", keyPath, len(key))
 	}
@@ -69,4 +74,51 @@ func createMasterKey(path string) error {
 	}
 	defer d.Close()
 	return d.Sync()
+}
+
+// A missing key is a first start only if the database has no encrypted data.
+// Check an existing record before accepting writes under a restored key.
+func openDatabaseKey(db *sql.DB, path string) (*SecretBox, error) {
+	var exists bool
+	if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='secrets')").Scan(&exists); err != nil {
+		return nil, err
+	}
+	if !exists {
+		return OpenSecretBox(path)
+	}
+	var populated bool
+	if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM secrets)").Scan(&populated); err != nil {
+		return nil, err
+	}
+	if !populated {
+		return OpenSecretBox(path)
+	}
+	key, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("restore the master key for this database: %w", err)
+	}
+	box, err := boxFromKey(path, key)
+	if err != nil {
+		return nil, err
+	}
+	return box, box.checkDatabase(db)
+}
+
+func (box *SecretBox) checkDatabase(db *sql.DB) error {
+	var name string
+	var nonce, ct []byte
+	err := db.QueryRow("SELECT name,nonce,ciphertext FROM secrets LIMIT 1").Scan(&name, &nonce, &ct)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if len(nonce) != box.aead.NonceSize() {
+		return errors.New("invalid encrypted record in database")
+	}
+	if _, err := box.aead.Open(nil, nonce, ct, []byte(name)); err != nil {
+		return errors.New("cannot read an encrypted record with this master key. Check the database and restore its matching key")
+	}
+	return nil
 }

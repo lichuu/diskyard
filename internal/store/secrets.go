@@ -17,8 +17,23 @@ type SecretBox struct {
 	aead cipher.AEAD
 }
 
+// Secrets is the credential access shared by the store and a job write.
+type Secrets interface {
+	GetSecret(context.Context, string) ([]byte, error)
+	PutSecret(context.Context, string, []byte) error
+	DeleteSecret(context.Context, string) error
+}
+
+type secretStore struct {
+	q interface {
+		sqlQueryRower
+		sqlExecer
+	}
+	box *SecretBox
+}
+
 // PutSecret encrypts and upserts a named secret into SQLite.
-func (s *Store) PutSecret(ctx context.Context, name string, plaintext []byte) error {
+func (s *secretStore) PutSecret(ctx context.Context, name string, plaintext []byte) error {
 	if s.box == nil {
 		return errors.New("secret box not configured")
 	}
@@ -27,7 +42,7 @@ func (s *Store) PutSecret(ctx context.Context, name string, plaintext []byte) er
 		return err
 	}
 	ct := s.box.aead.Seal(nil, nonce, plaintext, []byte(name))
-	_, err := s.db.ExecContext(ctx,
+	_, err := s.q.ExecContext(ctx,
 		`INSERT INTO secrets(name, ciphertext, nonce, updated_at) VALUES(?, ?, ?, ?)
 		 ON CONFLICT(name) DO UPDATE SET ciphertext=excluded.ciphertext, nonce=excluded.nonce, updated_at=excluded.updated_at`,
 		name, ct, nonce, nowUTC(),
@@ -36,14 +51,17 @@ func (s *Store) PutSecret(ctx context.Context, name string, plaintext []byte) er
 }
 
 // GetSecret retrieves and decrypts a named secret. Returns sql.ErrNoRows if absent.
-func (s *Store) GetSecret(ctx context.Context, name string) ([]byte, error) {
+func (s *secretStore) GetSecret(ctx context.Context, name string) ([]byte, error) {
 	if s.box == nil {
 		return nil, errors.New("secret box not configured")
 	}
 	var ct, nonce []byte
-	err := s.db.QueryRowContext(ctx, `SELECT ciphertext, nonce FROM secrets WHERE name = ?`, name).Scan(&ct, &nonce)
+	err := s.q.QueryRowContext(ctx, `SELECT ciphertext, nonce FROM secrets WHERE name = ?`, name).Scan(&ct, &nonce)
 	if err != nil {
 		return nil, err
+	}
+	if len(nonce) != s.box.aead.NonceSize() {
+		return nil, errors.New("invalid encrypted record in database")
 	}
 	pt, err := s.box.aead.Open(nil, nonce, ct, []byte(name))
 	if err != nil {
@@ -53,15 +71,15 @@ func (s *Store) GetSecret(ctx context.Context, name string) ([]byte, error) {
 }
 
 // DeleteSecret removes a named secret.
-func (s *Store) DeleteSecret(ctx context.Context, name string) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM secrets WHERE name = ?`, name)
+func (s *secretStore) DeleteSecret(ctx context.Context, name string) error {
+	_, err := s.q.ExecContext(ctx, `DELETE FROM secrets WHERE name = ?`, name)
 	return err
 }
 
 // HasSecret reports whether a named secret exists without decrypting it.
-func (s *Store) HasSecret(ctx context.Context, name string) (bool, error) {
+func (s *secretStore) HasSecret(ctx context.Context, name string) (bool, error) {
 	var exists int
-	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM secrets WHERE name = ?`, name).Scan(&exists)
+	err := s.q.QueryRowContext(ctx, `SELECT 1 FROM secrets WHERE name = ?`, name).Scan(&exists)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}

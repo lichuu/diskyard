@@ -47,6 +47,21 @@ func (s *Store) SnapshotSettings(ctx context.Context) (string, error) {
 	if dir == "" {
 		return "", errors.New("Diskyard's settings are not kept on disk")
 	}
+	var key []byte
+	if s.keyPath != "" {
+		var err error
+		key, err = os.ReadFile(s.keyPath)
+		if err != nil {
+			return "", fmt.Errorf("read master key: %w", err)
+		}
+		box, err := boxFromKey(s.keyPath, key)
+		if err != nil {
+			return "", err
+		}
+		if err := box.checkDatabase(s.db); err != nil {
+			return "", err
+		}
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
@@ -60,11 +75,7 @@ func (s *Store) SnapshotSettings(ctx context.Context) (string, error) {
 	if err := os.Rename(tmp, filepath.Join(dir, "diskyard.db")); err != nil {
 		return "", err
 	}
-	if s.keyPath != "" {
-		key, err := os.ReadFile(s.keyPath)
-		if err != nil {
-			return "", fmt.Errorf("read master key: %w", err)
-		}
+	if key != nil {
 		if err := os.WriteFile(filepath.Join(dir, "master.key"), key, 0o600); err != nil {
 			return "", err
 		}
