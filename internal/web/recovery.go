@@ -257,7 +257,6 @@ func (s *Server) registerRecoveryOps(api huma.API) {
 const (
 	unscheduledBackupMaxAge = 48 * time.Hour
 	unscheduledVerifyMaxAge = 8 * 24 * time.Hour
-	recentRunsConsidered    = 10
 )
 
 // recoveryNow is the clock readiness measures run age against.
@@ -278,9 +277,10 @@ type parsedBackupJob struct {
 // now. Status is ok only for an enabled job whose newest finished run
 // succeeded under its current spec and is not yet overdue for its schedule.
 type runEvidence struct {
-	run     *domain.JobRun // newest finished run, if any
-	status  string         // ok | failed | canceled | overdue | stale | disabled | never
-	succeed bool           // newest finished run succeeded, however old
+	firstSuccess time.Time      // first proven finish for the current job and share revision
+	run          *domain.JobRun // newest finished run, if any
+	status       string         // ok | failed | canceled | overdue | stale | disabled | never
+	succeed      bool           // newest finished run succeeded, however old
 }
 
 func (e runEvidence) at() string {
@@ -349,17 +349,24 @@ func freshUntil(schedule string, ranAt time.Time, fallback time.Duration) time.T
 // as it is configured now and makes the evidence stale.
 func (s *Server) jobEvidence(ctx context.Context, j domain.Job, now, notBefore time.Time, fallback time.Duration) (runEvidence, error) {
 	ev := runEvidence{status: "never"}
-	runs, err := s.Store.ListJobRuns(ctx, j.ID, recentRunsConsidered)
+	runs, err := s.Store.ListJobRuns(ctx, j.ID, jobs.RunsKeptPerJob)
 	if err != nil {
 		return runEvidence{}, err
 	}
+	updated, okUpdated := parseRunTime(s.Store.JobContentSince(ctx, j))
 	var bestStarted time.Time
 	bestValid := false
 	for i := range runs {
-		if runs[i].Status == "running" {
+		if runs[i].Kind != j.Kind || runs[i].Status == "running" {
 			continue
 		}
 		t, ok := parseRunTime(runs[i].StartedAt)
+		if runs[i].Status == "ok" && ok && okUpdated && !t.Before(updated) && !t.Before(notBefore) {
+			fin, valid := parseRunTime(runs[i].FinishedAt)
+			if valid && !fin.Before(t) && !fin.After(now) && (ev.firstSuccess.IsZero() || fin.Before(ev.firstSuccess)) {
+				ev.firstSuccess = fin
+			}
+		}
 		if ev.run == nil {
 			r := runs[i]
 			ev.run = &r
@@ -388,7 +395,6 @@ func (s *Server) jobEvidence(ctx context.Context, j domain.Job, now, notBefore t
 		ev.succeed = false
 		return ev, nil
 	}
-	updated, okUpdated := parseRunTime(s.Store.JobContentSince(ctx, j))
 	if !okUpdated || started.Before(updated) {
 		ev.status = "stale"
 		return ev, nil
@@ -401,7 +407,7 @@ func (s *Server) jobEvidence(ctx context.Context, j domain.Job, now, notBefore t
 			ev.succeed = false
 			return ev, nil
 		}
-		if !notBefore.IsZero() && started.Before(notBefore) {
+		if started.Before(notBefore) {
 			ev.status = "stale"
 			return ev, nil
 		}
@@ -544,33 +550,6 @@ func (s *Server) settingsBackupCurrent(ctx context.Context, resticJobs []parsedB
 	return false, nil
 }
 
-// firstBackupFinish is when the first successful run of a backup job, as it
-// is configured now, finished: a check of the repository from then on has
-// seen this job's data, and stays good for its own schedule however often
-// the backup runs in between. latest is the newest run's finish. Where older
-// runs were dropped from the history the answer is the job's last change.
-func (s *Server) firstBackupFinish(ctx context.Context, j domain.Job, latest time.Time) time.Time {
-	runs, err := s.Store.ListJobRuns(ctx, j.ID, jobs.RunsKeptPerJob)
-	updated, ok := parseRunTime(s.Store.JobContentSince(ctx, j))
-	if err != nil || !ok {
-		return latest
-	}
-	if len(runs) >= jobs.RunsKeptPerJob {
-		if t, ok := parseRunTime(runs[len(runs)-1].StartedAt); ok && t.After(updated) {
-			return updated
-		}
-	}
-	first := latest
-	for _, r := range runs {
-		started, ok1 := parseRunTime(r.StartedAt)
-		fin, ok2 := parseRunTime(r.FinishedAt)
-		if r.Status == "ok" && ok1 && ok2 && !started.Before(updated) && fin.Before(first) {
-			first = fin
-		}
-	}
-	return first
-}
-
 // shareBackupReadiness fills item's backup and verification fields and
 // returns protected, warning or at_risk, or "" when no backup job covers the
 // share at all.
@@ -588,15 +567,10 @@ func (s *Server) firstBackupFinish(ctx context.Context, j domain.Job, latest tim
 // only, so a watched Borg, Kopia or PBS repository is never verified.
 func (s *Server) shareBackupReadiness(ctx context.Context, sh domain.Share, resticJobs, watchJobs, verifyJobs []parsedBackupJob, now time.Time, item *ShareRecoveryReadiness) (string, error) {
 	type coveringBackup struct {
-		job      domain.Job
 		repo     string
-		shareID  string
 		evidence runEvidence
-		// finishedAt is when the newest run finished; for a watch,
-		// evidence shows the snapshot's time instead.
-		finishedAt string
-		watch      bool
-		tool       string
+		watch    bool
+		tool     string
 	}
 	var backups []coveringBackup
 	for _, rj := range resticJobs {
@@ -622,11 +596,7 @@ func (s *Server) shareBackupReadiness(ctx context.Context, sh domain.Share, rest
 			ev.status = "stale"
 		}
 		item.BackedUp = item.BackedUp || ev.status == "ok"
-		fin := ""
-		if ev.run != nil {
-			fin = ev.run.FinishedAt
-		}
-		backups = append(backups, coveringBackup{job: rj.job, repo: rj.repo, shareID: rj.shareID, evidence: ev, finishedAt: fin})
+		backups = append(backups, coveringBackup{repo: rj.repo, evidence: ev})
 	}
 	ownBackupOK := item.BackedUp
 	for _, wj := range watchJobs {
@@ -649,17 +619,13 @@ func (s *Server) shareBackupReadiness(ctx context.Context, sh domain.Share, rest
 		if ev.status != "ok" && ownBackupOK {
 			continue
 		}
-		fin := ""
-		if ev.run != nil {
-			fin = ev.run.FinishedAt
-			if haveSnap {
-				r := *ev.run
-				r.FinishedAt = snapAt
-				ev.run = &r
-			}
+		if haveSnap {
+			r := *ev.run
+			r.FinishedAt = snapAt
+			ev.run = &r
 		}
 		item.BackedUp = item.BackedUp || ev.status == "ok"
-		backups = append(backups, coveringBackup{job: wj.job, repo: wj.repo, evidence: ev, finishedAt: fin, watch: true, tool: wj.tool})
+		backups = append(backups, coveringBackup{repo: wj.repo, evidence: ev, watch: true, tool: wj.tool})
 	}
 	if len(backups) == 0 {
 		return "", nil
@@ -691,22 +657,6 @@ func (s *Server) shareBackupReadiness(ctx context.Context, sh domain.Share, rest
 		if repo == "" || cb.watch && cb.tool != "restic" {
 			continue
 		}
-		var verifyNotBefore time.Time
-		hasBackupFinish := false
-		if cb.finishedAt != "" {
-			if fin, ok := parseRunTime(cb.finishedAt); ok {
-				verifyNotBefore = s.firstBackupFinish(ctx, cb.job, fin)
-				hasBackupFinish = true
-			}
-		}
-		if updated, ok := parseRunTime(s.Store.JobContentSince(ctx, cb.job)); ok && updated.After(verifyNotBefore) {
-			verifyNotBefore = updated
-		}
-		if cb.shareID != "" {
-			if shUpdated, ok := parseRunTime(sh.UpdatedAt); ok && shUpdated.After(verifyNotBefore) {
-				verifyNotBefore = shUpdated
-			}
-		}
 		for _, wj := range watchJobs {
 			if !cb.watch && (wj.tool == "" || wj.tool == "restic") && wj.repo == repo {
 				w, err := s.jobEvidence(ctx, wj.job, now, time.Time{}, unscheduledBackupMaxAge)
@@ -721,18 +671,18 @@ func (s *Server) shareBackupReadiness(ctx context.Context, sh domain.Share, rest
 			if vj.repo != repo {
 				continue
 			}
-			v, err := s.jobEvidence(ctx, vj.job, now, verifyNotBefore, unscheduledVerifyMaxAge)
+			v, err := s.jobEvidence(ctx, vj.job, now, b.firstSuccess, unscheduledVerifyMaxAge)
 			if err != nil {
 				return "", err
 			}
-			if !hasBackupFinish && v.status == "ok" {
+			if b.firstSuccess.IsZero() && v.status == "ok" {
 				v.status = "stale"
 			}
 			failed = failed || v.status == "failed"
 			repoVerified = repoVerified || v.status == "ok"
 			shownVerify = pick(shownVerify, v)
 		}
-		if b.status == "ok" && hasBackupFinish && repoVerified {
+		if b.status == "ok" && !b.firstSuccess.IsZero() && repoVerified {
 			protected = true
 		}
 	}
@@ -770,8 +720,9 @@ func (s *Server) watchSnapshotAt(ctx context.Context, wj parsedBackupJob, sh dom
 		return "", false
 	}
 	started, ok := parseRunTime(ev.run.StartedAt)
+	finished, finishedOK := parseRunTime(ev.run.FinishedAt)
 	res, found := jobs.LoadWatchResult(ctx, s.Store, wj.job.ID)
-	if !ok || !found || res.CheckedAt.Before(started) {
+	if !ok || !finishedOK || !found || res.CheckedAt.Before(started) || res.CheckedAt.After(finished) {
 		return "", false
 	}
 	var newest time.Time

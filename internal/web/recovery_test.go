@@ -625,10 +625,20 @@ func TestRecoveryReadinessRequiresCorrelatedFreshEvidence(t *testing.T) {
 	if got := shareStatus("media"); got.Status != "warning" || got.LastBackupStatus != "stale" {
 		t.Fatalf("previous folder's backup must not protect a new path: %+v", got)
 	}
+	run("j-verify-media", "backup.verify", "ok", "verified before the first backup of the new path")
 	run("j-backup-media", "backup.restic", "ok", "backed up moved media")
+	if got := shareStatus("media"); got.Status != "warning" || !strings.HasPrefix(got.LastVerifiedSummary, "stale") {
+		t.Errorf("verification before the first backup of a new path counted: %+v", got)
+	}
 	run("j-verify-media", "backup.verify", "ok", "verified moved media")
 	if got := shareStatus("media"); got.Status != "protected" {
 		t.Fatalf("new path should be protected after backup and verification: %+v", got)
+	}
+
+	run("j-backup-media", "backup.restic", "failed", "backup failed")
+	run("j-backup-media", domain.RunKindBackupRestore, "ok", "restored old data")
+	if got := shareStatus("media"); got.BackedUp || got.LastBackupStatus != "failed" {
+		t.Fatalf("restore masked the failed backup: %+v", got)
 	}
 
 	// A disabled backup job no longer protects the share.
@@ -917,7 +927,15 @@ func TestRecoveryReadinessCountsDeclaredOutsideBackups(t *testing.T) {
 	watchOK := func(jobID string, folders ...string) {
 		t.Helper()
 		run(jobID, "backup.watch", "ok")
-		res := jobs.WatchResult{CheckedAt: time.Now().UTC(), Folders: map[string]time.Time{}}
+		runs, err := st.ListJobRuns(ctx, jobID, 1)
+		if err != nil || len(runs) != 1 {
+			t.Fatalf("watch runs: %v, %v", runs, err)
+		}
+		checked, err := time.Parse(time.RFC3339Nano, runs[0].FinishedAt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res := jobs.WatchResult{CheckedAt: checked, Folders: map[string]time.Time{}}
 		for _, f := range folders {
 			res.Folders[f] = snapAt
 		}
@@ -963,6 +981,16 @@ func TestRecoveryReadinessCountsDeclaredOutsideBackups(t *testing.T) {
 	run("v-restic", "backup.verify", "ok")
 	if got := share("photos"); got.Status != "protected" || !got.BackedUp {
 		t.Fatalf("verified restic watch: %+v", got)
+	}
+
+	// A subsequent scan may save its result before its run is marked finished.
+	if err := jobs.SaveWatchResult(ctx, st, "w-restic", jobs.WatchResult{
+		CheckedAt: time.Now().UTC(), Folders: map[string]time.Time{"/srv/photos": snapAt},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := share("photos"); got.BackedUp {
+		t.Fatalf("a different scan's results counted for the completed run: %+v", got)
 	}
 
 	// A folder the run did not find in the snapshots does not count.
