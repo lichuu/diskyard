@@ -199,7 +199,13 @@ func TestParityReleaseOfChangedAndDeletedFiles(t *testing.T) {
 // Device numbers change at a boot; the filesystem's UUID does not. The
 // records are rewritten with other numbers, as if made before one.
 func TestParityReleaseAfterAReboot(t *testing.T) {
-	for _, sameDisk := range []bool{true, false} {
+	for _, tc := range []struct {
+		renumber bool
+		otherID  string
+	}{
+		{true, "same"}, {true, "another disk"}, {false, "another disk"}, {false, ""},
+	} {
+		sameDisk := tc.otherID == "same"
 		f := newMoveFixture(t)
 		f.parity = true
 		job := f.job()
@@ -213,7 +219,9 @@ func TestParityReleaseAfterAReboot(t *testing.T) {
 		}
 		for _, rec := range j.Unfinished() {
 			for _, d := range []*uint64{&rec.SrcFilesystem, &rec.DstFilesystem, &rec.Source.Device, &rec.Staged.Device, &rec.Recovery.Device} {
-				*d += 7
+				if tc.renumber {
+					*d += 7
+				}
 			}
 			if err := j.store(rec); err != nil {
 				t.Fatal(err)
@@ -223,7 +231,7 @@ func TestParityReleaseAfterAReboot(t *testing.T) {
 		s.sync(t)
 		deps := placementParityDeps{run: s.run, now: time.Now, fsid: func(dir string) (string, error) {
 			if !sameDisk && dir == f.secondary {
-				return "another disk", nil
+				return tc.otherID, nil
 			}
 			return "uuid:" + dir, nil
 		}}

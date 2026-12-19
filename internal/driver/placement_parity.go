@@ -234,7 +234,7 @@ func releaseCoveredCopies(ctx context.Context, dir string, deps placementParityD
 
 func (m *placementMover) releaseCovered(ctx context.Context, rec HandoffRecord, cov snapRAIDCoverage, now time.Time, out *placementParityRelease) error {
 	rec = m.rebase(rec)
-	src, dst := m.sideFor(rec.SrcDirectory, rec.SrcFilesystem), m.sideFor(rec.DstDirectory, rec.DstFilesystem)
+	src, dst := m.sideFor(rec.SrcDirectory, rec.SrcFilesystem, rec.SrcFilesystemID), m.sideFor(rec.DstDirectory, rec.DstFilesystem, rec.DstFilesystemID)
 	review := func(why string) {
 		out.waiting--
 		out.review = append(out.review, fmt.Sprintf("%s (handoff %s): %s; every copy is kept", rec.RelPath, rec.OpID, why))

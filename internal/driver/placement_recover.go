@@ -177,8 +177,8 @@ type placementRecovery struct {
 type placementRecoverDeps struct {
 	// check is the check-only gate's look at who else can reach directories.
 	check func(ctx context.Context, dirs []string) (*AccessReport, error)
-	// fsid is the UUID of the filesystem under a directory now; nil, or an
-	// error, leaves records to match by device number alone.
+	// fsid is the UUID of the filesystem under a directory now; a failed
+	// lookup blocks recovery of records carrying a UUID.
 	fsid func(dir string) (string, error)
 	// journal opens a rule's journal; nil opens it on disk.
 	journal func(dir string) (*HandoffJournal, error)

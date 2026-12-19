@@ -145,9 +145,11 @@ func (m *placementMover) closeSides() {
 	}
 }
 
-func (m *placementMover) sideFor(dir string, dev uint64) *placementSide {
+// A reused device number cannot establish identity after a reboot.
+// Only journals without a persistent identity may rely on the number alone.
+func (m *placementMover) sideFor(dir string, dev uint64, fsid string) *placementSide {
 	for _, s := range m.sides {
-		if s.dir == dir && s.dev == dev {
+		if s.dir == dir && s.dev == dev && (fsid == "" || s.fsid == fsid) {
 			return s
 		}
 	}
@@ -233,7 +235,7 @@ func (m *placementMover) reconcile(ctx context.Context, act bool) (placementReco
 	if act {
 		for _, rec := range m.journal.Released() {
 			rec = m.rebase(rec)
-			if s := m.sideFor(rec.SrcDirectory, rec.SrcFilesystem); s == nil || s.recovery < 0 {
+			if s := m.sideFor(rec.SrcDirectory, rec.SrcFilesystem, rec.SrcFilesystemID); s != nil && s.recovery < 0 {
 				continue
 			}
 			if err := m.reconcileOne(ctx, rec, act, &out); err != nil {
@@ -251,7 +253,7 @@ func (m *placementMover) reconcileOne(ctx context.Context, rec HandoffRecord, ac
 			return err
 		}
 		rec = m.rebase(rec)
-		src, dst := m.sideFor(rec.SrcDirectory, rec.SrcFilesystem), m.sideFor(rec.DstDirectory, rec.DstFilesystem)
+		src, dst := m.sideFor(rec.SrcDirectory, rec.SrcFilesystem, rec.SrcFilesystemID), m.sideFor(rec.DstDirectory, rec.DstFilesystem, rec.DstFilesystemID)
 		if rec.RuleID != m.ruleID || src == nil || dst == nil {
 			block(fmt.Sprintf("%s (handoff %s): it was started between %s and %s, which are not this rule's branches on the same filesystems now; every copy is kept for review",
 				rec.RelPath, rec.OpID, rec.SrcDirectory, rec.DstDirectory))
