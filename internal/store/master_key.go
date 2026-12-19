@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 )
@@ -15,17 +14,12 @@ import (
 func OpenSecretBox(keyPath string) (*SecretBox, error) {
 	key, err := os.ReadFile(keyPath)
 	if errors.Is(err, os.ErrNotExist) {
-		if err := os.MkdirAll(filepath.Dir(keyPath), 0o700); err != nil {
-			return nil, fmt.Errorf("create key dir: %w", err)
+		if err := createMasterKey(keyPath); err != nil {
+			return nil, fmt.Errorf("create master key: %w", err)
 		}
-		key = make([]byte, 32)
-		if _, err := io.ReadFull(rand.Reader, key); err != nil {
-			return nil, fmt.Errorf("generate master key: %w", err)
-		}
-		if err := os.WriteFile(keyPath, key, 0o600); err != nil {
-			return nil, fmt.Errorf("write master key: %w", err)
-		}
-	} else if err != nil {
+		key, err = os.ReadFile(keyPath)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("read master key: %w", err)
 	}
 	if len(key) != 32 {
@@ -40,4 +34,39 @@ func OpenSecretBox(keyPath string) (*SecretBox, error) {
 		return nil, err
 	}
 	return &SecretBox{aead: aead}, nil
+}
+
+// Publish a complete key without replacing another process's first-run key.
+// Both openers then read the same file, even when the CLI and web start together.
+func createMasterKey(path string) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".master-key-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	key := make([]byte, 32)
+	rand.Read(key)
+	_, err = f.Write(key)
+	if err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	if err := os.Link(f.Name(), path); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
 }
