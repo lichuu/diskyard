@@ -116,14 +116,14 @@ func validateListenAddr(addr string) error {
 	return nil
 }
 
-// tlsFiles returns the certificate and key files serve reads, after
-// checking that they load as a pair. The packaged unit first runs
+// serverTLS loads the certificate and key once before startup work.
+// The packaged unit first runs
 // `diskyard serve copy-tls` as root, which copies them into the service's
 // runtime directory: the originals are often readable by root only
 // (certbot's are). Those copies are preferred when they are there.
-func tlsFiles(s serveSettings, runtimeDir string) (string, string, error) {
+func serverTLS(s serveSettings, runtimeDir string) (*tls.Config, error) {
 	if s.TLSCert == "" {
-		return "", "", nil
+		return nil, nil
 	}
 	cert, key := s.TLSCert, s.TLSKey
 	if runtimeDir != "" {
@@ -132,13 +132,14 @@ func tlsFiles(s serveSettings, runtimeDir string) (string, string, error) {
 			cert, key = c, k
 		}
 	}
-	if _, err := tls.LoadX509KeyPair(cert, key); err != nil {
+	pair, err := tls.LoadX509KeyPair(cert, key)
+	if err != nil {
 		if errors.Is(err, fs.ErrPermission) {
-			return "", "", fmt.Errorf("can't read the TLS certificate %s or key %s as user %d: %w (diskyard-web.service copies them as root before it starts; run by hand, make them readable by this user)", s.TLSCert, s.TLSKey, os.Geteuid(), err)
+			return nil, fmt.Errorf("can't read the TLS certificate %s or key %s as user %d: %w (diskyard-web.service copies them as root before it starts; run by hand, make them readable by this user)", s.TLSCert, s.TLSKey, os.Geteuid(), err)
 		}
-		return "", "", fmt.Errorf("TLS certificate %s and key %s: %w", s.TLSCert, s.TLSKey, err)
+		return nil, fmt.Errorf("TLS certificate %s and key %s: %w", s.TLSCert, s.TLSKey, err)
 	}
-	return cert, key, nil
+	return &tls.Config{Certificates: []tls.Certificate{pair}}, nil
 }
 
 // copyTLS copies the configured certificate and key into dir, owned by

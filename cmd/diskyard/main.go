@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"net/netip"
 	"os"
@@ -82,10 +83,6 @@ func main() {
 			if err != nil {
 				return err
 			}
-			certFile, keyFile, err := tlsFiles(settings, os.Getenv("RUNTIME_DIRECTORY"))
-			if err != nil {
-				return err
-			}
 			unlock, err := lockServer(dbPath)
 			if err != nil {
 				return err
@@ -96,14 +93,16 @@ func main() {
 				return err
 			}
 			defer st.Close()
-			if err := applyDeclarativeStartup(cmd.Context(), st, host, declarativeConfigPath, declarativeMode); err != nil {
-				return err
-			}
-			// The declarative file may have changed the single sign-on rules.
-			if err := auth.NewManager(st).ApplySSORules(cmd.Context()); err != nil {
-				return fmt.Errorf("single sign-on rules: %w", err)
-			}
-			return runServer(cmd.Context(), st, host, settings.ListenAddr, certFile, keyFile, "linux", settings.SecureCookies, settings.TrustedProxies)
+			return runServer(cmd.Context(), st, host, settings, "linux", func(ctx context.Context) error {
+				if err := applyDeclarativeStartup(ctx, st, host, declarativeConfigPath, declarativeMode); err != nil {
+					return err
+				}
+				// The declarative file may have changed the single sign-on rules.
+				if err := auth.NewManager(st).ApplySSORules(ctx); err != nil {
+					return fmt.Errorf("single sign-on rules: %w", err)
+				}
+				return nil
+			})
 		},
 	}
 	serveCmd.AddCommand(&cobra.Command{
@@ -150,11 +149,9 @@ func main() {
 			}
 			defer st.Close()
 			host := driver.NewMock()
-			if err := seedDevState(cmd.Context(), st, host, devPassword); err != nil {
-				return err
-			}
-			log.Printf("dev mode ready — password: %q | OpenAPI docs: http://%s/api/docs", devPassword, devListen)
-			return runServer(cmd.Context(), st, host, devListen, "", "", "mock", false, nil)
+			return runServer(cmd.Context(), st, host, serveSettings{ListenAddr: devListen}, "mock", func(ctx context.Context) error {
+				return seedDevState(ctx, st, host, devPassword)
+			})
 		},
 	}
 	devCmd.Flags().StringVar(&devDir, "dir", ".dev/v2", "Directory for local dev SQLite DB and master key")
@@ -496,20 +493,35 @@ func lockServer(dbPath string) (release func(), err error) {
 	return lockfile.Acquire(dbPath+".lock", "the Diskyard web server")
 }
 
-func runServer(ctx context.Context, st *store.Store, host driver.Host, addr, tlsCert, tlsKey, mode string, secureCookies bool, trustedProxies []netip.Prefix) error {
+func runServer(ctx context.Context, st *store.Store, host driver.Host, settings serveSettings, mode string, prepare func(context.Context) error) error {
+	ctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	// An instance that cannot serve must not change the host or run missed jobs.
+	tlsConfig, err := serverTLS(settings, os.Getenv("RUNTIME_DIRECTORY"))
+	if err != nil {
+		return err
+	}
+	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", settings.ListenAddr)
+	if err != nil {
+		return err
+	}
+	defer ln.Close()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if prepare != nil {
+		if err := prepare(ctx); err != nil {
+			return err
+		}
+	}
+
 	// In the background: the console must come up even while the agent is
 	// down or a remote server does not answer.
 	reconcileCtx, stopReconcile := context.WithCancel(ctx)
 	var reconciling sync.WaitGroup
-	reconciling.Add(2)
-	go func() {
-		defer reconciling.Done()
-		reconcileShares(reconcileCtx, st, host)
-	}()
-	go func() {
-		defer reconciling.Done()
-		reconcileRemoteMounts(reconcileCtx, st, host)
-	}()
+	reconciling.Go(func() { reconcileShares(reconcileCtx, st, host) })
+	reconciling.Go(func() { reconcileRemoteMounts(reconcileCtx, st, host) })
 	defer func() {
 		stopReconcile()
 		// Let an apply or a mount that is under way finish before the store closes.
@@ -537,7 +549,7 @@ func runServer(ctx context.Context, st *store.Store, host driver.Host, addr, tls
 	}
 	defer jobEng.Stop()
 	// A share's recycle bin with a retention is emptied by a job kept for it.
-	go jobEng.KeepRecycleJobs(ctx, time.Minute)
+	reconciling.Go(func() { jobEng.KeepRecycleJobs(reconcileCtx, time.Minute) })
 
 	metricsCol.Start(ctx)
 	defer metricsCol.Stop()
@@ -548,14 +560,14 @@ func runServer(ctx context.Context, st *store.Store, host driver.Host, addr, tls
 	defer stopAlerts()
 	alertEng.Start(alertCtx)
 
-	srv := web.NewServer(st, cached, authMgr, jobEng, alertEng, metricsCol, events, version, mode, secureCookies)
-	srv.TrustedProxies = trustedProxies
+	srv := web.NewServer(st, cached, authMgr, jobEng, alertEng, metricsCol, events, version, mode, settings.SecureCookies)
+	srv.TrustedProxies = settings.TrustedProxies
 	// Activations that ended ok while the web was down, or between the
 	// operation ending and its rule being recorded, are finished here, and
 	// rules the machine left half-activated are reported.
-	go srv.StartPlacementActivationReconcile(reconcileCtx)
+	reconciling.Go(func() { srv.StartPlacementActivationReconcile(reconcileCtx) })
 	httpSrv := &http.Server{
-		Addr:              addr,
+		TLSConfig:         tlsConfig,
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
@@ -563,28 +575,38 @@ func runServer(ctx context.Context, st *store.Store, host driver.Host, addr, tls
 		IdleTimeout:       2 * time.Minute,
 	}
 
-	sigCtx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
+	return serveHTTP(ctx, httpSrv, ln, mode)
+}
 
+// Shutdown closes the listener before it drains requests. Wait for both so
+// a request finishing a write still has its store and job engine available.
+func serveHTTP(ctx context.Context, srv *http.Server, ln net.Listener, mode string) error {
+	srv.BaseContext = func(net.Listener) context.Context { return ctx }
+	done := make(chan error, 1)
 	go func() {
-		<-sigCtx.Done()
+		if srv.TLSConfig != nil {
+			log.Printf("diskyard-web %s (%s) listening on https://%s", version, mode, ln.Addr())
+			done <- srv.ServeTLS(ln, "", "")
+		} else {
+			log.Printf("diskyard-web %s (%s) listening on http://%s", version, mode, ln.Addr())
+			done <- srv.Serve(ln)
+		}
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = httpSrv.Shutdown(shutCtx)
-	}()
-
-	if tlsCert != "" && tlsKey != "" {
-		log.Printf("diskyard-web %s (%s) listening on https://%s", version, mode, addr)
-		if err := httpSrv.ListenAndServeTLS(tlsCert, tlsKey); err != nil && err != http.ErrServerClosed {
+		if err := srv.Shutdown(shutCtx); err != nil {
+			_ = srv.Close()
+			return err
+		}
+		if err := <-done; err != http.ErrServerClosed {
 			return err
 		}
 		return nil
 	}
-	log.Printf("diskyard-web %s (%s) listening on http://%s", version, mode, addr)
-	if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-		return err
-	}
-	return nil
 }
 
 func seedDevState(ctx context.Context, st *store.Store, host driver.Host, pw string) error {

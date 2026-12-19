@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/http"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -98,21 +99,22 @@ func serveUntil(t *testing.T, st *store.Store, host driver.Host, what string, do
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	exited := make(chan error, 1)
-	go func() { exited <- runServer(ctx, st, host, addr, "", "", "mock", false, nil) }()
+	go func() { exited <- runServer(ctx, st, host, serveSettings{ListenAddr: addr}, "mock", nil) }()
 
 	deadline := time.NewTimer(10 * time.Second)
 	defer deadline.Stop()
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
 
+	client := http.Client{Timeout: time.Second}
 	listening := false
 	ok := false
 wait:
 	for {
 		if !listening {
-			if conn, err := net.DialTimeout("tcp", addr, 50*time.Millisecond); err == nil {
-				_ = conn.Close()
-				listening = true
+			if resp, err := client.Get("http://" + addr + "/api/health"); err == nil {
+				_ = resp.Body.Close()
+				listening = resp.StatusCode == http.StatusOK
 			}
 		}
 		ok = done()

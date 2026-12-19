@@ -252,13 +252,13 @@ func TestCopyTLSAndServeUsesTheCopies(t *testing.T) {
 			t.Fatalf("copy %s: %v, mode %v; want 0600", f, err, fi)
 		}
 	}
-	gotCert, gotKey, err := tlsFiles(s, runtimeDir)
-	if err != nil || gotCert != filepath.Join(runtimeDir, tlsCopyCert) || gotKey != filepath.Join(runtimeDir, tlsCopyKey) {
-		t.Fatalf("tlsFiles = %q, %q, %v; want the copies", gotCert, gotKey, err)
+	// With no runtime directory serve needs the originals.
+	if _, err := serverTLS(s, ""); err != nil {
+		t.Fatal(err)
 	}
-	// Run by hand, without the unit's runtime directory: the originals.
-	if gotCert, _, err := tlsFiles(s, ""); err != nil || gotCert != cert {
-		t.Fatalf("tlsFiles without runtime dir = %q, %v", gotCert, err)
+	// With runtime copies serve need not have either original.
+	if _, err := serverTLS(serveSettings{TLSCert: cert + ".missing", TLSKey: key + ".missing"}, runtimeDir); err != nil {
+		t.Fatalf("serve did not use the copies: %v", err)
 	}
 
 	// A certificate and key that don't belong together stop the start.
@@ -266,8 +266,8 @@ func TestCopyTLSAndServeUsesTheCopies(t *testing.T) {
 	if err := copyTLS(serveSettings{TLSCert: cert, TLSKey: otherKey}, runtimeDir); err == nil || !strings.Contains(err.Error(), "don't load as a pair") {
 		t.Fatalf("mismatched pair: %v", err)
 	}
-	if _, _, err := tlsFiles(serveSettings{TLSCert: cert, TLSKey: otherKey}, ""); err == nil {
-		t.Fatal("tlsFiles accepted a mismatched pair")
+	if _, err := serverTLS(serveSettings{TLSCert: cert, TLSKey: otherKey}, ""); err == nil {
+		t.Fatal("serverTLS accepted a mismatched pair")
 	}
 
 	// TLS turned off again: no copy of the key is left behind.
