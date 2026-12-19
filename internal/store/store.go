@@ -668,18 +668,25 @@ func upsertJob(ctx context.Context, exec sqlExecer, j domain.Job, now string) er
 }
 
 func (s *Store) DeleteJob(ctx context.Context, id string) error {
-	if err := s.CheckDeclarative(ctx, DeclJob, id); err != nil {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
 		return err
 	}
-	res, err := s.db.ExecContext(ctx, `DELETE FROM jobs WHERE id = ?`, id)
+	defer tx.Rollback()
+	if err := checkDeclarative(ctx, tx, DeclJob, id); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM jobs WHERE id = ?`, id)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	_, _ = s.db.ExecContext(ctx, `DELETE FROM config WHERE key = ?`, metaKeyPrefix+jobContentFlag(id))
-	return nil
+	if _, err := tx.ExecContext(ctx, `DELETE FROM config WHERE key = ?`, metaKeyPrefix+jobContentFlag(id)); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func jobContentFlag(id string) string { return "job_content:" + id }

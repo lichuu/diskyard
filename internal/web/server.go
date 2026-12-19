@@ -1463,10 +1463,10 @@ func (s *Server) registerJobOps(api huma.API) {
 		if err := jobs.CheckJobScope(ctx, s.Store, in.ID, p.Can); err != nil {
 			return nil, jobErr(err)
 		}
-		_ = s.Jobs.Cancel(in.ID)
 		if err := s.Store.DeleteJob(ctx, in.ID); err != nil {
-			return nil, huma.Error404NotFound("job not found")
+			return nil, jobErr(err)
 		}
+		s.Jobs.Cancel(in.ID)
 		if err := s.Jobs.Reload(context.WithoutCancel(ctx)); err != nil {
 			return nil, huma.Error500InternalServerError("Change saved but schedules could not be refreshed", err)
 		}

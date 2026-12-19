@@ -37,7 +37,7 @@ func jobErr(err error) error {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		return huma.Error404NotFound("job not found")
-	case errors.Is(err, jobs.ErrJobRunning), errors.Is(err, store.ErrStale), errors.Is(err, store.ErrConflict):
+	case errors.Is(err, store.ErrDeclarative), errors.Is(err, jobs.ErrJobRunning), errors.Is(err, store.ErrStale), errors.Is(err, store.ErrConflict):
 		return huma.Error409Conflict(err.Error())
 	case jobs.IsAdminOnly(err), jobs.IsScope(err):
 		return huma.Error403Forbidden(err.Error())

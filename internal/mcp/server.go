@@ -953,13 +953,11 @@ func (s *Server) baseTools() []toolDef {
 				if err := s.checkJobScope(ctx, p.ID); err != nil {
 					return nil, err
 				}
-				if s.Jobs != nil {
-					_ = s.Jobs.Cancel(p.ID)
-				}
 				if err := s.Store.DeleteJob(ctx, p.ID); err != nil {
 					return nil, err
 				}
 				if s.Jobs != nil {
+					s.Jobs.Cancel(p.ID)
 					if err := s.Jobs.Reload(context.WithoutCancel(ctx)); err != nil {
 						return nil, fmt.Errorf("change saved but schedules could not be refreshed: %w", err)
 					}
