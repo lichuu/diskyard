@@ -24,6 +24,7 @@ const (
 // from its own fresh look, never from this copy.
 type storageCachingHost struct {
 	driver.Host
+	lifetime context.Context
 
 	mu         sync.Mutex
 	rep        domain.StorageReport
@@ -35,8 +36,8 @@ type storageCachingHost struct {
 
 // CacheStorageReports wraps host so its storage report is remembered, and
 // forgotten whenever events says storage changed.
-func CacheStorageReports(host driver.Host, events *EventBroker) driver.Host {
-	c := &storageCachingHost{Host: host, now: time.Now}
+func CacheStorageReports(lifetime context.Context, host driver.Host, events *EventBroker) driver.Host {
+	c := &storageCachingHost{Host: host, lifetime: lifetime, now: time.Now}
 	if events != nil {
 		events.onPublish(func(topic string) {
 			if topic == "storage" {
@@ -77,7 +78,7 @@ func (c *storageCachingHost) InspectStorage(ctx context.Context) (domain.Storage
 }
 
 func (c *storageCachingHost) refresh(gen uint64) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(c.lifetime, 2*time.Minute)
 	defer cancel()
 	rep, err := c.Host.InspectStorage(ctx)
 	c.mu.Lock()

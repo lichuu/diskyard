@@ -538,7 +538,7 @@ func runServer(ctx context.Context, st *store.Store, host driver.Host, settings 
 
 	events := web.NewEventBroker()
 	// The engines and the console share one remembered storage report.
-	cached := web.JudgeStorage(web.CacheStorageReports(host, events), st)
+	cached := web.JudgeStorage(web.CacheStorageReports(reconcileCtx, host, events), st)
 	authMgr := auth.NewManager(st)
 	jobEng := jobs.NewEngine(st, cached, events.Publish)
 	alertEng := alerts.NewEngine(st, cached, events.Publish)

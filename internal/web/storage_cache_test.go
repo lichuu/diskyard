@@ -25,7 +25,7 @@ func (h *countingHost) InspectStorage(context.Context) (domain.StorageReport, er
 func TestStorageReportIsRememberedUntilStorageChanges(t *testing.T) {
 	inner := &countingHost{}
 	events := NewEventBroker()
-	host := CacheStorageReports(inner, events).(*storageCachingHost)
+	host := CacheStorageReports(t.Context(), inner, events).(*storageCachingHost)
 	var clock atomic.Int64
 	clock.Store(1000)
 	host.now = func() time.Time { return time.Unix(clock.Load(), 0) }
@@ -72,5 +72,49 @@ func TestStorageReportIsRememberedUntilStorageChanges(t *testing.T) {
 	rep, _ = host.InspectStorage(ctx)
 	if inner.calls.Load() != before+1 || rep.Problems[0] != time.Duration(before+1).String() {
 		t.Fatalf("a report past its keep time was served: %v", rep.Problems)
+	}
+}
+
+type pendingRefreshHost struct {
+	driver.Host
+	started chan context.Context
+	release chan struct{}
+}
+
+func (h pendingRefreshHost) InspectStorage(ctx context.Context) (domain.StorageReport, error) {
+	h.started <- ctx
+	select {
+	case <-ctx.Done():
+	case <-h.release:
+	}
+	return domain.StorageReport{}, ctx.Err()
+}
+
+func TestStorageRefreshEndsWithServer(t *testing.T) {
+	lifetime, stop := context.WithCancel(t.Context())
+	defer stop()
+	inner := pendingRefreshHost{started: make(chan context.Context, 1), release: make(chan struct{})}
+	defer close(inner.release)
+	host := CacheStorageReports(lifetime, inner, nil).(*storageCachingHost)
+	host.at = time.Now().Add(-storageFreshFor - time.Second)
+	request, finish := context.WithCancel(lifetime)
+	defer finish()
+	if _, err := host.InspectStorage(request); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case refresh := <-inner.started:
+		finish()
+		if refresh.Err() != nil {
+			t.Fatal("request ending canceled shared refresh")
+		}
+		stop()
+		select {
+		case <-refresh.Done():
+		case <-time.After(time.Second):
+			t.Fatal("storage refresh outlived the server")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("refresh did not start")
 	}
 }
