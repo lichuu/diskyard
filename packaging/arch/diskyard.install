@@ -1,7 +1,11 @@
 post_install() {
+  if [ -L /var/lib/diskyard ]; then
+    echo "Refusing to change ownership of a symlinked /var/lib/diskyard" >&2
+    return 1
+  fi
   getent group _diskyard >/dev/null || groupadd -r _diskyard
   getent passwd _diskyard >/dev/null || useradd -r -g _diskyard -d /var/lib/diskyard -s /usr/bin/nologin _diskyard
-  install -d -m 0700 -o _diskyard -g _diskyard /var/lib/diskyard
+  install -d -m 0700 -o _diskyard -g _diskyard /var/lib/diskyard || return 1
   systemctl daemon-reload >/dev/null 2>&1 || true
   echo "Settings: /etc/diskyard/diskyard.env (web: listen address, HTTPS, proxies)"
   echo "          /etc/diskyard/agent.json (folders shares and pools may use)"

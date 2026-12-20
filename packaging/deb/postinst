@@ -1,5 +1,9 @@
 #!/bin/sh
 set -e
+if [ -L /var/lib/diskyard ]; then
+    echo "Refusing to change ownership of a symlinked /var/lib/diskyard" >&2
+    exit 1
+fi
 if ! getent group _diskyard >/dev/null; then
     addgroup --system _diskyard
 fi
