@@ -117,6 +117,21 @@ func TestLoadFileValidationErrors(t *testing.T) {
 			wantErr: "unknown field",
 		},
 		{
+			name:    "misspelled_smb_restriction",
+			body:    `{"version":1,"shares":[{"name":"media","path":"/srv/media","smb":{"enabled":true,"access":"public","hostAllow":["192.0.2.1"]}}]}`,
+			wantErr: "unknown field",
+		},
+		{
+			name:    "duplicate_access",
+			body:    `{"version":1,"shares":[{"name":"media","path":"/srv/media","smb":{"enabled":true,"access":"readonly","Access":"public"}}]}`,
+			wantErr: "duplicate field",
+		},
+		{
+			name:    "duplicate_shares_with_prune",
+			body:    `{"version":1,"prune":true,"shares":[{"name":"media","path":"/srv/media","smb":{"enabled":true,"access":"readonly"}}],"\u0073hares":[]}`,
+			wantErr: "duplicate field",
+		},
+		{
 			name:    "trailing_garbage",
 			body:    `{"version": 1} {"extra": true}`,
 			wantErr: "trailing",
@@ -370,6 +385,64 @@ func TestApplyPruningAndNonPruning(t *testing.T) {
 	mounts, _ := st.ListRemoteMounts(ctx)
 	if len(mounts) != 1 || mounts[0].ID != "rm-archive" {
 		t.Fatalf("expected only declared remote mount after prune, got %+v", mounts)
+	}
+}
+
+func TestApplyRefusesConflictingNFSExportsBeforeChangingAccess(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		retained bool
+		path     string
+		fsid     int
+	}{
+		{"duplicate folder in file", false, "/srv/media", 9},
+		{"duplicate fsid in file", false, "/srv/documents", 8},
+		{"duplicate folder with retained export", true, "/srv/media", 9},
+		{"duplicate fsid with retained export", true, "/srv/documents", 8},
+		{"fsid released too late", true, "/srv/documents", 8},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			st := openTestStore(t)
+			host := driver.NewMock()
+			private := domain.Share{Name: "private", Path: "/srv/backups", SMB: domain.SMBConfig{
+				Enabled: true, Access: domain.AccessPrivate, Users: map[string]string{"alice": domain.PermRO},
+			}}
+			saved, _, err := st.SaveShare(ctx, host, private, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			public := private
+			public.SMB = domain.SMBConfig{Enabled: true, Access: domain.AccessPublic}
+			clients := []domain.NFSClient{{Host: "192.0.2.1", ReadOnly: true, Squash: domain.SquashRoot}}
+			first := domain.Share{Name: "first", Path: "/srv/media", NFS: domain.NFSConfig{Enabled: true, Clients: clients, FSID: 8}}
+			second := domain.Share{Name: "second", Path: tc.path, NFS: domain.NFSConfig{Enabled: true, Clients: clients, FSID: tc.fsid}}
+			decl := DeclarativeFile{Version: 1, Shares: []domain.Share{public, second}}
+			if tc.name == "fsid released too late" {
+				moved := first
+				moved.NFS.FSID = 10
+				decl.Shares = append(decl.Shares, moved)
+			}
+			if tc.retained {
+				if _, _, err := st.SaveShare(ctx, host, first, true); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				decl.Shares = append(decl.Shares, first)
+				if err := decl.Validate(); err == nil {
+					t.Error("accepted conflicting NFS exports in one file")
+				}
+			}
+			if _, err := Apply(ctx, st, host, decl); err == nil {
+				t.Fatal("applied conflicting NFS exports")
+			}
+			if got, err := st.GetShare(ctx, private.Name); err != nil || got.Revision != saved.Revision || got.SMB.Access != domain.AccessPrivate {
+				t.Errorf("invalid file changed private share: %+v, %v", got, err)
+			}
+			if _, locked, err := st.GetDeclarativeLock(ctx); err != nil || locked {
+				t.Errorf("invalid file changed the declarative lock: locked=%t, err=%v", locked, err)
+			}
+		})
 	}
 }
 

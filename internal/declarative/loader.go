@@ -113,7 +113,60 @@ func decode(raw []byte) (DeclarativeFile, error) {
 	if err := dec.Decode(&trailing); err != io.EOF {
 		return DeclarativeFile{}, errors.New("unexpected trailing data after JSON object")
 	}
+	keys := json.NewDecoder(bytes.NewReader(raw))
+	keys.UseNumber()
+	if err := checkJSONFields(keys, ""); err != nil {
+		return DeclarativeFile{}, fmt.Errorf("parse JSON: %w", err)
+	}
 	return decl, nil
+}
+
+// SMBConfig's custom unmarshaler lifts legacy options but does not inherit
+// DisallowUnknownFields. A typo in hostsAllow must not erase a restriction.
+var smbFields = func() map[string]bool {
+	fields := make(map[string]bool)
+	for _, f := range reflect.VisibleFields(reflect.TypeOf(domain.SMBConfig{})) {
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		fields[strings.ToLower(name)] = true
+	}
+	return fields
+}()
+
+// Inspect the original keys before trusting the decoded values. The JSON
+// decoder silently accepts repeated fields, so a second shares array could
+// replace the first and prune every share it named.
+func checkJSONFields(dec *json.Decoder, path string) error {
+	token, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	if token != json.Delim('{') && token != json.Delim('[') {
+		return nil
+	}
+	seen := make(map[string]bool)
+	for dec.More() {
+		child := path
+		if token == json.Delim('{') {
+			key, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			name := strings.ToLower(key.(string))
+			if seen[name] {
+				return fmt.Errorf("duplicate field %q", key)
+			}
+			seen[name] = true
+			if path == ".shares.smb" && !smbFields[name] {
+				return fmt.Errorf("unknown field %q in share SMB settings", key)
+			}
+			child += "." + name
+		}
+		if err := checkJSONFields(dec, child); err != nil {
+			return err
+		}
+	}
+	_, err = dec.Token()
+	return err
 }
 
 // Validate strictly verifies every section of a DeclarativeFile before touching SQLite.
@@ -124,7 +177,7 @@ func (d *DeclarativeFile) Validate() error {
 	if d.Config != nil && len(d.Config.ShareRoots) > 0 {
 		roots = d.Config.ShareRoots
 	}
-	return d.validate(roots)
+	return d.validate(roots, nil)
 }
 
 // newJobValidator returns a job engine whose drivers see roots as the share
@@ -145,7 +198,7 @@ func newJobValidator(roots []string) (*jobs.Engine, func(), error) {
 	return jobs.NewEngine(st, nil, nil), func() { _ = st.Close() }, nil
 }
 
-func (d *DeclarativeFile) validate(shareRoots []string) error {
+func (d *DeclarativeFile) validate(shareRoots []string, existing []domain.Share) error {
 	if d.Version != SupportedVersion {
 		return fmt.Errorf("unsupported declarative version %d (expected %d)", d.Version, SupportedVersion)
 	}
@@ -167,6 +220,25 @@ func (d *DeclarativeFile) validate(shareRoots []string) error {
 			return fmt.Errorf("shares[%d]: duplicate share name %q", i, sh.Name)
 		}
 		seenShares[key] = true
+	}
+	// Apply saves one share at a time and prunes last. A valid final set
+	// can still fail halfway if a later edit frees an NFS path or fsid.
+	exports := append([]domain.Share(nil), existing...)
+	positions := make(map[string]int, len(existing))
+	for i, sh := range existing {
+		positions[strings.ToLower(sh.Name)] = i
+	}
+	for i, sh := range d.Shares {
+		if at, ok := positions[strings.ToLower(sh.Name)]; ok {
+			exports[at] = sh
+		} else {
+			exports = append(exports, sh)
+		}
+		if len(existing) > 0 || i == len(d.Shares)-1 {
+			if err := domain.ValidateShares(exports); err != nil {
+				return err
+			}
+		}
 	}
 
 	jobEng, closeJobEng, err := newJobValidator(shareRoots)
@@ -320,7 +392,11 @@ func Apply(ctx context.Context, st *store.Store, host store.ShareHost, decl Decl
 	}
 	nextCfg := mergeSystemConfig(curCfg, decl.Config)
 	nextCfg.Declarative = true
-	if err := decl.validate(nextCfg.ShareRoots); err != nil {
+	existingShares, err := st.ListShares(ctx)
+	if err != nil {
+		return summary, fmt.Errorf("list shares: %w", err)
+	}
+	if err := decl.validate(nextCfg.ShareRoots, existingShares); err != nil {
 		return summary, err
 	}
 
@@ -351,10 +427,6 @@ func Apply(ctx context.Context, st *store.Store, host store.ShareHost, decl Decl
 	}
 
 	// 2. Reconcile shares idempotently (create, update only when changed, optionally prune).
-	existingShares, err := st.ListShares(ctx)
-	if err != nil {
-		return summary, fmt.Errorf("list shares: %w", err)
-	}
 	existingByName := make(map[string]domain.Share, len(existingShares))
 	for _, sh := range existingShares {
 		existingByName[strings.ToLower(sh.Name)] = sh
