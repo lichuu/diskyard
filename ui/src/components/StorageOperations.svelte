@@ -138,7 +138,7 @@
       {@render rows()}
     </section>
   {:else}
-    <details class="recent">
+    <details class="reveal recent">
       <summary>Recent storage tasks <span class="muted">({shown.length})</span></summary>
       {@render rows()}
     </details>
@@ -147,19 +147,14 @@
 
 <style>
   .running { margin-bottom: 20px; }
-  .running h2 { margin: 0 0 8px; font-size: 14px; font-weight: 600; }
+  .running h2 { margin: 0 0 8px; font-size: 15px; font-weight: 600; }
   .recent { margin-top: 24px; }
-  .recent > summary { cursor: pointer; color: var(--muted); font-size: 13px; padding: 4px 0 8px; }
-  .recent > summary:hover { color: var(--text); }
   .ops { --row-cols: 20px minmax(0, 1.4fr) minmax(0, 1.6fr) auto; }
   .op-title { font-weight: 500; }
   .op-progress { display: grid; grid-template-columns: minmax(60px, 140px) minmax(0, 1fr); gap: 10px; align-items: center; }
-  .op-bar { display: block; height: 4px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
+  .op-bar { display: block; height: 4px; border-radius: 999px; background: var(--track); overflow: hidden; }
   .op-bar > span { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
   .op-bar.unknown > span { opacity: 0.4; }
-  .kv { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; margin: 0; font-size: 13px; }
-  .kv dt { color: var(--muted); }
-  .kv dd { margin: 0; overflow-wrap: anywhere; }
   .bad-text { color: var(--bad); }
   .op-log {
     margin: 0;
@@ -171,7 +166,7 @@
     overflow-wrap: anywhere;
     padding: 8px 10px;
     border-radius: 6px;
-    background: var(--surface);
+    background: var(--bg);
     border: 1px solid var(--border);
   }
 </style>

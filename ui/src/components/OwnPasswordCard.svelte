@@ -110,7 +110,7 @@
 </section>
 
 <style>
-  h2 { margin: 0; font-size: 16px; }
+  h2 { margin: 0; }
   .flat { margin: 0; }
   .grid-3 { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); }
 </style>

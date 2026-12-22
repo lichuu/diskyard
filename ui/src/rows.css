@@ -1,7 +1,7 @@
 /*
  * Rows: the shared list pattern for things you manage (shares, users, disks,
- * pools). One line per thing, details when the row is opened, and one "…"
- * menu for what you can do to it. Replaces the grids of cards.
+ * pools, jobs). The list is one panel with a line per thing, details when the
+ * row is opened, and one menu for what you can do to it.
  *
  *   <ul class="rows">
  *     <li class="row" class:open>
@@ -17,54 +17,81 @@
  *
  * Columns: set --row-cols on the <ul> (grid-template-columns for .row-line).
  */
-.rows { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--border); }
-.rows > .row { border-bottom: 1px solid var(--border); }
+.rows { list-style: none; margin: 0; padding: 0; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
+.rows > .row + .row { border-top: 1px solid var(--hairline); }
+/* The panel does not clip (that would cut menus and focus rings), so its first
+   and last rows carry its corners. */
+.rows > .row:first-child { border-top-left-radius: calc(var(--radius) - 1px); border-top-right-radius: calc(var(--radius) - 1px); }
+.rows > .row:last-child { border-bottom-left-radius: calc(var(--radius) - 1px); border-bottom-right-radius: calc(var(--radius) - 1px); }
+.rows > .row:focus { outline: 2px solid var(--accent); outline-offset: -2px; }
 .row-line {
   display: grid;
   grid-template-columns: var(--row-cols, 20px minmax(0, 1.2fr) minmax(0, 2fr) auto);
   align-items: center;
   gap: 12px;
-  min-height: 44px;
-  padding: 6px 4px;
+  min-height: 46px;
+  padding: 6px 10px 6px 14px;
+  border-radius: inherit;
 }
-.row-line:hover, .row.open > .row-line { background: var(--surface); }
+.row-line:not(:last-child) { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.row-line:hover, .row.open > .row-line { background: var(--surface-2); }
 .row-toggle {
   display: grid; place-items: center; width: 20px; height: 20px; padding: 0;
   border: 0; background: none; color: var(--muted); cursor: pointer; border-radius: 4px;
 }
 .row-toggle svg { transition: transform 120ms ease; }
-.row.open .row-toggle svg { transform: rotate(90deg); }
+.row-toggle[aria-expanded='true'] svg { transform: rotate(90deg); }
 .row-title { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row-cell { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
 .row-end { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
-.row-detail { padding: 4px 4px 16px 36px; display: grid; gap: 12px; }
+.row-end > :is(.badge, .btn) { white-space: nowrap; }
+.row-end .btn:not(.primary, :hover) { background: none; }
+.row-end .icon-btn:hover, .row-end .icon-btn[data-state='open'] { background: color-mix(in srgb, var(--text) 9%, transparent); color: var(--text); }
+.row-detail { padding: 14px 14px 18px 46px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+/* A form, history or log opened in a row: a line above it unless it comes first. */
+.row-detail > .inset:first-child { border-top: 0; padding-top: 0; }
 
-/* The "…" menu (Bits UI DropdownMenu content). */
+/* Label and value pairs in an open row. */
+.kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 16px; margin: 0; font-size: 13px; max-width: 760px; }
+.kv dt { color: var(--muted); }
+.kv dd { margin: 0; overflow-wrap: anywhere; }
+
+/* Rows inside a card or an open row use that box instead of drawing their own. */
+:is(.card, .row-detail) .rows { margin-inline: -8px; background: none; border: 0; }
+:is(.card, .row-detail) .rows > .row { border-radius: 6px; }
+:is(.card, .row-detail) .row-line { padding-inline: 8px; }
+
+/* Menus: the "…" one (Bits UI, in a portal) and the More menu (a <details>). */
 .menu {
-  min-width: 180px; padding: 4px; z-index: 50;
-  background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius);
+  display: flex; flex-direction: column; gap: 1px;
+  min-width: 180px; max-width: min(320px, calc(100vw - 16px)); padding: 4px; z-index: 50;
+  background: var(--raised); border: 1px solid var(--border); border-radius: var(--radius);
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.28);
 }
+.more > .menu { position: absolute; left: 0; top: calc(100% + 4px); }
+.row-end .more > .menu { left: auto; right: 0; }
 .menu-item {
-  display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 5px;
-  font-size: 13px; color: var(--text); cursor: pointer; user-select: none; outline: none;
+  display: flex; align-items: center; gap: 8px; padding: 7px 10px; border: 0; border-radius: 6px;
+  background: none; font: inherit; font-size: 13px; text-align: left; color: var(--text); cursor: pointer; user-select: none; outline: none;
 }
-.menu-item[data-highlighted] { background: var(--border); }
-.menu-item[data-disabled] { color: var(--muted); cursor: default; }
+.menu-item:is([data-highlighted], :hover, :focus-visible) { background: color-mix(in srgb, var(--text) 8%, transparent); }
+.menu-item:is([data-disabled], :disabled) { color: var(--muted); background: none; cursor: default; }
 .menu-item.danger { color: var(--bad); }
-.menu-sep { height: 1px; margin: 4px 0; background: var(--border); }
+.menu-sep { height: 1px; margin: 4px 0; background: color-mix(in srgb, var(--text) 9%, transparent); }
 
-/* app.css has older rules under the same names: .row is a flex utility, and
-   .menu/.menu-item style the <details> More menu. Keep them off the list and
-   off the Bits menu (which carries role="menu" / role="menuitem"). */
+/* app.css has a flex utility called .row; keep it off the list. */
 .rows > .row { display: block; }
-.menu[role='menu'] { position: static; display: block; max-width: min(320px, calc(100vw - 16px)); }
-.menu-item[role='menuitem'] { flex-direction: row; text-align: left; }
 
-@media (max-width: 640px) {
-  .row-line { grid-template-columns: 20px minmax(0, 1fr) auto; row-gap: 2px; }
+@media (min-width: 641px) {
+  /* A row with no menu leaves the menu's place empty, so pills and buttons stay in one column. */
+  .rows:has(.row-end .icon-btn) .row-end:not(:has(.icon-btn))::after { content: ""; width: 30px; }
+}
+/* No room for columns: a phone, or a small window that also holds the sidebar.
+   The lists that change more than this in their own styles use the same query. */
+@media (max-width: 640px), (min-width: 781px) and (max-width: 1040px) {
+  .row-line { grid-template-columns: 20px minmax(0, 1fr) auto; row-gap: 2px; padding-block: 8px; }
   .row-line > .row-cell { grid-column: 2 / 3; }
   .row-line > .row-end { grid-column: 3; grid-row: 1; }
-  .row-detail { padding-left: 4px; }
 }
+@media (max-width: 640px) { .row-detail { padding-left: 14px; } }
 @media (prefers-reduced-motion: reduce) { .row-toggle svg { transition: none; } }

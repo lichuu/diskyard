@@ -174,5 +174,5 @@
   .line { fill: none; stroke: var(--chart-space); stroke-width: 1.75; stroke-linejoin: round; stroke-linecap: round; }
   .lone { fill: var(--chart-space); }
   .cross { stroke: var(--muted); stroke-width: 1; opacity: 0.6; }
-  .dot { fill: var(--chart-space); stroke: var(--bg); stroke-width: 2; }
+  .dot { fill: var(--chart-space); stroke: var(--surface); stroke-width: 2; }
 </style>

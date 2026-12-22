@@ -11,9 +11,11 @@
     actions: MenuAction[];
     disabled?: boolean;
     label?: string;
+    /** The small button, for a row. */
+    sm?: boolean;
     onPick: (id: string) => void;
   }
-  let { actions, disabled = false, label = 'More', onPick }: Props = $props();
+  let { actions, disabled = false, label = 'More', sm = false, onPick }: Props = $props();
   let box = $state<HTMLDetailsElement | null>(null);
   let open = $state(false);
 
@@ -40,7 +42,7 @@
 
 {#if actions.length > 0}
   <details class="more" bind:this={box} bind:open>
-    <summary class="btn">{label}</summary>
+    <summary class="btn" class:sm>{label}</summary>
     <div class="menu">
       {#each actions as a (a.id)}
         <button class="menu-item" class:danger={a.danger} type="button" aria-label={a.label} {disabled} onclick={() => pick(a.id)}>

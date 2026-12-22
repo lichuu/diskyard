@@ -947,7 +947,7 @@
   .head { margin-bottom: 12px; align-items: center; }
   .head h1 { margin: 0; }
   .head-acts { display: flex; gap: 8px; align-items: center; }
-  h2 { margin: 0; font-size: 16px; }
+  h2 { margin: 0; }
   .flat { margin: 0; }
   .links { display: flex; flex-wrap: wrap; gap: 4px 18px; }
   .apart { margin-top: 16px; }
@@ -955,13 +955,10 @@
   .audit-rows { --row-cols: 20px minmax(0, 1.1fr) minmax(0, 1.4fr) minmax(0, 0.8fr) minmax(0, 0.8fr) 72px; }
   .audit-rows .row-line { cursor: pointer; }
   .audit-rows .joined { display: none; }
-  @media (max-width: 640px) {
+  @media (max-width: 640px), (min-width: 781px) and (max-width: 1040px) {
     .audit-rows .wide { display: none; }
     .audit-rows .joined { display: block; white-space: normal; overflow-wrap: anywhere; }
   }
-  .kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 16px; margin: 0; font-size: 13px; max-width: 760px; }
-  .kv dt { color: var(--muted); }
-  .kv dd { margin: 0; overflow-wrap: anywhere; }
   .kv .detail { white-space: pre-wrap; }
   .bad-text { color: var(--bad); overflow-wrap: anywhere; }
   .warn-note { border-color: var(--warn); color: var(--warn); margin: 0; }
@@ -972,7 +969,7 @@
   .kinds { grid-template-columns: repeat(auto-fill, minmax(min(100%, 150px), 1fr)); }
   .where { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
   .alert-rows { list-style: none; margin: 0; padding: 0; display: grid; }
-  .alert-rows li + li { border-top: 1px solid var(--border); }
+  .alert-rows li + li { border-top: 1px solid var(--hairline); }
   .alert-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
   .alert-rows .badge { flex: none; }
   .alert-rows :global(.chev) { margin-left: 0; }

@@ -452,12 +452,8 @@
   .row-line.clickable { cursor: pointer; }
   .you { margin-left: 8px; font-weight: 400; font-size: 12.5px; color: var(--muted); }
   .joined { display: none; }
-  .row-end > .badge { white-space: nowrap; }
-  .kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 16px; margin: 0; font-size: 13px; max-width: 760px; }
-  .kv dt { color: var(--muted); }
-  .kv dd { margin: 0; overflow-wrap: anywhere; }
   .reset { max-width: 560px; }
-  @media (max-width: 640px) {
+  @media (max-width: 640px), (min-width: 781px) and (max-width: 1040px) {
     /* Phones: the whole address on as many lines as it needs, the facts on one line under it. */
     .people .row-title { white-space: normal; overflow-wrap: anywhere; }
     .wide { display: none; }

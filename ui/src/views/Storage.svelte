@@ -296,6 +296,8 @@
   function lineClick(e: MouseEvent, key: string) {
     if ((e.target as HTMLElement).closest('button, a, input, label, [role="menu"]')) return;
     toggleRow(key);
+    // The row itself takes focus only when a link leads to it.
+    (e.currentTarget as HTMLElement).querySelector<HTMLElement>('.row-toggle')?.focus({ preventScroll: true });
   }
 
   function showCard(kind: 'disk' | 'pool', name: string) {
@@ -1871,30 +1873,29 @@
   .head { margin-bottom: 12px; align-items: center; }
   .head h1 { margin: 0; }
   .head-acts { display: flex; gap: 8px; align-items: center; }
-  h2 { margin: 0; font-size: 16px; }
+  h2 { margin: 0; }
   .section-h { margin: 0 0 8px; font-size: 15px; font-weight: 600; }
   .flat { margin: 0; }
   .below { margin-top: 16px; }
   .disks { margin-top: 28px; }
   .panel { margin-top: 16px; }
   .narrow { max-width: 340px; }
-  .page-head:has(> h2) { align-items: center; }
   .form-acts { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 
   .problems { margin-bottom: 16px; }
-  .looks { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
-  .looks li { display: flex; align-items: center; justify-content: space-between; gap: 8px 14px; flex-wrap: wrap; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--border); border-left: 3px solid var(--warn); background: var(--surface); }
-  .looks li.broken { border-left-color: var(--bad); }
-  .look-text { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; font-size: 13.5px; }
+  .looks { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+  .looks li { display: flex; align-items: center; gap: 14px; min-height: 46px; padding: 8px 10px 8px 20px; }
+  .looks li + li { border-top: 1px solid var(--hairline); }
+  .looks li::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--warn); }
+  .looks li.broken::before { background: var(--bad); }
+  .look-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 
   /* Rows: pools and disks. The shared look is in rows.css. */
-  .row:focus { outline: 2px solid var(--accent); outline-offset: -2px; }
   .row-line { cursor: pointer; }
   .pool-list { --row-cols: 20px minmax(120px, 1fr) minmax(0, 1.8fr) minmax(0, 1.6fr) 250px; }
-  .row-end > .badge, .row-end > .btn { white-space: nowrap; }
   .mount-list { --row-cols: 20px minmax(120px, 1fr) minmax(0, 3fr) 160px; }
-  .disks { --row-cols: 20px minmax(160px, 1.3fr) 116px minmax(0, 2.2fr) 220px; }
-  .group-h { margin: 14px 0 4px; font-size: 12.5px; font-weight: 500; color: var(--muted); }
+  .disks { --row-cols: 20px minmax(160px, 1.3fr) 116px minmax(0, 2fr) 254px; }
+  .group-h { margin: 16px 0 6px; font-size: 12.5px; font-weight: 500; color: var(--muted); }
   .disk-title { display: flex; align-items: baseline; gap: 8px; }
   .disk-title .model { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .dev { flex: none; font-family: var(--mono); font-size: 12px; font-weight: 400; color: var(--muted); }
@@ -1902,13 +1903,10 @@
   .quiet .row-title { font-weight: 500; color: var(--muted); }
   .quiet .use, .quiet .disk-facts { color: var(--muted); }
   .fill { display: grid; grid-template-columns: minmax(40px, 140px) auto; align-items: center; gap: 10px; }
-  .meter.thin { height: 4px; }
   .fill-text { font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .use { white-space: normal; }
   .activity { color: var(--accent); }
 
-  .kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 16px; margin: 0; font-size: 13px; max-width: 760px; }
-  .kv dt { color: var(--muted); }
-  .kv dd { margin: 0; overflow-wrap: anywhere; }
   .members { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
   .members li { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .action-form { padding-top: 14px; border-top: 1px solid var(--border); max-width: 760px; }
@@ -1920,12 +1918,14 @@
 
   .mount-flow { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 8px; align-items: center; }
   .arrow { color: var(--muted); font-size: 18px; }
-  @media (max-width: 640px) {
+  @media (max-width: 640px), (min-width: 781px) and (max-width: 1040px) {
     .disk-facts { grid-template-columns: auto auto; justify-content: start; gap: 12px; }
     .fill { grid-template-columns: minmax(60px, 140px) auto; justify-content: start; }
-    .row-line > .use { white-space: normal; }
     /* Facts under the name use the width the badge and button leave free above. */
     .row-line > .row-cell { grid-column: 2 / -1; }
+    /* With a button, the state and the actions get a line of their own: the name needs the first one. */
+    .row-line > .row-end:has(> .btn) { grid-column: 2 / -1; grid-row: auto; justify-content: flex-start; margin-top: 4px; }
+    .row-end:has(> .btn) > :global(.icon-btn) { margin-left: auto; }
   }
   @media (max-width: 560px) {
     .mount-flow { grid-template-columns: minmax(0, 1fr); }

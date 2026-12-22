@@ -176,7 +176,7 @@
       {/if}
 
       {#if formattedSteps.length > 0}
-        <details class="plan-exact" open={plan.destructive}>
+        <details class="reveal" open={plan.destructive}>
           <summary>{formattedSteps.length === 1 ? 'Show the step' : `Show the ${formattedSteps.length} steps`}</summary>
           <ol class="step-list">
             {#each formattedSteps as step, i}
@@ -241,8 +241,6 @@
   .plan-disks { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }
   .plan-disks li { display: flex; align-items: center; gap: 10px; font-size: 13px; }
   .plan-notes { margin: 0; padding-left: 18px; display: grid; gap: 4px; color: var(--muted); font-size: 13px; }
-  .plan-exact > summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
-  .plan-exact[open] > summary { margin-bottom: 8px; }
   .step-list {
     margin: 0;
     padding: 0;

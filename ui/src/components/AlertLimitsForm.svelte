@@ -131,10 +131,9 @@
 </form>
 
 <style>
-  .limits-form h2 { margin: 0; font-size: 16px; }
+  .limits-form h2 { margin: 0; }
   .limits { border-collapse: collapse; width: 100%; max-width: 560px; }
   .limits th, .limits td { padding: 4px 0; text-align: left; vertical-align: top; border: 0; background: none; }
-  .limits th { text-transform: none; letter-spacing: normal; }
   .limits thead th { font-size: 12.5px; font-weight: 500; color: var(--muted); padding-bottom: 6px; }
   .limits tbody th { font-weight: 400; font-size: 13px; color: var(--text); padding-top: 10px; padding-right: 12px; }
   .limits td + td, .limits thead th + th { padding-left: 10px; }

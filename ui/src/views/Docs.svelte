@@ -102,7 +102,8 @@
   .doc :global(.code .copy) { position: absolute; top: 6px; right: 6px; }
   .doc :global(.doc-table) { overflow-x: auto; margin: 0 0 14px; border: 1px solid var(--border); border-radius: 8px; }
   .doc :global(.doc-table table) { font-size: 13.5px; line-height: 1.5; }
-  .doc :global(.doc-table th) { text-transform: none; letter-spacing: 0; font-size: 12.5px; background: var(--surface); white-space: nowrap; }
+  .doc :global(.doc-table th) { background: var(--surface); white-space: nowrap; }
+  .doc :global(.doc-table :is(th, td)) { padding-inline: 12px; }
   .doc :global(.doc-table td) { vertical-align: top; }
   .doc :global(.doc-table td code) { white-space: nowrap; }
   .doc :global(blockquote) { margin: 0 0 12px; padding: 2px 14px; border-left: 3px solid var(--border); color: var(--muted); }

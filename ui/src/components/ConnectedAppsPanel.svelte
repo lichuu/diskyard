@@ -90,12 +90,11 @@
 </section>
 
 <style>
-  h2 { margin: 0; font-size: 16px; }
+  h2 { margin: 0; }
   .flat { margin: 0; }
   .apps { --row-cols: 20px minmax(0, 1fr) minmax(0, 1.1fr) minmax(0, 1.7fr) minmax(0, 1fr) 104px; }
   .joined { display: none; }
-  .row-end > .badge { white-space: nowrap; }
-  @media (max-width: 640px) {
+  @media (max-width: 640px), (min-width: 781px) and (max-width: 1040px) {
     .apps .row-title { white-space: normal; overflow-wrap: anywhere; }
     .wide { display: none; }
     .joined { display: block; white-space: normal; overflow-wrap: anywhere; line-height: 1.4; }

@@ -80,10 +80,9 @@
     color: var(--bad);
   }
   .op-bar {
-    height: 8px;
+    height: 6px;
     border-radius: 999px;
-    background: var(--surface-2);
-    border: 1px solid var(--border);
+    background: var(--track);
     overflow: hidden;
   }
   .op-bar span {

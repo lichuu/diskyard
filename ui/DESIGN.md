@@ -4,21 +4,28 @@ The person using this owns a NAS and knows what SMB, NFS, a pool and a
 parity disk are. Every screen should make them think "oh, this is easy". If a
 screen needs a paragraph to explain itself, the screen is wrong.
 
-The reference implementation is the Folders tab:
+The reference for a list is the Jobs tab, `src/views/Protection.svelte`, with
+`src/rows.css`. The reference for cards and forms is the Folders tab,
 `src/components/PlacementFolders.svelte`, with `MoreMenu.svelte`,
 `StoragePlanModal.svelte` and the "Shared patterns" block at the end of
-`src/app.css`. Copy its shapes; do not invent new ones.
+`src/app.css`. Copy their shapes; do not invent new ones.
 
 ## Rules
 
-1. **One thing, one card.** A list of things (pools, disks, shares, jobs,
-   folders) is a `ul.cards-grid` of `li.card`, never a table. Tables are only
-   for long, uniform logs (run history, audit).
-2. **One main button per card.** The action that state is for, as
-   `.btn.primary`. Everything else goes in `<MoreMenu>`, one label per entry
-   and nothing under it. No row of five buttons.
+1. **One thing, one row.** Things you manage (shares, users, pools, disks,
+   jobs) are a `ul.rows` of `li.row`: one panel, a line per thing, its facts
+   and forms opening under the line. Cards (`ul.cards-grid` of `li.card`) are
+   for a few things that need a picture or an address to tell apart: folder
+   rules, snapshots, cloud storage, alert destinations, API keys. Tables are
+   only for run history and files.
+2. **One main button per thing.** On a card it is the action that state is
+   for, as `.btn.primary`. In a row it is a quiet `.btn.sm`, and `.primary`
+   only when the thing needs attention ("Resume", "See what went wrong").
+   Everything else goes in the menu, one label per entry and nothing under
+   it. No row of five buttons.
 3. **A picture before words.** Show state with a pill (`.badge.state` +
-   `.on` green, `.hold` amber, `.broken` red), fullness with a `.meter`, and
+   `.on` a green dot, `.hold` amber, `.broken` red), always with its word, so
+   that problems stand out and good news stays quiet. Show fullness with a `.meter`, and
    relationships with boxes (`.well`) and an arrow. Numbers carry units.
 4. **No helper text.** No taglines, subtitles, intros, hints under fields,
    options or menu entries, captions that repeat the value, or sentences that
@@ -29,9 +36,9 @@ The reference implementation is the Folders tab:
 5. **Standard terms, plainly.** Admin, Viewer, Read, Read and write, SMB,
    NFS, parity, scrub. No baby words and no paraphrase of a term the reader
    already knows. Fast and slow storage for the two places of a folder rule.
-6. **Details on demand.** Commands, device names, IDs and logs sit behind a
-   `<details class="reveal">` whose summary says what it shows ("Show the 5
-   steps"). They are never the first thing on screen.
+6. **Details on demand.** Commands, device names, IDs and logs sit in the
+   opened row, or behind a `<details class="reveal">` whose summary says what
+   it shows ("Show the 5 steps"). They are never the first thing on screen.
 7. **Red means data is erased.** `.danger` styling and a typed confirmation
    phrase are only for actions that destroy data. Everything else is one
    clear button whose label is the verb ("Move files", "Scrub", "Go ahead").

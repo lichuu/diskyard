@@ -403,7 +403,7 @@
 {:else if !session.authenticated}
   <div class="auth-wrap">
     <form class="card auth-card stack" onsubmit={submitAuth}>
-      <h1 style="margin: 0;">diskyard</h1>
+      <h1 class="auth-brand"><img src="/favicon.svg" alt="" width="32" height="32" />diskyard</h1>
       {#if authErr}<div class="notice bad" style="margin: 0;">{authErr}</div>{/if}
       {#if session.setupRequired}
         <label class="field">
@@ -448,13 +448,13 @@
           {authBusy ? 'Creating…' : 'Create admin'}
         </button>
         {#if session.oidcEnabled}
-          <a class="btn" style="text-align:center; text-decoration:none;" href="/api/v1/auth/oidc/login">
+          <a class="btn" href="/api/v1/auth/oidc/login">
             Sign in with {session.oidcName || 'SSO'}
           </a>
         {/if}
       {:else if isPasswordLoginDisabled(session)}
         {#if session.oidcEnabled}
-          <a class="btn primary" style="text-align:center; text-decoration:none;" href="/api/v1/auth/oidc/login">
+          <a class="btn primary" href="/api/v1/auth/oidc/login">
             Sign in with {session.oidcName || 'SSO'}
           </a>
         {:else}
@@ -492,7 +492,7 @@
           {authBusy ? 'Signing in…' : 'Sign In'}
         </button>
         {#if session.oidcEnabled}
-          <a class="btn" style="text-align:center; text-decoration:none;" href="/api/v1/auth/oidc/login">
+          <a class="btn" href="/api/v1/auth/oidc/login">
             Sign in with {session.oidcName || 'SSO'}
           </a>
         {/if}
@@ -575,7 +575,8 @@
       <div class="sidebar-foot">
         <span class="foot-who" title="Signed in as {session.actor}">
           <span class="live-dot {sseConnected ? 'ok' : 'warn'}" title={sseConnected ? 'Live updates connected' : 'Reconnecting live updates'}></span>
-          {session.actor}{#if isReadOnlySession(session)} <span class="badge">Viewer</span>{/if}
+          <span class="foot-name">{session.actor}</span>
+          {#if isReadOnlySession(session)}<span class="badge">Viewer</span>{/if}
         </span>
         <button type="button" class="icon-btn" aria-label="Sign out" title="Sign out" onclick={signOut}>
           <LogOut size={16} strokeWidth={1.75} aria-hidden="true" />

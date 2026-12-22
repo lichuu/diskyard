@@ -1125,7 +1125,7 @@
 
 {#snippet menu(items: MenuEntry[], label: string, text = '')}
   <DropdownMenu.Root bind:open={() => openMenu === label, (v) => { if (v) openMenu = label; else if (openMenu === label) openMenu = ''; }}>
-    <DropdownMenu.Trigger class={text ? 'btn' : 'icon-btn row-menu'} aria-label={text ? undefined : label}>
+    <DropdownMenu.Trigger class={text ? 'btn' : 'icon-btn'} aria-label={text ? undefined : label}>
       {#if text}{text}{:else}<Ellipsis size={16} strokeWidth={1.75} aria-hidden="true" />{/if}
     </DropdownMenu.Trigger>
     <DropdownMenu.Portal>
@@ -1147,7 +1147,7 @@
 {/snippet}
 
 {#snippet shareEditor(inRow: boolean)}
-  <form class="stack editor" class:card={!inRow} class:panel={!inRow} class:in-row={inRow} onsubmit={saveShare} aria-label={editingExisting ? `Edit ${eName}` : 'New share'}>
+  <form class="stack editor" class:card={!inRow} class:panel={!inRow} class:inset={inRow} onsubmit={saveShare} aria-label={editingExisting ? `Edit ${eName}` : 'New share'}>
     <div class="between">
       <h2>{editingExisting ? `Edit ${eName}` : 'New share'}</h2>
       <button class="btn sm" type="button" onclick={closeEditor}>Close</button>
@@ -1317,7 +1317,7 @@
 {/snippet}
 
 {#snippet history(inRow: boolean)}
-  <section class="stack history" class:card={!inRow} class:panel={!inRow} class:in-row={inRow} aria-label={`History of ${historyShare}`}>
+  <section class="stack history" class:card={!inRow} class:panel={!inRow} class:inset={inRow} aria-label={`History of ${historyShare}`}>
     <div class="between">
       <h2>History of {historyShare}</h2>
       <div class="acts">
@@ -1361,7 +1361,7 @@
   {#if permsTarget}
     {@const pickedMode = modeChoice(permsTarget.mode)}
     {@const extraCount = (permsTarget.acl ?? []).length + (permsTarget.defaultAcl ?? []).length}
-    <form class="stack perms" class:card={!inRow} class:panel={!inRow} class:in-row={inRow} onsubmit={savePerms} aria-label={`Permissions for ${permsTarget.path}`}>
+    <form class="stack perms" class:card={!inRow} class:panel={!inRow} class:inset={inRow} onsubmit={savePerms} aria-label={`Permissions for ${permsTarget.path}`}>
       {#if !inRow}
         <div class="between">
           <h2>Permissions for <span class="path">{permsTarget.path}</span></h2>
@@ -1771,7 +1771,7 @@
                     {/if}
                   </dl>
                   {#if !isReadOnly && resetTarget === u.name}
-                    <form class="stack in-row" onsubmit={resetUserPassword} use:trackDirty={{ id: 'share-user-password', label: 'the share user password', onDiscard: () => { resetTarget = ''; } }}>
+                    <form class="stack inset" onsubmit={resetUserPassword} use:trackDirty={{ id: 'share-user-password', label: 'the share user password', onDiscard: () => { resetTarget = ''; } }}>
                       <label class="field narrow">New password<input type="password" bind:value={resetPass} minlength="8" autocomplete="new-password" required /></label>
                       <div class="acts">
                         <button class="btn primary sm" type="submit">Save password</button>
@@ -1779,7 +1779,7 @@
                       </div>
                     </form>
                   {:else if !isReadOnly && linkTarget === u.name}
-                    <form class="stack in-row" onsubmit={saveUserLink} use:trackDirty={{ id: 'share-user-link', label: 'the SSO email link', onDiscard: () => { linkTarget = ''; } }}>
+                    <form class="stack inset" onsubmit={saveUserLink} use:trackDirty={{ id: 'share-user-link', label: 'the SSO email link', onDiscard: () => { linkTarget = ''; } }}>
                       <label class="field narrow">SSO email<input type="text" bind:value={linkEmail} placeholder="alice@example.com" required /></label>
                       <div class="acts">
                         <button class="btn primary sm" type="submit">Save email</button>
@@ -1896,7 +1896,6 @@
   .folder-list { --row-cols: 20px minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr) 150px; }
   .import-list { --row-cols: minmax(0, 0.8fr) minmax(0, 1.6fr) 190px; }
   .row-line .path { font-size: 12.5px; }
-  .row-end :global(.row-menu[data-state='open']) { background: var(--surface-2); color: var(--text); }
 
   /* An open row: label and value pairs, no boxes. */
   .desc { margin: 0; color: var(--muted); }
@@ -1910,12 +1909,9 @@
   .copy { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; }
   .warn-text { color: var(--warn); }
 
-  /* A form or history opened inside a row sits under a hairline, not in a second box. */
-  .in-row { border-top: 1px solid var(--border); padding-top: 12px; min-width: 0; }
-  .in-row h2 { font-size: 14px; }
-  .row-detail > .in-row:first-child { border-top: 0; padding-top: 4px; }
+    .inset h2 { font-size: 14px; }
 
-  .import-detail { display: grid; gap: 8px; padding: 0 4px 12px; }
+  .import-detail { display: grid; gap: 8px; padding: 0 8px 12px; }
   .import-detail:not(:has(*)) { display: none; }
   .limits { display: flex; flex-direction: column; gap: 4px; color: var(--warn); }
 
@@ -1947,12 +1943,12 @@
   .seg label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
 
   /* The editor's closed sections: a name and what is set, one line each. */
-  .sections { display: flex; flex-direction: column; border-top: 1px solid var(--border); }
-  .section { border-bottom: 1px solid var(--border); padding: 10px 0; }
-  .section > summary { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+  .sections { display: flex; flex-direction: column; border-top: 1px solid var(--hairline); }
+  .section { border-bottom: 1px solid var(--hairline); padding: 10px 0; }
+  .section > summary { width: auto; }
   .section[open] > summary { margin-bottom: 10px; }
-  .sec-name { color: var(--text); font-weight: 600; font-size: 14px; }
-  .sec-body { padding-left: 2px; }
+  .sec-name { flex: none; color: var(--text); font-weight: 600; font-size: 14px; }
+  .sec-body { padding-left: 18px; }
   .kept { color: var(--warn); }
   .nfs-client { display: grid; gap: 8px; padding: 10px 0 10px 12px; border-left: 2px solid var(--border); }
   .nfs-top { display: flex; gap: 8px; align-items: flex-end; }
@@ -1967,20 +1963,21 @@
   .acl-add input { flex: 1 1 120px; min-width: 0; width: auto; }
   .report { display: flex; flex-direction: column; gap: 6px; }
 
-  @media (max-width: 640px) {
+  @media (max-width: 640px), (min-width: 781px) and (max-width: 1040px) {
     /* On a phone a row is the name, then one or two facts under it. */
     .share-list .proto, .folder-list .row-cell.muted { display: none; }
-    .list .rows { border-top: 0; }
+    /* Import rows have no toggle column: the name keeps the first one. */
+    .import-list .row-line { grid-template-columns: minmax(0, 1fr) auto; }
+    .import-list .row-line > .row-cell { grid-column: 1; }
+    .import-list .row-line > .row-end { grid-column: 2; }
+  }
+  @media (max-width: 640px) {
     .facts-grid { grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; }
     .facts-grid dt { grid-column: 1 / -1; }
     .facts-grid dt:not(:first-child) { margin-top: 8px; }
     .facts-grid dd { grid-column: 1 / -1; }
     .facts-grid dd.addr { grid-column: 1; }
     .facts-grid dd.addr-copy { grid-column: 2; margin-left: 0; }
-    /* Import rows have no toggle column: the name keeps the first one. */
-    .import-list .row-line { grid-template-columns: minmax(0, 1fr) auto; }
-    .import-list .row-line > .row-cell { grid-column: 1; }
-    .import-list .row-line > .row-end { grid-column: 2; }
   }
   @media (max-width: 520px) {
     .seg { width: 100%; }

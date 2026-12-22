@@ -315,7 +315,7 @@
       >
         <span class="status-dot" aria-hidden="true"></span>
         <span class="status-text">{status.text}</span>
-        <ChevronDown class="status-chev" size={20} strokeWidth={1.75} aria-hidden="true" />
+        <ChevronDown class="status-chev" size={18} strokeWidth={1.75} aria-hidden="true" />
       </button>
       <ul id="attention-list" class="attention" aria-label="Needs a look" hidden={!attentionOpen}>
         {#each attention as item (item.key)}
@@ -348,7 +348,7 @@
       </div>
     {/if}
     {#if applyResult}
-      <div class="notice {applyResult.ok ? 'ok' : 'bad'}" style="margin: 0;">
+      <div class="notice {applyResult.ok ? 'ok' : 'bad'}">
         {applyResult.summary}
         {#each applyResult.warnings as w}<div>{w}</div>{/each}
       </div>
@@ -360,8 +360,8 @@
   </section>
 {/if}
 
-  <section class="activity" aria-labelledby="ov-activity">
-    <div class="between">
+  <section class="block activity" aria-labelledby="ov-activity">
+    <div class="block-head">
       <h2 id="ov-activity">Activity</h2>
       <div class="head-acts">
         <ToggleGroup.Root type="single" class="seg" aria-label="Activity time range" bind:value={() => range, pickActivityRange}>
@@ -377,8 +377,8 @@
           {@const pts = metrics.series?.[ch.key]}
           {@const poly = svgPoints(pts)}
             <div class="tile">
-              <div class="between" style="margin-bottom: 6px;">
-                <span class="muted small">{ch.label}</span>
+              <div class="tile-head">
+                <span class="muted">{ch.label}</span>
                 <strong>{latestMetricVal(pts, ch.unit)}</strong>
               </div>
               <svg viewBox="0 0 260 68" preserveAspectRatio="none" style="width: 100%; height: 56px; display: block;">
@@ -397,7 +397,7 @@
 
   <div class="cols">
     <section class="block" aria-labelledby="ov-space">
-      <div class="between">
+      <div class="block-head">
         <h2 id="ov-space">Space</h2>
         <div class="head-acts">
           {#if pools?.length && usageOffered.length > 1}
@@ -407,14 +407,14 @@
               {/each}
             </ToggleGroup.Root>
           {/if}
-          <a class="btn sm" href="#/storage">Open Storage</a>
+          <a class="btn sm quiet" href="#/storage">Open Storage</a>
         </div>
       </div>
       {#if pools === null}
         <p class="muted flat">Checking the disks…</p>
       {:else if pools.length === 0}
         <p class="muted flat">No storage yet.</p>
-        <div><a class="btn primary sm" href="#/storage">Set up storage</a></div>
+        <p class="flat"><a class="btn primary sm" href="#/storage">Set up storage</a></p>
       {:else}
         <ul class="lines">
           {#each space.rows as row, i}
@@ -449,15 +449,15 @@
           {/each}
         </ul>
         {#if space.idle > 0}
-          <p class="muted small flat">{space.idle === 1 ? '1 filesystem is' : `${space.idle} filesystems are`} not mounted.</p>
+          <p class="muted small flat foot">{space.idle === 1 ? '1 filesystem is' : `${space.idle} filesystems are`} not mounted.</p>
         {/if}
       {/if}
     </section>
 
     <section class="block" aria-labelledby="ov-protection">
-      <div class="between">
+      <div class="block-head">
         <h2 id="ov-protection">Protection</h2>
-        <a class="btn sm" href="#/protection">Open Protection</a>
+        <a class="btn sm quiet" href="#/protection">Open Protection</a>
       </div>
       {#if !readinessChecked}
         <p class="muted flat">Checking protection…</p>
@@ -465,7 +465,7 @@
         <p class="muted flat">Not available.</p>
       {:else if groups.length === 0}
         <p class="muted flat">Nothing to protect yet.</p>
-        <div><a class="btn primary sm" href="#/shares">Create a share</a></div>
+        <p class="flat"><a class="btn primary sm" href="#/shares">Create a share</a></p>
       {:else}
         <ul class="lines">
           {#each groups as g}
@@ -480,12 +480,12 @@
         </ul>
       {/if}
       {#if readiness && !readiness.hasConfigBackup}
-        <p class="small flat">Settings not backed up. <a href="#/system/config">Back up now</a></p>
+        <p class="small flat foot">Settings not backed up. <a href="#/system/config">Back up now</a></p>
       {/if}
     </section>
 
     <section class="block" aria-labelledby="ov-connected">
-      <h2 id="ov-connected">Connected now</h2>
+      <div class="block-head"><h2 id="ov-connected">Connected now</h2></div>
       {#each unknownClients as u}
         <div class="notice warn-note">Could not list {u.protocol.toUpperCase()} connections. {u.error}</div>
       {/each}
@@ -514,46 +514,59 @@
 <style>
   .head { margin-bottom: 14px; align-items: center; }
   .head h1 { margin: 0; }
-  .flat { margin: 0; }
-  h2 { margin: 0; font-size: 13px; font-weight: 500; color: var(--muted); }
+  h2 { margin: 0; font-size: 14px; font-weight: 600; }
+
+  /* Every part of the page is one panel; its lines run from edge to edge. */
+  .status, .block { min-width: 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+  .block-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 10px; min-height: 48px; padding: 6px 16px; border-bottom: 1px solid var(--hairline); }
+  .block-head > .btn.quiet, .head-acts > .btn.quiet { margin-right: -9px; }
+  .flat { margin: 0; padding: 12px 16px; }
+  .flat + .flat { padding-top: 0; }
+  .foot { padding-block: 10px; border-top: 1px solid var(--hairline); }
+  .block .notice { margin: 12px 16px; }
 
   /* The one line that answers "is everything OK?". */
-  .status { display: flex; flex-direction: column; gap: 12px; margin-bottom: 26px; }
-  .status-line { display: flex; align-items: center; gap: 11px; }
-  .status-dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--ok); }
-  .status-text { font-size: 22px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.2; }
-  .status-toggle { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 11px; align-self: flex-start; max-width: 100%; min-height: 44px; margin: -8px 0; cursor: pointer; border-radius: 6px; }
-  .status-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+  .status { --tone: var(--ok); margin-bottom: 16px; }
+  .status.hold { --tone: var(--warn); }
+  .status.broken { --tone: var(--bad); }
+  .status-line { display: flex; align-items: center; gap: 12px; box-sizing: border-box; width: 100%; min-height: 48px; padding: 8px 16px; }
+  .status-dot { flex: none; box-sizing: border-box; width: 18px; height: 18px; border: 5px solid color-mix(in srgb, var(--tone) 20%, transparent); border-radius: 50%; background: var(--tone) padding-box; }
+  .status-text { flex: 1 1 auto; min-width: 0; font-size: 15px; font-weight: 600; letter-spacing: -0.01em; line-height: 1.4; }
+  .status-toggle { border: 0; border-radius: calc(var(--radius) - 1px); background: none; text-align: left; cursor: pointer; }
+  .status-toggle:hover { background: var(--surface-2); }
+  .status-toggle:not(:last-child)[aria-expanded='true'] { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+  .status-toggle:focus-visible { outline-offset: -2px; }
   .status-toggle :global(.status-chev) { flex: none; color: var(--muted); }
   .status-toggle:hover :global(.status-chev) { color: var(--text); }
   .status-toggle[aria-expanded='true'] :global(.status-chev) { transform: rotate(180deg); }
-  .attention { list-style: none; margin: 0; padding: 0 0 0 21px; display: grid; max-width: 760px; }
+  .attention { list-style: none; margin: 0; padding: 0; }
   .attention[hidden] { display: none; }
-  .attention li + li { border-top: 1px solid var(--border); }
+  .attention li { border-top: 1px solid var(--hairline); }
+  .attention li > * { margin: 0; padding: 6px 17px 6px 46px; border-radius: 0; }
+  .attention li:last-child > * { border-radius: 0 0 calc(var(--radius) - 1px) calc(var(--radius) - 1px); }
   .attention-text { min-width: 0; overflow-wrap: anywhere; }
   .attention-plain { display: flex; align-items: center; min-height: 44px; }
-  .status.hold .status-dot { background: var(--warn); }
-  .status.broken .status-dot { background: var(--bad); }
-  .drift { display: flex; align-items: center; justify-content: space-between; gap: 8px 14px; flex-wrap: wrap; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); }
+  .drift { display: flex; align-items: center; justify-content: space-between; gap: 8px 14px; flex-wrap: wrap; padding: 10px 16px 10px 46px; border-top: 1px solid var(--hairline); }
+  .status .notice { margin: 0 16px 12px; }
   .look-text { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
 
-  .activity { display: grid; gap: 12px; margin-bottom: 30px; }
-  .tiles { display: grid; gap: 14px 28px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); }
-  .tile { padding-top: 10px; border-top: 1px solid var(--border); }
-  .tile strong { font-weight: 600; }
+  .activity { margin-bottom: 16px; }
+  /* The gaps are the dividers: the hairline color shows through them. */
+  .tiles { display: grid; gap: 1px; grid-template-columns: repeat(4, minmax(0, 1fr)); overflow: hidden; border-radius: 0 0 calc(var(--radius) - 1px) calc(var(--radius) - 1px); background: var(--hairline); }
+  .tile { padding: 12px 16px 16px; background: var(--surface); }
+  .tile-head { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 0 10px; margin-bottom: 10px; font-size: 13px; }
+  .tile strong { font-size: 14px; font-weight: 600; }
 
-  .cols { display: grid; gap: 30px 44px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); align-items: start; }
-  .block { display: flex; flex-direction: column; gap: 12px; min-width: 0; padding-top: 12px; border-top: 1px solid var(--border); }
-  .lines { list-style: none; margin: 0; padding: 0; display: grid; }
-  .lines li { display: flex; align-items: center; justify-content: space-between; gap: 6px 12px; flex-wrap: wrap; padding: 10px 0; border-top: 1px solid var(--border); min-width: 0; }
-  .lines li:first-child { border-top: 0; padding-top: 0; }
-  .lines li:last-child { padding-bottom: 0; }
-  .lines strong { font-weight: 550; }
-  .line-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 200px; overflow-wrap: anywhere; }
-  .lines li.pool { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; }
+  .cols { display: grid; gap: 16px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .lines { list-style: none; margin: 0; padding: 0; }
+  .lines > li { display: flex; align-items: center; justify-content: space-between; gap: 6px 12px; padding: 12px 16px; min-width: 0; }
+  .lines > li + li { border-top: 1px solid var(--hairline); }
+  .lines strong { font-weight: 600; }
+  .line-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; overflow-wrap: anywhere; }
+  .lines .badge, .lines .btn { flex: none; }
+  .lines > li.pool { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; }
   .parts { list-style: none; margin: 2px 0 0; padding: 0 0 0 12px; border-left: 1px solid var(--border); display: grid; gap: 6px; }
-  .lines .parts li { display: grid; grid-template-columns: minmax(56px, auto) minmax(40px, 1fr) auto; align-items: center; gap: 10px; padding: 0; border: 0; font-size: 13px; }
-  .meter.thin { height: 4px; }
+  .parts li { display: grid; grid-template-columns: minmax(56px, auto) minmax(40px, 1fr) auto; align-items: center; gap: 10px; font-size: 13px; }
   .head-acts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   /* Which stretch of time the charts under the pools cover. */
   .head-acts :global(.seg) { display: inline-flex; padding: 2px; gap: 2px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); }
@@ -561,5 +574,19 @@
   .head-acts :global(.seg-item:hover) { color: var(--text); }
   .head-acts :global(.seg-item[data-state='on']) { background: var(--surface-2); color: var(--text); }
   .head-acts :global(.seg-item:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
-  .warn-note { border-color: var(--warn); color: var(--warn); margin: 0; }
+  .warn-note { border-color: var(--warn); color: var(--warn); }
+
+  @media (max-width: 1160px) {
+    .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .cols { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .cols > .block:last-child { grid-column: 1 / -1; }
+  }
+  @media (max-width: 960px) {
+    .cols { grid-template-columns: minmax(0, 1fr); }
+  }
+  @media (max-width: 430px) {
+    /* Every value under its name, so the four charts stay level. */
+    .tile-head { flex-direction: column; }
+    .head-acts :global(.seg-item) { min-width: 30px; padding-inline: 5px; }
+  }
 </style>

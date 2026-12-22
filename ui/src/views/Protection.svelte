@@ -54,6 +54,7 @@
   import FolderRulePicker from '../components/FolderRulePicker.svelte';
   import JobRunHistory from '../components/JobRunHistory.svelte';
   import BackupRestore from '../components/BackupRestore.svelte';
+  import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import MoreMenu, { type MenuAction } from '../components/MoreMenu.svelte';
   import RunLog from '../components/RunLog.svelte';
   import type { components } from '../lib/api.gen';
@@ -129,6 +130,7 @@
   let editingJobId = $state('');
   let historyJobId = $state('');
   let togglingJobId = $state('');
+  let openJobs = $state<Record<string, boolean>>({});
   let restoreJobId = $state('');
   let err = $state('');
   let now = $state(Date.now());
@@ -818,6 +820,19 @@
     selectedRun = selectedRun?.id === run.id ? null : run;
   }
 
+  function toggleJob(id: string) {
+    openJobs[id] = !openJobs[id];
+  }
+
+  // A click anywhere on a job's line opens its facts, except on its buttons and menu.
+  function jobLineClick(e: MouseEvent, id: string) {
+    if ((e.target as HTMLElement).closest('button, a, details')) return;
+    if (window.getSelection()?.toString()) return;
+    toggleJob(id);
+    // The row itself takes focus only when a link leads to it.
+    (e.currentTarget as HTMLElement).querySelector<HTMLElement>('.row-toggle')?.focus({ preventScroll: true });
+  }
+
   type MainAction = 'stop' | 'resume' | 'whatwrong' | 'run' | 'history';
 
   function mainAction(job: Job, run: JobRun | undefined, running: boolean): MainAction {
@@ -962,7 +977,7 @@
   }
 
   // Non-destructive SSE live refresh: silently refreshes jobs, runs, logs, shares, pools without clobbering forms.
-  // A link from an alert or the bell names a job: scroll to its card once the jobs are in.
+  // A link from an alert or the bell names a job: scroll to its row once the jobs are in.
   $effect(() => {
     const r = uiState.reveal;
     if (!r || r.kind !== 'job' || subtab !== 'jobs' || !jobs.some((j) => j.id === r.name)) return;
@@ -1494,79 +1509,89 @@
       {#if list.length > 0}
         <section class="stack group" aria-label={g.title}>
           <h2>{g.title}</h2>
-          <ul class="cards-grid">
+          <ul class="rows job-rows">
             {#each list as j (j.id)}
               {@const activeRun = activeRunForJob(j)}
               {@const running = Boolean(activeRun)}
               {@const displayRun = activeRun || j.lastRun}
               {@const pill = lastRunPill(displayRun, now)}
               {@const main = mainAction(j, displayRun, running)}
+              {@const urgent = main === 'whatwrong' || main === 'resume'}
               {@const logOpen = selectedRun?.jobId === j.id}
-              {@const open = editingJobId === j.id || historyJobId === j.id || (restoreJobId === j.id && !isReadOnly) || logOpen}
-              <li class="card job" class:open data-job={j.id} tabindex="-1">
-                <div class="card-top">
-                  <div class="title-block">
-                    <span class="card-title">{j.name}</span>
+              {@const factsOpen = Boolean(openJobs[j.id])}
+              {@const open = factsOpen || editingJobId === j.id || historyJobId === j.id || (restoreJobId === j.id && !isReadOnly) || logOpen}
+              <li class="row" class:open data-job={j.id} tabindex="-1">
+                <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (the toggle button is the keyboard way in) -->
+                <div class="row-line" class:urgent onclick={(e) => jobLineClick(e, j.id)}>
+                  <button class="row-toggle" type="button" aria-expanded={factsOpen} aria-controls="job-{j.id}-facts" aria-label="Details of {j.name}" onclick={() => toggleJob(j.id)}>
+                    <ChevronRight size={16} strokeWidth={1.75} aria-hidden="true" />
+                  </button>
+                  <div class="job-what">
+                    <span class="row-title">{j.name}</span>
                     <span class="muted small">{jobWhat(j.kind, j.spec, shares, folderRules)}</span>
                   </div>
+                  <span class="job-when small">{scheduleWords(j.schedule)}</span>
                   <span class="pills">
                     {#if !j.enabled}<span class="badge state hold">Paused</span>{/if}
                     <span class="badge state {pill.tone}">{pill.text}</span>
                   </span>
+                  <div class="row-end">
+                    <button
+                      class="btn sm"
+                      class:primary={urgent}
+                      type="button"
+                      disabled={(main === 'resume' && togglingJobId === j.id)}
+                      onclick={() => doJobAction(main, j, displayRun)}
+                    >
+                      {main === 'resume' && togglingJobId === j.id ? 'Resuming…' : MAIN_LABEL[main]}
+                    </button>
+                    <MoreMenu
+                      sm
+                      actions={jobMenu(j, displayRun, running, main)}
+                      disabled={togglingJobId === j.id}
+                      onPick={(id) => doJobAction(id, j, displayRun)}
+                    />
+                  </div>
                 </div>
-                <p class="small line">{scheduleWords(j.schedule)}</p>
-                <details class="reveal">
-                  <summary>Details</summary>
-                  <ul class="facts small muted">
-                    <li>Type <code>{j.kind}</code></li>
-                    <li>ID <code>{j.id}</code></li>
-                    <li>Schedule <code>{j.schedule || 'none'}</code></li>
-                    {#if displayRun?.summary}<li>Last run: {displayRun.summary}</li>{/if}
-                  </ul>
-                </details>
-                <div class="card-acts">
-                  <button
-                    class="btn {main === 'history' ? '' : 'primary'}"
-                    type="button"
-                    disabled={(main === 'resume' && togglingJobId === j.id)}
-                    onclick={() => doJobAction(main, j, displayRun)}
-                  >
-                    {main === 'resume' && togglingJobId === j.id ? 'Resuming…' : MAIN_LABEL[main]}
-                  </button>
-                  <MoreMenu
-                    actions={jobMenu(j, displayRun, running, main)}
-                    disabled={togglingJobId === j.id}
-                    onPick={(id) => doJobAction(id, j, displayRun)}
-                  />
-                </div>
-
-                {#if editingJobId === j.id}
-                  <JobEditPanel
-                    job={j}
-                    {shares}
-                    {pools}
-                    {remotes}
-                    {folderRules}
-                    {repoSuggestions}
-                    running={running}
-                    readOnly={isReadOnly}
-                    onSaved={onJobSaved}
-                    onClose={async () => { if (await confirmDiscard(['job-edit'])) editingJobId = ''; }}
-                  />
-                {/if}
-                {#if restoreJobId === j.id && !isReadOnly}
-                  <BackupRestore
-                    job={j}
-                    {shares}
-                    onStarted={(run) => { restoreJobId = ''; selectedRun = run; void load(true); }}
-                    onClose={() => { restoreJobId = ''; }}
-                  />
-                {/if}
-                {#if historyJobId === j.id}
-                  <JobRunHistory job={j} {liveTick} onClose={() => { historyJobId = ''; }} />
-                {/if}
-                {#if logOpen && selectedRun}
-                  {@render logPanel(selectedRun)}
+                {#if open}
+                  <div class="row-detail">
+                    {#if factsOpen}
+                      <dl class="kv" id="job-{j.id}-facts">
+                        <dt>Type</dt><dd><code>{j.kind}</code></dd>
+                        <dt>ID</dt><dd><code>{j.id}</code></dd>
+                        <dt>Schedule</dt><dd><code>{j.schedule || 'none'}</code></dd>
+                        {#if displayRun?.summary}<dt>Last run</dt><dd>{displayRun.summary}</dd>{/if}
+                      </dl>
+                    {/if}
+                    {#if editingJobId === j.id}
+                      <JobEditPanel
+                        job={j}
+                        {shares}
+                        {pools}
+                        {remotes}
+                        {folderRules}
+                        {repoSuggestions}
+                        running={running}
+                        readOnly={isReadOnly}
+                        onSaved={onJobSaved}
+                        onClose={async () => { if (await confirmDiscard(['job-edit'])) editingJobId = ''; }}
+                      />
+                    {/if}
+                    {#if restoreJobId === j.id && !isReadOnly}
+                      <BackupRestore
+                        job={j}
+                        {shares}
+                        onStarted={(run) => { restoreJobId = ''; selectedRun = run; void load(true); }}
+                        onClose={() => { restoreJobId = ''; }}
+                      />
+                    {/if}
+                    {#if historyJobId === j.id}
+                      <JobRunHistory job={j} {liveTick} onClose={() => { historyJobId = ''; }} />
+                    {/if}
+                    {#if logOpen && selectedRun}
+                      {@render logPanel(selectedRun)}
+                    {/if}
+                  </div>
                 {/if}
               </li>
             {/each}
@@ -1871,19 +1896,42 @@
   .stack .notice { margin: 0; }
   .line { overflow-wrap: anywhere; }
   .pills .badge { white-space: nowrap; }
-  .title-line { display: flex; align-items: center; gap: 12px; }
+  /* On a phone the state goes under the name, which leaves the buttons their place beside it. */
+  .title-line { display: flex; align-items: center; flex-wrap: wrap; gap: 0 14px; flex: 1 1 96px; }
   .title-block { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
   /* Short labels: two to a row on a phone. */
   .choices.short { grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr)); }
   .choice-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
   .group { gap: 10px; }
+  .group + :global(section) { margin-top: 8px; }
   .fields { gap: 12px; }
   .sub { gap: 10px; }
   .narrow { max-width: 300px; }
   .narrow-wide { max-width: 420px; }
-  /* A job card with its editor, history, restore or log open takes the full row. */
-  .cards-grid > .card.open { grid-column: 1 / -1; }
-  .log-head { gap: 8px; }
+
+  /* A job: name and what it does, when, how the last run went, what to do. */
+  .job-rows { --row-cols: 20px minmax(0, 1.9fr) minmax(0, 1fr) 172px 206px; }
+  .job-rows .row-line { padding-block: 9px; cursor: pointer; }
+  .job-rows .pills { justify-content: flex-start; }
+  .job-what { display: flex; flex-direction: column; gap: 1px; min-width: 0; overflow-wrap: anywhere; text-wrap: pretty; }
+  .job-what .row-title { white-space: normal; }
+  @media (max-width: 1220px) {
+    /* No room for columns: name, state, what it does, when. */
+    .job-rows .row-line { grid-template-columns: 20px minmax(0, 1fr) auto; gap: 3px 12px; }
+    .job-rows .row-toggle { align-self: start; }
+    .job-what { display: contents; }
+    .job-rows :is(.row-title, .pills, .job-what > .small, .job-when) { grid-column: 2; }
+    .job-rows .pills { grid-row: 2; }
+    .job-what > .small { grid-row: 3; }
+    .job-when { grid-row: 4; }
+    .job-rows .row-end { grid-column: 3; grid-row: 1 / 5; }
+  }
+  @media (max-width: 640px) {
+    .job-rows .job-what > .small { grid-column: 2 / -1; }
+    .job-rows .row-end { grid-row: 4; }
+    .job-rows .urgent .row-end { grid-column: 2 / -1; grid-row: 5; justify-content: flex-start; margin-top: 6px; }
+  }
+  .log-head { flex: 1 1 0; gap: 4px 8px; }
   .log-row td { padding-top: 0; }
   .crumbs { gap: 6px; font-size: 13px; }
   .name { word-break: break-all; }
