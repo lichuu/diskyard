@@ -81,6 +81,36 @@ test.afterEach(async ({ page }) => {
   if (page.url().startsWith('http')) await clearDismissals(page).catch(() => {});
 });
 
+test('a slow earlier bell refresh cannot clear a newer alert', async ({ page }) => {
+  const first = Promise.withResolvers();
+  let calls = 0;
+  await page.route('**/api/v1/alerts', (route) => {
+    if (++calls === 1) {
+      first.resolve(route);
+      return;
+    }
+    return route.fulfill({ json: { active: [failedJob] } });
+  });
+  await openBell(page);
+  const pending = await first.promise;
+  await openBell(page);
+  const job = shown(page).filter({ hasText: 'Nightly backup (photos)' });
+  await expect(job).toHaveCount(1);
+  const finished = page.waitForEvent('requestfinished', (req) => req === pending.request());
+  await pending.fulfill({ json: { active: [] } });
+  await finished;
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await expect(job).toHaveCount(1);
+});
+
+test('a failed protection report stays visible in the bell', async ({ page }) => {
+  await page.route('**/api/v1/recovery/readiness', (route) => route.fulfill({ status: 503 }));
+  await page.reload();
+  await expect(page.getByRole('region', { name: 'Protection' })).toContainText('Not available.');
+  await openBell(page);
+  await expect(shown(page).filter({ hasText: 'Could not check backup protection.' })).toHaveCount(1);
+});
+
 test('alerts join the bell worst first, each condition once, and every count agrees', async ({ page }) => {
   await fakeAlerts(page, [wornDisk, fullPool('critical'), failedJob]);
   await page.reload();

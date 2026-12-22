@@ -187,3 +187,30 @@ test('a SnapRAID sync that is due is amber, a missing disk is red', () => {
   assert.equal(tone('SnapRAID data disk d1 is missing / not mounted'), 'broken');
   assert.equal(tone('SnapRAID: error reading /mnt/disk1'), 'broken');
 });
+
+test('attempt timestamps never turn failed, canceled or outdated runs into successful backups', () => {
+  const share = { name: 'docs', status: 'at_risk', backedUp: false, lastBackupAt: '2026-12-14T10:00:00Z' };
+  for (const [lastBackupStatus, line] of [
+    ['failed', 'Backup failed 2 hours ago'],
+    ['canceled', 'Backup canceled 2 hours ago'],
+    ['stale', 'Backup out of date'],
+    ['overdue', 'Backup overdue'],
+    ['disabled', 'Backup disabled'],
+    ['unknown', 'Backup status unknown'],
+  ]) {
+    assert.equal(shareLine({ ...share, lastBackupStatus }, now), line);
+  }
+  assert.equal(shareLine({ name: 'docs', status: 'warning', lastBackupStatus: 'disabled' }, now), 'Backup disabled');
+  assert.equal(shareLine({ ...share, lastBackupStatus: 'failed', backedUp: true }, now), 'Backup failed 2 hours ago');
+  assert.equal(shareLine({
+    ...share, backedUp: true, lastBackupStatus: 'ok', lastVerifiedAt: '2026-12-14T11:00:00Z',
+    lastVerifiedSummary: 'failed: unreadable file',
+  }, now), 'Backed up 2 hours ago, check failed 1 hour ago');
+});
+
+test('an unavailable protection report cannot give the all-clear', () => {
+  const unavailable = thingsToLookAt({ ...well, shares: null });
+  assert.deepEqual(unavailable, [{ text: 'Could not check backup protection.', tone: 'hold', href: '#/protection' }]);
+  assert.equal(headline(unavailable).tone, 'hold');
+  assert.equal(headline(thingsToLookAt({ ...well, shares: [] })).tone, 'on');
+});

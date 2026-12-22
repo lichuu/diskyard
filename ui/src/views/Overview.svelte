@@ -34,6 +34,7 @@
   const listedClients = $derived(clients.filter((c) => !c.error));
   const unknownClients = $derived(clients.filter((c) => c.error));
   let readiness = $state<RecoveryReadiness | null>(null);
+  let readinessChecked = $state(false);
   let pools = $state<Pool[] | null>(null);
   let poolsAt = 0;
   // When the storage report the meters show was made, Unix seconds.
@@ -63,12 +64,14 @@
           smbActive: data.host.smb.active,
           nfsActive: data.host.nfs.active,
           problems: data.problems ?? [],
-          shares: readiness?.shares ?? [],
+          shares: readiness?.shares ?? (readinessChecked ? null : []),
         })
       : [],
   );
   const attention = $derived(bellItems());
-  const status = $derived(headline(attention));
+  const status = $derived(!readinessChecked && !attention.length
+    ? { text: 'Checking protection…', tone: 'hold' }
+    : headline(attention));
   let attentionOpen = $state(false);
   const groups = $derived(protectionGroups(readiness?.shares ?? []));
   const space = $derived(spaceRows(pools ?? []));
@@ -175,7 +178,6 @@
 
   // What was on screen last time is shown at once while the server answers.
   const SNAPSHOT = 'diskyard.overview';
-  let readinessChecked = $state(false);
   try {
     const snap = JSON.parse(sessionStorage.getItem(SNAPSHOT) || 'null');
     if (snap?.data) {

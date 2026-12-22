@@ -691,9 +691,13 @@
     jSchedTouched = false;
   }
 
-  function focusOnOpen(node: HTMLElement) {
-    node.focus();
-  }
+  // The choice button disappears when the step changes. Keep Escape
+  // and the next Tab inside the dialog.
+  let jobCard = $state<HTMLDivElement | null>(null);
+  $effect(() => {
+    jStep;
+    if (jobFormOpen) jobCard?.focus();
+  });
 
   // Back to the list of ways; what was typed stays in case the same one is picked again.
   function backToChoices() {
@@ -1064,7 +1068,8 @@
         onclick={(e) => { if (e.target === e.currentTarget) void closeJobForm(); }}
         onkeydown={(e) => { if (e.key === 'Escape' && !uiState.confirm) { e.stopPropagation(); void closeJobForm(); } }}
       >
-      <form class="modal-card flow stack panel" role="dialog" aria-modal="true" aria-label="New job" tabindex="-1" use:focusOnOpen onsubmit={createJob} use:trackDirty={{ id: 'job-create', label: 'the new job', onDiscard: () => { jobFormOpen = false; jKind = ''; jGoal = ''; } }}>
+      <div class="modal-card flow panel" role="dialog" aria-modal="true" aria-label="New job" tabindex="-1" bind:this={jobCard}>
+      <form class="stack" onsubmit={createJob} use:trackDirty={{ id: 'job-create', label: 'the new job', onDiscard: () => { jobFormOpen = false; jKind = ''; jGoal = ''; } }}>
         <div class="flow-bar">
           {#if jStep > 1}
             <button class="flow-back" type="button" onclick={() => (jStep === 3 ? backToChoices() : (jGoal = ''))}>
@@ -1472,6 +1477,7 @@
           </div>
         {/if}
       </form>
+      </div>
       </div>
     {/if}
 

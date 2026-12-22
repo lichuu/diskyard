@@ -419,13 +419,9 @@
     createOpen = true;
   }
 
-  function focusOnOpen(node: HTMLElement) {
-    node.focus();
-  }
-
   // A pick can replace the step that contains it, which drops focus to the
   // page; keep the keyboard inside the dialog so Escape keeps working.
-  let createPoolCard = $state<HTMLFormElement | null>(null);
+  let createPoolCard = $state<HTMLDivElement | null>(null);
   $effect(() => {
     createStep;
     if (createOpen) createPoolCard?.focus();
@@ -1494,15 +1490,17 @@
       onclick={(e) => { if (e.target === e.currentTarget) void closePoolForm(); }}
       onkeydown={(e) => { if (e.key === 'Escape' && !uiState.confirm) { e.stopPropagation(); void closePoolForm(); } }}
     >
-      <form
-        class="modal-card flow stack panel"
-        id="create-pool"
+      <div
+        class="modal-card flow panel"
         role="dialog"
         aria-modal="true"
         aria-label="Create pool"
         tabindex="-1"
         bind:this={createPoolCard}
-        use:focusOnOpen
+      >
+      <form
+        class="stack"
+        id="create-pool"
         onsubmit={submitCreatePool}
         use:trackDirty={{ id: 'storage-create-pool', label: 'the new pool', onDiscard: () => { createOpen = false; createKind = ''; } }}
       >
@@ -1643,6 +1641,7 @@
           </div>
         {/if}
       </form>
+      </div>
     </div>
   {/if}
 

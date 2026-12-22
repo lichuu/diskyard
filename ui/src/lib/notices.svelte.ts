@@ -27,6 +27,7 @@ export const notices = $state<{
 
 let loadedAt = 0;
 let saveSeq = 0;
+let refreshSeq = 0;
 
 export function setNotices(items: LookItem[]): void {
   notices.items = items;
@@ -72,12 +73,15 @@ export function resetNotices(): void {
   notices.host = '';
   loadedAt = 0;
   saveSeq += 1;
+  refreshSeq += 1;
 }
 
 /** Reads the server's state, at most every half minute unless forced. */
 export async function refreshNotices(force = false): Promise<void> {
-  if (!force && Date.now() - loadedAt < 30_000) return;
-  loadedAt = Date.now();
+  const now = Date.now();
+  if (!force && now >= loadedAt && now - loadedAt < 30_000) return;
+  loadedAt = now;
+  const request = ++refreshSeq;
   const seq = saveSeq;
   const res = await Promise.all([
     api.GET('/api/v1/status'),
@@ -86,7 +90,7 @@ export async function refreshNotices(force = false): Promise<void> {
     api.GET('/api/v1/me/dismissed-notices'),
   ]).catch(() => null);
   const st = res?.[0].data;
-  if (!res || !st) return;
+  if (request !== refreshSeq || !res || !st) return;
   notices.host = st.host.hostname;
   setNotices(
     thingsToLookAt({
@@ -95,7 +99,7 @@ export async function refreshNotices(force = false): Promise<void> {
       smbActive: st.host.smb.active,
       nfsActive: st.host.nfs.active,
       problems: st.problems ?? [],
-      shares: res[1].data?.shares ?? [],
+      shares: res[1].data?.shares ?? null,
     }),
   );
   const alerts = res[2].data;

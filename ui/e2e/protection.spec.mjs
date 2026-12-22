@@ -94,6 +94,7 @@ for (const width of [390, 1366]) {
     await noOverflow(page, width, 'new job, step 1');
     await form.getByRole('button', { name: /^Maintenance$/ }).click();
     await expect(form.getByRole('img', { name: 'Step 2 of 3' })).toBeVisible();
+    await expect(form).toBeFocused();
     await expect(form.getByRole('heading', { name: 'Maintenance' })).toBeVisible();
     await expect(form.getByRole('button', { name: /^Scrub a pool/ })).toBeVisible();
     await expect(form.getByRole('button', { name: /^Snapshot a share/ })).toHaveCount(0);
@@ -102,6 +103,7 @@ for (const width of [390, 1366]) {
     await expect(form.locator('.ways button')).toHaveCount(2);
     await form.getByRole('button', { name: /^Snapshot a share/ }).click();
     await expect(form.getByRole('img', { name: 'Step 3 of 3' })).toBeVisible();
+    await expect(form).toBeFocused();
     await expect(form.getByRole('heading', { name: 'Snapshot a share' })).toBeVisible();
     await expect(form.getByLabel('Name', { exact: true })).toHaveValue('Daily Snapshot');
     await expect(form.getByLabel('Snapshots to keep')).toBeHidden();

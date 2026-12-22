@@ -23,6 +23,7 @@ export interface ShareProtectionLike {
   lastBackupAt?: string;
   lastSnapshotAt?: string;
   lastVerifiedAt?: string;
+  lastVerifiedSummary?: string;
 }
 
 export interface OverviewFacts {
@@ -31,7 +32,8 @@ export interface OverviewFacts {
   smbActive: boolean;
   nfsActive: boolean;
   problems: readonly string[];
-  shares: readonly ShareProtectionLike[];
+  /** Null when the protection report could not be read. */
+  shares: readonly ShareProtectionLike[] | null;
 }
 
 /** How long ago, in words a person would say. */
@@ -68,11 +70,32 @@ export function shareBackedUp(sh: ShareProtectionLike): boolean {
   return sh.backedUp ?? (shareTone(sh.status) === 'on' || sh.lastBackupStatus === 'ok');
 }
 
+// The readiness timestamps are for attempts, including unsuccessful ones.
+function runLine(kind: 'Backup' | 'check', status: string | undefined, at: string | undefined, now: number): string {
+  const when = at ? ` ${ago(at, now)}` : '';
+  switch (status) {
+    case 'failed':
+    case 'canceled': return `${kind} ${status}${when}`;
+    case 'disabled':
+    case 'overdue': return `${kind} ${status}`;
+    case 'stale': return `${kind} out of date`;
+    case 'ok':
+    case undefined:
+      if (kind === 'check') return `checked${when}`;
+      return when ? `Backed up${when}` : 'No backup yet';
+    default: return `${kind} status unknown`;
+  }
+}
+
 /** One short line: what protects this share and how recently. */
 export function shareLine(sh: ShareProtectionLike, now: number = Date.now()): string {
-  const parts = [sh.lastBackupAt ? `Backed up ${ago(sh.lastBackupAt, now)}` : 'No backup yet'];
+  const parts = [runLine('Backup', sh.lastBackupStatus, sh.lastBackupAt, now)];
   if (sh.lastSnapshotAt) parts.push(`snapshot ${ago(sh.lastSnapshotAt, now)}`);
-  if (sh.lastVerifiedAt) parts.push(`checked ${ago(sh.lastVerifiedAt, now)}`);
+  if (sh.lastVerifiedAt) {
+    // The server prefixes non-current verification summaries with their status.
+    const status = sh.lastVerifiedSummary?.match(/^(failed|canceled|disabled|stale|overdue):/)?.[1];
+    parts.push(runLine('check', status, sh.lastVerifiedAt, now));
+  }
   return parts.join(', ');
 }
 
@@ -109,6 +132,10 @@ export function thingsToLookAt(f: OverviewFacts): LookItem[] {
   if (!f.inSync) out.push({ text: 'Shares on this server do not match what is saved here.', tone: 'hold', fix: 'shares' });
   if (!f.includeActive) {
     out.push({ text: 'Sharing is not set up yet. Run "diskyard setup" on the server.', tone: 'hold' });
+  }
+  if (f.shares === null) {
+    out.push({ text: 'Could not check backup protection.', tone: 'hold', href: '#/protection' });
+    return out;
   }
   const tone = (s: ShareProtectionLike) => shareTone(s.status);
   const backed = f.shares.filter((s) => shareBackedUp(s));
