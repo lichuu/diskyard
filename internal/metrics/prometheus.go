@@ -140,10 +140,12 @@ func (c *Collector) RenderPrometheus(ctx context.Context) string {
 		w.family("diskyard_"+k, sampledHelp[k], one(fmt.Sprintf("%.2f", snap[k])))
 	}
 
+	shareNames := map[string]string{}
 	if shares, err := c.store.ListShares(ctx); err == nil {
 		w.family("diskyard_shares_total", "Shares diskyard manages.", one(strconv.Itoa(len(shares))))
 		var smb, nfs int
 		for _, sh := range shares {
+			shareNames[strings.ToLower(sh.Name)] = sh.Name
 			if sh.SMB.Enabled {
 				smb++
 			}
@@ -178,7 +180,7 @@ func (c *Collector) RenderPrometheus(ctx context.Context) string {
 		}
 		w.family("diskyard_problems", "Problems open now, by source (storage, jobs, services, remotes).", probs)
 	}
-	c.writeJobs(ctx, &w, eng)
+	c.writeJobs(ctx, &w, eng, shareNames)
 
 	if c.host == nil {
 		return w.b.String()
@@ -198,12 +200,12 @@ func (c *Collector) lastRun(ctx context.Context, j domain.Job) *domain.JobRun {
 	if j.LastRun == nil || j.LastRun.Status != "running" {
 		return j.LastRun
 	}
-	runs, err := c.store.ListJobRuns(ctx, j.ID, 20)
+	runs, err := c.store.ListJobRuns(ctx, j.ID, jobs.RunsKeptPerJob)
 	if err != nil {
 		return nil
 	}
 	for i := range runs {
-		if runs[i].Status != "running" {
+		if runs[i].Kind == j.Kind && runs[i].Status != "running" {
 			return &runs[i]
 		}
 	}
@@ -262,7 +264,7 @@ func maintOperation(j domain.Job) (pool, kind, op string, ok bool) {
 	return "", "", "", false
 }
 
-func (c *Collector) writeJobs(ctx context.Context, w *expo, eng *jobs.Engine) {
+func (c *Collector) writeJobs(ctx context.Context, w *expo, eng *jobs.Engine, shareNames map[string]string) {
 	list, err := c.store.ListJobs(ctx)
 	if err != nil {
 		return
@@ -274,11 +276,8 @@ func (c *Collector) writeJobs(ctx context.Context, w *expo, eng *jobs.Engine) {
 	var maintOrder, snapOrder []string
 	for _, j := range list {
 		st := jobState{labels: []string{"name", j.Name, "kind", j.Kind}}
-		if eng != nil {
-			st.running = eng.IsRunning(j.ID)
-		} else {
-			st.running = j.LastRun != nil && j.LastRun.Status == "running"
-		}
+		// The CLI can own a run outside the web server's engine.
+		st.running = j.LastRun != nil && j.LastRun.Status == "running" || eng != nil && eng.IsRunning(j.ID)
 		if j.Enabled && j.Schedule != "" {
 			if next, err := jobs.NextRuns(j.Schedule, now, 1); err == nil && len(next) == 1 {
 				st.next = &next[0]
@@ -307,6 +306,11 @@ func (c *Collector) writeJobs(ctx context.Context, w *expo, eng *jobs.Engine) {
 				ShareName string `json:"shareName"`
 			}
 			if json.Unmarshal(j.Spec, &s) == nil && s.ShareName != "" {
+				// Share lookups ignore case. All jobs for the same share
+				// must publish one series under its configured spelling.
+				if name, ok := shareNames[strings.ToLower(s.ShareName)]; ok {
+					s.ShareName = name
+				}
 				m := st
 				m.labels = []string{"share", s.ShareName}
 				if cur, seen := snaps[s.ShareName]; seen {
@@ -374,8 +378,20 @@ func (c *Collector) writeJobs(ctx context.Context, w *expo, eng *jobs.Engine) {
 func writeStorage(w *expo, stor domain.StorageReport) {
 	w.family("diskyard_disks_total", "Disks the host has.", one(strconv.Itoa(len(stor.Disks))))
 	w.family("diskyard_pools_total", "Pools and arrays the host has.", one(strconv.Itoa(len(stor.Pools))))
+	// Btrfs labels need not be unique. When two pools would have the same
+	// exported labels, keep the total but omit their ambiguous gauges.
+	poolKey := func(p domain.Pool) [2]string {
+		return [2]string{p.Kind, strings.ToValidUTF8(p.Name, "?")}
+	}
+	counts := make(map[[2]string]int, len(stor.Pools))
+	for _, p := range stor.Pools {
+		counts[poolKey(p)]++
+	}
 	var healthy, used, size, pct, scrub []sample
 	for _, p := range stor.Pools {
+		if counts[poolKey(p)] > 1 {
+			continue
+		}
 		// V2's kind and pool, and V1's name for the same pool.
 		l := []string{"kind", p.Kind, "pool", p.Name, "name", p.Name}
 		switch p.State {
@@ -390,11 +406,8 @@ func writeStorage(w *expo, stor domain.StorageReport) {
 		if p.SizeBytes > 0 {
 			pct = append(pct, sample{labels: []string{"kind", p.Kind, "pool", p.Name}, value: fmt.Sprintf("%.2f", clampPct(100.0*float64(p.UsedBytes)/float64(p.SizeBytes)))})
 		}
-		// A resilver is not a scrub; text without a finish time is left out.
-		if !strings.Contains(strings.ToLower(p.LastScrub), "resilver") {
-			if t, ok := domain.ScrubFinished(strings.TrimSpace(p.LastScrub)); ok {
-				scrub = append(scrub, sample{labels: l, value: num(float64(t.Unix()))})
-			}
+		if t, ok := domain.ScrubFinished(strings.TrimSpace(p.LastScrub)); ok {
+			scrub = append(scrub, sample{labels: l, value: num(float64(t.Unix()))})
 		}
 	}
 	w.family("diskyard_pool_healthy", "1 if the pool or array is healthy (online or scrubbing), 0 if degraded, faulted or unavailable; absent when unknown.", healthy)
@@ -446,21 +459,27 @@ func writeStorage(w *expo, stor domain.StorageReport) {
 // left out.
 func writeClients(w *expo, list []domain.ConnectedClient) {
 	failed := map[string]bool{}
-	seen := map[string]map[string]bool{"smb": {}, "nfs": {}}
+	smb := map[[2]string]bool{}
+	nfs := 0
 	for _, cl := range list {
 		if cl.Error != "" {
 			failed[cl.Protocol] = true
 			continue
 		}
-		if set, ok := seen[cl.Protocol]; ok {
-			set[cl.Address+"\x00"+cl.Username] = true
+		switch cl.Protocol {
+		case "smb":
+			smb[[2]string{cl.Address, cl.Username}] = true
+		case "nfs":
+			// nfsd lists one record per client, even behind a shared address.
+			nfs++
 		}
 	}
 	var conns []sample
-	for _, p := range []string{"smb", "nfs"} {
-		if !failed[p] {
-			conns = append(conns, sample{labels: []string{"protocol", p}, value: strconv.Itoa(len(seen[p]))})
-		}
+	if !failed["smb"] {
+		conns = append(conns, sample{labels: []string{"protocol", "smb"}, value: strconv.Itoa(len(smb))})
+	}
+	if !failed["nfs"] {
+		conns = append(conns, sample{labels: []string{"protocol", "nfs"}, value: strconv.Itoa(nfs)})
 	}
 	w.family("diskyard_clients", "Clients connected now over each protocol (SMB: distinct address and user; NFS: clients).", conns)
 }

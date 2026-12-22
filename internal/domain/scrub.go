@@ -16,6 +16,13 @@ func ScrubFinished(s string) (time.Time, bool) {
 	if t, err := time.Parse(time.RFC3339, s); err == nil {
 		return t, true
 	}
+	// ZFS also dates other scans and interrupted scrubs. Neither tells
+	// us when a scrub finished.
+	scan := strings.ToLower(s)
+	if strings.Contains(scan, "resilver") || strings.Contains(scan, "cancel") ||
+		strings.Contains(scan, "in progress") || strings.Contains(scan, "paused") {
+		return time.Time{}, false
+	}
 	if m := zfsScrubDateRe.FindStringSubmatch(s); m != nil {
 		f := strings.Join(strings.Fields(m[1]), " ")
 		if t, err := time.ParseInLocation("Mon Jan 2 15:04:05 2006", f, time.Local); err == nil {
