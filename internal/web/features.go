@@ -2,8 +2,6 @@ package web
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -307,38 +305,13 @@ func (s *Server) registerFeatureOps(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
-		m := in.Body.Mount
-		if m.ID == "" {
-			b := make([]byte, 8)
-			_, _ = rand.Read(b)
-			m.ID = hex.EncodeToString(b)
-		} else {
-			// This route only adds mounts. Reusing an ID would overwrite the
-			// saved row while the old mount stays up at a path nothing tracks.
-			existing, err := s.Store.ListRemoteMounts(ctx)
-			if err != nil {
-				return nil, huma.Error500InternalServerError(err.Error())
+		m, err := s.Store.CreateRemoteMount(ctx, s.Host, in.Body.Mount, in.Body.Password)
+		if err != nil {
+			if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrDeclarative) {
+				return nil, huma.Error409Conflict(err.Error())
 			}
-			for _, e := range existing {
-				if e.ID == m.ID {
-					return nil, huma.Error409Conflict("remote mount " + m.ID + " already exists; remove it before adding it again")
-				}
-			}
-		}
-		if err := m.Validate(); err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
-		if err := s.Host.MountRemote(ctx, m, in.Body.Password); err != nil {
-			return nil, huma.Error400BadRequest(err.Error())
-		}
-		if err := s.Store.UpsertRemoteMount(ctx, m); err != nil {
-			return nil, huma.Error409Conflict(err.Error())
-		}
-		if in.Body.Password != "" {
-			_ = s.Store.PutSecret(ctx, "remote_mount:"+m.ID, []byte(in.Body.Password))
-		}
-		m.Mounted = true
-		m.Status = "mounted"
 		s.audit(ctx, p, "remote.mount", m.Name, "ok", m.Mountpoint)
 		return &struct{ Body domain.RemoteMount }{Body: m}, nil
 	})

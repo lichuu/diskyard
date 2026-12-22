@@ -60,13 +60,86 @@ func (s *Store) UpsertRemoteMount(ctx context.Context, m domain.RemoteMount) err
 	return err
 }
 
-// TryMountOperation prevents a startup retry from remounting a folder
-// during removal. Other folders and database operations remain independent.
+// TryMountOperation keeps startup retries, creation and removal from acting
+// on the same mount. Other folders and database operations remain independent.
 func (s *Store) TryMountOperation(id string) (release func(), ok bool) {
 	if _, busy := s.mountOps.LoadOrStore(id, true); busy {
 		return nil, false
 	}
 	return func() { s.mountOps.Delete(id) }, true
+}
+
+type RemoteMountHost interface {
+	IsMounted(context.Context, string) bool
+	MountRemote(context.Context, domain.RemoteMount, string) error
+}
+
+// CreateRemoteMount reserves the ID, name, folder and credentials together.
+// A network mount can be slow, so release the database before calling the host.
+func (s *Store) CreateRemoteMount(ctx context.Context, host RemoteMountHost, m domain.RemoteMount, password string) (domain.RemoteMount, error) {
+	if m.ID == "" {
+		m.ID = randHex8()
+	}
+	if err := m.Validate(); err != nil {
+		return domain.RemoteMount{}, err
+	}
+	release, ok := s.TryMountOperation(m.ID)
+	if !ok {
+		return domain.RemoteMount{}, fmt.Errorf("%w: mount operation in progress", ErrConflict)
+	}
+	defer release()
+	if host.IsMounted(ctx, m.Mountpoint) {
+		return domain.RemoteMount{}, fmt.Errorf("%w: %s is already mounted", ErrConflict, m.Mountpoint)
+	}
+	m.UpdatedAt = nowUTC()
+	if err := s.reserveRemoteMount(ctx, m, password); err != nil {
+		return domain.RemoteMount{}, err
+	}
+	// Once reserved, finish the host operation even if the caller disconnects.
+	mountCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	if err := host.MountRemote(mountCtx, m, password); err != nil {
+		if cleanup := s.removeRemoteMount(context.WithoutCancel(ctx), m.ID, m.Mountpoint, m.UpdatedAt); cleanup != nil {
+			return domain.RemoteMount{}, errors.Join(err, fmt.Errorf("remove failed mount configuration: %w", cleanup))
+		}
+		return domain.RemoteMount{}, err
+	}
+	m.Mounted, m.Status = true, "mounted"
+	return m, nil
+}
+
+func (s *Store) reserveRemoteMount(ctx context.Context, m domain.RemoteMount, password string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := checkDeclarative(ctx, tx, DeclRemoteMount, m.ID); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx,
+		`INSERT INTO remote_mounts(id, name, protocol, source, mountpoint, username, options, updated_at)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+		m.ID, m.Name, m.Protocol, m.Source, m.Mountpoint, m.Username, m.Options, m.UpdatedAt)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return fmt.Errorf("%w: remote mount ID, name or mountpoint already exists", ErrConflict)
+	}
+	secrets := secretStore{q: tx, box: s.box}
+	key := "remote_mount:" + m.ID
+	if password != "" {
+		err = secrets.PutSecret(ctx, key, []byte(password))
+	} else {
+		err = secrets.DeleteSecret(ctx, key)
+	}
+	if err != nil {
+		return fmt.Errorf("save mount credentials: %w", err)
+	}
+	return tx.Commit()
 }
 
 func (s *Store) DeleteRemoteMount(ctx context.Context, id string, unmount func(context.Context, string) error) error {
@@ -78,8 +151,8 @@ func (s *Store) DeleteRemoteMount(ctx context.Context, id string, unmount func(c
 		return errors.New("mount operation in progress; retry shortly")
 	}
 	defer release()
-	var path string
-	err := s.db.QueryRowContext(ctx, "SELECT mountpoint FROM remote_mounts WHERE id=?", id).Scan(&path)
+	var path, updatedAt string
+	err := s.db.QueryRowContext(ctx, "SELECT mountpoint, updated_at FROM remote_mounts WHERE id=?", id).Scan(&path, &updatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -91,13 +164,16 @@ func (s *Store) DeleteRemoteMount(ctx context.Context, id string, unmount func(c
 	}
 
 	// Finish bookkeeping even if the browser disconnects after unmount.
-	ctx = context.WithoutCancel(ctx)
+	return s.removeRemoteMount(context.WithoutCancel(ctx), id, path, updatedAt)
+}
+
+func (s *Store) removeRemoteMount(ctx context.Context, id, path, updatedAt string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, "DELETE FROM remote_mounts WHERE id=? AND mountpoint=?", id, path)
+	res, err := tx.ExecContext(ctx, "DELETE FROM remote_mounts WHERE id=? AND mountpoint=? AND updated_at=?", id, path, updatedAt)
 	if err != nil {
 		return err
 	}

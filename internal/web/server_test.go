@@ -225,6 +225,32 @@ func doJSON(h http.Handler, method, path string, body any, cookie *http.Cookie, 
 	return rec
 }
 
+func TestRemoteMountCreateDoesNotLeaveUntrackedMounts(t *testing.T) {
+	srv, st, host, _, cookie := newRecoveryTestServer(t)
+	ctx := t.Context()
+	existing := domain.RemoteMount{ID: "original", Name: "Docs", Protocol: "nfs", Source: "nas:/docs", Mountpoint: "/mnt/docs"}
+	if err := st.UpsertRemoteMount(ctx, existing); err != nil {
+		t.Fatal(err)
+	}
+	m := domain.RemoteMount{ID: "other", Name: "docs", Protocol: "smb", Source: "//nas/data", Mountpoint: "/mnt/data", Username: "test"}
+	r := doJSON(srv.Handler(), http.MethodPost, "/api/v1/remotes", map[string]any{"mount": m, "password": "fixture"}, cookie, "")
+	if r.Code != http.StatusConflict || host.IsMounted(ctx, m.Mountpoint) {
+		t.Errorf("duplicate name: status %d, mounted %t", r.Code, host.IsMounted(ctx, m.Mountpoint))
+	}
+	m.Name = "data"
+	m.Mountpoint = "/mnt/external"
+	if err := host.MountRemote(ctx, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	r = doJSON(srv.Handler(), http.MethodPost, "/api/v1/remotes", map[string]any{"mount": m}, cookie, "")
+	if r.Code != http.StatusConflict || !host.IsMounted(ctx, m.Mountpoint) {
+		t.Errorf("already mounted folder: status %d, mounted %t", r.Code, host.IsMounted(ctx, m.Mountpoint))
+	}
+	if list, err := st.ListRemoteMounts(ctx); err != nil || len(list) != 1 || list[0].ID != existing.ID {
+		t.Errorf("unexpected saved mounts: %v, %v", list, err)
+	}
+}
+
 func TestSharePreviewUsesIdentityOnRename(t *testing.T) {
 	srv, st, host, _, cookie := newRecoveryTestServer(t)
 	sh, _, err := st.SaveShare(t.Context(), host, domain.Share{Name: "media", Path: "/srv/media", SMB: domain.SMBConfig{Enabled: true, Access: domain.AccessPublic}}, true)
