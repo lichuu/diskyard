@@ -3,6 +3,82 @@
 Each release has a section here. The release workflow publishes the section
 of the version it builds as the release notes.
 
+## 2.2.0
+
+### The console
+
+- A new look. Shares, users, pools, disks and jobs are lists you open in
+  place, and the jobs on **Protection** are rows instead of cards. States
+  that are fine are quiet, so a failed or paused job stands out. On wide
+  screens the content stays in the middle.
+- Overview says when a backup or its check failed, was stopped or is
+  overdue. It used to say only when the last attempt was. When the backup
+  status cannot be read, it says so.
+- An alert destination can be switched off and on in its form. The form now
+  has the Apprise service URLs and the Pushover API address, and an edit
+  keeps the options it does not show.
+- Turning SMB or NFS off and on again in the share form keeps the access
+  rules. A new share no longer starts with a user or an example NFS network
+  filled in.
+
+### Backups and restores
+
+- Restoring a folder in place keeps a file that someone saves there while
+  the restore runs.
+- File and folder names with a space at either end can be restored.
+- A Rustic command that was interrupted counts as failed, even when Rustic
+  exits as if it had finished. An incomplete list of snapshots or locks now
+  stops a prune.
+- Editing a job keeps its share, retention and report settings, and large
+  numbers in its settings stay exact. A job edit and its passwords are saved
+  together or not at all. A form opened before someone else changed the job
+  is refused.
+- A share moved to another folder shows as not verified until its first
+  backup there has been checked.
+- A job refuses a source folder that is suddenly empty even when its last
+  successful run is no longer in the kept history.
+
+### Folder moves and storage
+
+- A move interrupted by a crash waits for you when the permissions of the
+  original changed in the meantime. Moved files do not take over ACLs from
+  the temporary folder.
+- Two runs that reach the same destination through different paths, such as a
+  symbolic link, no longer run at once.
+- A remote folder whose name or mountpoint is already in use is refused
+  before anything is mounted.
+
+### Alerts and settings backups
+
+- The settings backup file no longer holds the private addresses and tokens
+  of alert destinations. A restore keeps those already on the server, and
+  switches off a destination that lacks them. Files downloaded from earlier
+  versions may hold them: keep those private.
+- An alert that could not be queued is tried again instead of being lost.
+
+### Stricter input
+
+Scripts that sent any of these now get an error instead of a guess:
+
+- `diskyard share apply`, `--from-json` and the MCP share tools refuse
+  unknown and repeated fields. Before, a misspelled `hostsAllow` removed the
+  restriction without a word.
+- `--from-json` refuses a share with another ID or an older revision, and
+  `--nfs` and `--users` refuse contradicting options.
+- The MCP tool `create_share` no longer makes a public SMB share when neither
+  SMB nor NFS is enabled. The tool that sets a quota needs `quotaGb`; 0
+  removes the limit.
+
+### Also fixed
+
+- `diskyard-web` checks its address and TLS certificate before it changes any
+  share, and refuses to start with a database key that does not match.
+- Metrics: one series per share, however its name is written in a job, and
+  scrub dates only from scrubs that finished.
+- The Unraid import reads configuration folders with special characters in
+  their path, and takes shares that only use NFS.
+- The package refuses to install when `/var/lib/diskyard` is a symbolic link.
+
 ## 2.1.1
 
 - Editing a job through the API or MCP without a schedule no longer clears
