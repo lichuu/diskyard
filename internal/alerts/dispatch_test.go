@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -107,5 +108,115 @@ func TestOutboxDroppedForDisabledRoute(t *testing.T) {
 	NewEngine(st, driver.NewMock(), nil).Flush(ctx)
 	if r, _ := st.GetAlertRoute(ctx, "r"); r.Queued != 0 {
 		t.Fatalf("queued for a disabled route: %+v", r)
+	}
+}
+
+func TestBackgroundHeartbeatFailureRecorded(t *testing.T) {
+	ctx := t.Context()
+	st := openStore(t)
+	r := domain.AlertRoute{ID: "hb", Name: "hb", Kind: "heartbeat", Enabled: true, Endpoint: "https://example.invalid"}
+	if err := st.UpsertAlertRoute(ctx, r, ""); err != nil {
+		t.Fatal(err)
+	}
+	e := NewEngine(st, driver.NewMock(), nil)
+	e.client.Transport = failingTransport{}
+	e.setHealth(e.clock(), nil)
+	if err := e.startDueHeartbeats(ctx, false); err != nil {
+		t.Fatalf("background dispatch: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		e.hbMu.Lock()
+		busy := e.hbBusy[r.ID]
+		e.hbMu.Unlock()
+		if !busy {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("heartbeat did not finish")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if got, err := st.GetAlertRoute(ctx, r.ID); err != nil || got.LastError == "" {
+		t.Fatalf("missing background failure: %+v, %v", got, err)
+	}
+	if err := e.HeartbeatNow(ctx); err == nil {
+		t.Fatal("synchronous ping did not return its error")
+	}
+}
+
+func TestOutboxRetriesWhenPushSubscriptionsCannotBeRead(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	st := openPushStore(t, dir)
+	defer st.Close()
+	if _, err := st.SavePushSubscription(ctx, store.PushSubscription{
+		Actor: "user", Endpoint: "https://example.invalid/push", P256DH: "key", Auth: "auth",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.OpenRawForTest(filepath.Join(dir, "db.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	now := time.Now().UTC()
+	if err := st.SaveAlertChanges(ctx, store.AlertChanges{Outbox: []store.AlertDelivery{
+		{RouteID: webPushRoute, Kind: eventRaised, Level: "warning", Message: "disk hot", CreatedAt: now.Format(time.RFC3339Nano)},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("ALTER TABLE push_subscriptions RENAME COLUMN id TO unavailable"); err != nil {
+		t.Fatal(err)
+	}
+	e := NewEngine(st, driver.NewMock(), nil)
+	e.now = func() time.Time { return now }
+	e.Flush(ctx)
+	due, err := st.DueAlertDeliveries(ctx, webPushRoute, now.Add(retryFirst), 1)
+	if err != nil || len(due) != 1 || due[0].Attempts != 1 {
+		t.Fatalf("expected a retry after the subscription read failed, got %+v, %v", due, err)
+	}
+}
+
+func TestOutboxStopsWhenAcknowledgementFails(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "db.sqlite")
+	st, err := store.Open(path, filepath.Join(dir, "master.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	db, err := store.OpenRawForTest(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("CREATE TRIGGER refuse_ack BEFORE DELETE ON alert_outbox BEGIN SELECT RAISE(ABORT, 'write failed'); END"); err != nil {
+		t.Fatal(err)
+	}
+	var sent atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if sent.Add(1) > 1 {
+			cancel() // bound the test if the worker keeps re-sending
+		}
+	}))
+	defer srv.Close()
+	r := domain.AlertRoute{ID: "r", Name: "r", Kind: "webhook", Enabled: true, Endpoint: srv.URL}
+	if err := st.UpsertAlertRoute(ctx, r, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveAlertChanges(ctx, store.AlertChanges{Outbox: []store.AlertDelivery{
+		{RouteID: r.ID, Kind: eventRaised, Level: "warning", Message: "disk hot"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	NewEngine(st, driver.NewMock(), nil).Flush(ctx)
+	if sent.Load() != 1 {
+		t.Fatalf("sent %d notifications in one flush", sent.Load())
+	}
+	if got, err := st.GetAlertRoute(ctx, r.ID); err != nil || got.LastError == "" || got.Queued != 1 {
+		t.Fatalf("missing acknowledgement error: %+v, %v", got, err)
 	}
 }

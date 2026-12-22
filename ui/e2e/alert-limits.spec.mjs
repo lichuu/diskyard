@@ -88,3 +88,26 @@ test('the server says why it refused, next to the form', async ({ page }) => {
   await form.getByRole('button', { name: 'Save' }).click();
   await expect(form.getByRole('alert')).toContainText('the critical limit must be above the warning limit');
 });
+
+test('a restored destination can be completed and turned back on', async ({ page }) => {
+  let saved = { id: 'restored', name: 'Restored phone', kind: 'heartbeat', endpoint: '', enabled: false, config: { intervalMinutes: '7' } };
+  await page.route('**/api/v1/alerts', (route) =>
+    route.fulfill({ json: { routes: [saved], active: [], settings: { remindHours: 24 } } }),
+  );
+  await page.route('**/api/v1/alerts/routes', (route) => {
+    saved = route.request().postDataJSON().route;
+    return route.fulfill({ json: saved });
+  });
+  await page.goto('/#/system/alerts');
+  const card = page.getByRole('listitem').filter({ hasText: 'Restored phone' });
+  await expect(card).toContainText('Off');
+  await card.getByText('More', { exact: true }).click();
+  await card.getByRole('button', { name: 'Edit', exact: true }).click();
+  const enabled = page.getByRole('checkbox', { name: 'Enable destination' });
+  await expect(enabled).not.toBeChecked();
+  await page.getByLabel('Ping address', { exact: true }).fill('https://example.invalid/topic');
+  await enabled.check();
+  await page.getByRole('button', { name: 'Save destination' }).click();
+  await expect(card).toContainText('Not used yet');
+  expect(saved).toMatchObject({ id: 'restored', enabled: true, endpoint: 'https://example.invalid/topic', config: { intervalMinutes: '7' } });
+});

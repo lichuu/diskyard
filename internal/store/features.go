@@ -193,8 +193,23 @@ func (s *Store) removeRemoteMount(ctx context.Context, id, path, updatedAt strin
 // --- Alert Routes & Active Alerts ---
 
 func (s *Store) ListAlertRoutes(ctx context.Context) ([]domain.AlertRoute, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, name, kind, enabled, endpoint, min_level, config_json, updated_at FROM alert_routes ORDER BY lower(name)`)
+	out, err := listAlertRoutes(ctx, s.db)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.loadAlertRouteStatus(ctx, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func listAlertRoutes(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}) ([]domain.AlertRoute, error) {
+	rows, err := db.QueryContext(ctx,
+		`SELECT id, name, kind, enabled, endpoint, min_level, config_json, updated_at,
+		    EXISTS(SELECT 1 FROM secrets WHERE name = 'alert_route:' || alert_routes.id)
+		 FROM alert_routes ORDER BY lower(name)`)
 	if err != nil {
 		return nil, err
 	}
@@ -204,30 +219,49 @@ func (s *Store) ListAlertRoutes(ctx context.Context) ([]domain.AlertRoute, error
 		var r domain.AlertRoute
 		var enabled int
 		var cfgRaw string
-		if err := rows.Scan(&r.ID, &r.Name, &r.Kind, &enabled, &r.Endpoint, &r.MinLevel, &cfgRaw, &r.UpdatedAt); err != nil {
+		if err := rows.Scan(&r.ID, &r.Name, &r.Kind, &enabled, &r.Endpoint, &r.MinLevel, &cfgRaw, &r.UpdatedAt, &r.HasSecret); err != nil {
 			return nil, err
 		}
 		r.Enabled = enabled != 0
-		_ = json.Unmarshal([]byte(cfgRaw), &r.Config)
+		if err := json.Unmarshal([]byte(cfgRaw), &r.Config); err != nil {
+			return nil, fmt.Errorf("decode alert route %q: %w", r.ID, err)
+		}
 		out = append(out, r)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
+	return out, rows.Err()
+}
+
+// A change of recipient must not redirect messages already in the outbox.
+func sameAlertDestination(a, b domain.AlertRoute) bool {
+	if a.Kind != b.Kind || a.Endpoint != b.Endpoint {
+		return false
 	}
-	_ = rows.Close()
-	if s.box != nil {
-		for i := range out {
-			out[i].HasSecret, _ = s.HasSecret(ctx, "alert_route:"+out[i].ID)
+	for _, key := range []string{"to", "chatId", "urls", "tag", "apiUrl", "user", "device", "failEndpoint"} {
+		if a.Config[key] != b.Config[key] {
+			return false
 		}
 	}
-	if err := s.loadAlertRouteStatus(ctx, out); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return true
 }
 
 func (s *Store) UpsertAlertRoute(ctx context.Context, r domain.AlertRoute, secret string) error {
-	if err := s.CheckDeclarative(ctx, DeclAlertRoute, r.ID); err != nil {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := checkDeclarative(ctx, tx, DeclAlertRoute, r.ID); err != nil {
+		return err
+	}
+	var previous domain.AlertRoute
+	var previousConfig string
+	err = tx.QueryRowContext(ctx, `SELECT kind, endpoint, config_json FROM alert_routes WHERE id = ?`, r.ID).
+		Scan(&previous.Kind, &previous.Endpoint, &previousConfig)
+	if err == nil {
+		if err := json.Unmarshal([]byte(previousConfig), &previous.Config); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
 	cfgRaw, _ := json.Marshal(r.Config)
@@ -235,7 +269,7 @@ func (s *Store) UpsertAlertRoute(ctx context.Context, r domain.AlertRoute, secre
 	if r.Enabled {
 		enabled = 1
 	}
-	_, err := s.db.ExecContext(ctx,
+	_, err = tx.ExecContext(ctx,
 		`INSERT INTO alert_routes(id, name, kind, enabled, endpoint, min_level, config_json, updated_at)
 		 VALUES(?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(id) DO UPDATE SET name=excluded.name, kind=excluded.kind, enabled=excluded.enabled,
@@ -245,26 +279,50 @@ func (s *Store) UpsertAlertRoute(ctx context.Context, r domain.AlertRoute, secre
 	if err != nil {
 		return err
 	}
-	if secret != "" && s.box != nil {
-		return s.PutSecret(ctx, "alert_route:"+r.ID, []byte(secret))
+	// Keep the route and its credentials together. A new kind must never
+	// inherit the old service's token or its pending messages.
+	secrets := secretStore{q: tx, box: s.box}
+	if secret != "" {
+		if err := secrets.PutSecret(ctx, "alert_route:"+r.ID, []byte(secret)); err != nil {
+			return err
+		}
+	} else if previous.Kind != r.Kind {
+		if err := secrets.DeleteSecret(ctx, "alert_route:"+r.ID); err != nil {
+			return err
+		}
 	}
-	return nil
+	if !sameAlertDestination(previous, r) || !r.Enabled || r.Kind == "heartbeat" {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM alert_outbox WHERE route_id = ?`, r.ID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) DeleteAlertRoute(ctx context.Context, id string) error {
-	if err := s.CheckDeclarative(ctx, DeclAlertRoute, id); err != nil {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
 		return err
 	}
-	res, err := s.db.ExecContext(ctx, `DELETE FROM alert_routes WHERE id = ?`, id)
+	defer tx.Rollback()
+	if err := checkDeclarative(ctx, tx, DeclAlertRoute, id); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM alert_routes WHERE id = ?`, id)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	_ = s.DeleteSecret(ctx, "alert_route:"+id)
-	_ = s.DropAlertDeliveries(ctx, id)
-	return nil
+	secrets := secretStore{q: tx, box: s.box}
+	if err := secrets.DeleteSecret(ctx, "alert_route:"+id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM alert_outbox WHERE route_id = ?`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) UpsertActiveAlert(ctx context.Context, a domain.ActiveAlert) (isNew bool, err error) {

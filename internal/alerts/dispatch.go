@@ -144,17 +144,19 @@ func (e *Engine) drainRoute(ctx context.Context, routeID string) {
 			if ctx.Err() != nil {
 				return // shutting down: try again after restart
 			}
-			if sendErr == nil {
-				_ = e.store.FinishAlertDelivery(ctx, d.ID)
-				e.recordResult(ctx, routeID, nil)
-				continue
-			}
 			attempts := d.Attempts + 1
 			created, _ := time.Parse(time.RFC3339Nano, d.CreatedAt)
-			if !created.IsZero() && e.clock().Sub(created) >= giveUpAfter {
-				_ = e.store.FinishAlertDelivery(ctx, d.ID)
-				e.recordResult(ctx, routeID, fmt.Errorf("gave up after %d attempts: %w", attempts, sendErr))
-				continue
+			if sendErr == nil || (!created.IsZero() && e.clock().Sub(created) >= giveUpAfter) {
+				finishErr := e.store.FinishAlertDelivery(ctx, d.ID)
+				if finishErr == nil {
+					if sendErr != nil {
+						sendErr = fmt.Errorf("gave up after %d attempts: %w", attempts, sendErr)
+					}
+					e.recordResult(ctx, routeID, sendErr)
+					continue
+				}
+				// The row is still due. Back off instead of sending it again in this drain.
+				sendErr = fmt.Errorf("finish alert delivery: %w", finishErr)
 			}
 			_ = e.store.RetryAlertDelivery(ctx, d.ID, sendErr.Error(), e.clock().Add(retryDelay(attempts)))
 			e.recordResult(ctx, routeID, sendErr)
@@ -276,7 +278,7 @@ func (e *Engine) heartbeatState(r domain.AlertRoute, now time.Time) (ok bool, ms
 
 // startDueHeartbeats pings every enabled heartbeat route whose interval has
 // passed (or all of them with force), each on its own goroutine with the
-// send timeout; a ping still running is not started again. With wait it
+// send timeout; a ping still running is not started again. With force it
 // returns once the pings are done, joining their errors.
 func (e *Engine) startDueHeartbeats(ctx context.Context, force bool) error {
 	routes, err := e.store.ListAlertRoutes(ctx)
@@ -322,16 +324,17 @@ func (e *Engine) startDueHeartbeats(ctx context.Context, force bool) error {
 			defer cancel()
 			err := e.pingHeartbeat(pctx, r, e.routeSecret(pctx, r.ID), ok, msg)
 			e.recordResult(ctx, r.ID, err)
-			if err != nil {
+			if force && err != nil {
 				mu.Lock()
 				errs = append(errs, fmt.Errorf("heartbeat %q: %w", r.Name, err))
 				mu.Unlock()
 			}
 		}()
 	}
-	if force {
-		wg.Wait()
+	if !force {
+		return nil
 	}
+	wg.Wait()
 	return errors.Join(errs...)
 }
 

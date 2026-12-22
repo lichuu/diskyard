@@ -438,3 +438,57 @@ func TestMinLevelFilteringAndNeverRanAndResolution(t *testing.T) {
 		t.Fatalf("expected alert events published on fire/resolve transitions, got %d", alertEvents.Load())
 	}
 }
+
+func TestRoutingReadFailurePreservesAlertForRetry(t *testing.T) {
+	for _, table := range []string{"alert_routes", "push_subscriptions"} {
+		t.Run(table, func(t *testing.T) {
+			ctx := t.Context()
+			dir := t.TempDir()
+			path := filepath.Join(dir, "db.sqlite")
+			st, err := store.Open(path, filepath.Join(dir, "master.key"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			db, err := store.OpenRawForTest(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			r := domain.AlertRoute{ID: "test", Name: "test", Kind: "webhook", Enabled: true, Endpoint: "https://example.invalid", MinLevel: "warning"}
+			if err := st.UpsertAlertRoute(ctx, r, ""); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.SavePushSubscription(ctx, store.PushSubscription{
+				Actor: "user", Endpoint: "https://example.invalid/push", P256DH: "key", Auth: "auth",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			host := newMutableHost()
+			host.SetReport(domain.StorageReport{Disks: []domain.Disk{{Name: "sda", Health: "failing"}}})
+			eng := alerts.NewEngine(st, host, nil)
+			eng.Confirm = 1
+			if _, err := db.Exec("ALTER TABLE " + table + " RENAME COLUMN id TO unavailable"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := eng.Evaluate(ctx); err == nil {
+				t.Fatal("evaluation succeeded without reading destinations")
+			}
+			if states, err := st.ListAlertStates(ctx); err != nil || len(states) != 0 {
+				t.Fatalf("unexpected alert state after failure: %+v, %v", states, err)
+			}
+			if _, err := db.Exec("ALTER TABLE " + table + " RENAME COLUMN unavailable TO id"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := eng.Evaluate(ctx); err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range []string{r.ID, "@webpush"} {
+				due, err := st.DueAlertDeliveries(ctx, id, time.Now(), 10)
+				if err != nil || len(due) != 1 || due[0].AlertKey != "disk:sda:failing" || due[0].Kind != "raised" {
+					t.Fatalf("missing notification for %s after recovery: %+v, %v", id, due, err)
+				}
+			}
+		})
+	}
+}

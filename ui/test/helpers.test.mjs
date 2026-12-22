@@ -655,3 +655,18 @@ test('a new restic job takes monthly retention, weekly prune and excludes', () =
   const plain = buildJobSpec({ kind: 'backup.restic', shareName: 'media', backupRepo: '/mnt/repo', keepMonthly: 0, pruneEvery: '', backupExclude: [] }, shares);
   assert.deepEqual(plain.spec, { repo: '/mnt/repo', shareId: 'sh_m', keepDaily: 7, keepWeekly: 4 });
 });
+
+test('restoring alert credentials keeps unedited settings and permits clearing a tag', () => {
+  assert.deepEqual(buildAlertRouteConfig('heartbeat', { failEndpoint: 'https://health.invalid/fail' }, { intervalMinutes: '7' }), {
+    ok: true, config: { intervalMinutes: '7', failEndpoint: 'https://health.invalid/fail' },
+  });
+  assert.deepEqual(buildAlertRouteConfig('apprise', { appriseUrls: ' service://key ' }, { tag: 'old' }), {
+    ok: true, config: { urls: 'service://key' },
+  });
+  assert.deepEqual(buildAlertRouteConfig('pushover', { pushoverApiUrl: ' https://example.invalid/send ' }, { device: 'phone' }), {
+    ok: true, config: { device: 'phone', apiUrl: 'https://example.invalid/send' },
+  });
+  assert.deepEqual(buildAlertRouteConfig('smtp', { smtpFrom: 'a@x', smtpTo: 'b@x' }, { username: 'old', tls: 'tls' }), {
+    ok: true, config: { from: 'a@x', to: 'b@x', tls: 'tls' },
+  });
+});

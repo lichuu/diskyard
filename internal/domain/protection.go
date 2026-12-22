@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -374,6 +375,16 @@ func (m *RemoteMount) Validate() error {
 }
 
 func (r *AlertRoute) Validate() error {
+	return r.validate(false)
+}
+
+// ValidateForRestore also accepts a deliberately omitted secret endpoint.
+// All other settings must pass the same checks as a normal edit.
+func (r *AlertRoute) ValidateForRestore() error {
+	return r.validate(endpointIsSecret(r.Kind) && r.Endpoint == "" && slices.Contains(r.SecretFields, "endpoint"))
+}
+
+func (r *AlertRoute) validate(redactedEndpoint bool) error {
 	if strings.TrimSpace(r.Name) == "" {
 		return errors.New("alert route name required")
 	}
@@ -382,7 +393,7 @@ func (r *AlertRoute) Validate() error {
 	default:
 		return fmt.Errorf("unsupported alert route kind %q", r.Kind)
 	}
-	if strings.TrimSpace(r.Endpoint) == "" {
+	if !redactedEndpoint && strings.TrimSpace(r.Endpoint) == "" {
 		return errors.New("endpoint required")
 	}
 	if err := r.validateKindFields(); err != nil {
@@ -421,8 +432,10 @@ func (r *AlertRoute) validateKindFields() error {
 			}
 		}
 	default:
-		if err := validateHTTPURL(r.Kind+" endpoint", endpoint); err != nil {
-			return err
+		if endpoint != "" {
+			if err := validateHTTPURL(r.Kind+" endpoint", endpoint); err != nil {
+				return err
+			}
 		}
 	}
 	if r.Kind == "heartbeat" {

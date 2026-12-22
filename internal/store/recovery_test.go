@@ -451,3 +451,155 @@ func TestShareHistoryIsPruned(t *testing.T) {
 		t.Fatalf("expected history pruned to 200 entries, got %d", n)
 	}
 }
+
+func TestBundleRejectsConflictingSharesAndJobs(t *testing.T) {
+	nfs := func(name, folder string, fsid int) domain.Share {
+		return domain.Share{Name: name, Path: folder, NFS: domain.NFSConfig{
+			Enabled: true, FSID: fsid, Clients: []domain.NFSClient{{Host: "10.0.0.0/24", Squash: domain.SquashRoot}},
+		}}
+	}
+	for name, bundle := range map[string]store.ConfigBundle{
+		"duplicate NFS directory": {Shares: []domain.Share{nfs("a", "/srv/a", 1), nfs("b", "/srv/a", 2)}},
+		"duplicate NFS fsid":      {Shares: []domain.Share{nfs("a", "/srv/a", 1), nfs("b", "/srv/b", 1)}},
+		"duplicate job id":        {Jobs: []domain.Job{{ID: "j", Name: "First", Kind: "snap.create"}, {ID: "j", Name: "Second", Kind: "snap.create"}}},
+		"missing backup share":    {Jobs: []domain.Job{{ID: "j", Name: "Nightly", Kind: "backup.restic", Enabled: true, Spec: json.RawMessage(`{"repo":"/srv/repo","shareId":"absent"}`)}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bundle.Version, bundle.Config = store.ConfigBundleVersion, domain.DefaultConfig()
+			if err := store.ValidateConfigBundle(bundle); err == nil {
+				t.Fatal("accepted an inconsistent settings backup")
+			}
+		})
+	}
+}
+
+func TestBundleRedactsAndRestoresAlertDestinations(t *testing.T) {
+	ctx := t.Context()
+	open := func() *store.Store {
+		dir := t.TempDir()
+		st, err := store.Open(filepath.Join(dir, "db"), filepath.Join(dir, "key"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { st.Close() })
+		return st
+	}
+	src := open()
+	route := domain.AlertRoute{ID: "a", Name: "Health", Kind: "heartbeat", Enabled: true,
+		Endpoint: "https://example.invalid/private-ping", Config: map[string]string{
+			"failEndpoint": "https://example.invalid/private-failure", "intervalMinutes": "7",
+		}}
+	if err := src.UpsertAlertRoute(ctx, route, "private-bearer"); err != nil {
+		t.Fatal(err)
+	}
+	b, err := src.ExportConfigBundle(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "private-") {
+		t.Error("portable backup includes alert credentials")
+	}
+	if !slices.Contains(b.RedactedSecrets, "alert_route:a:endpoint") || !slices.Contains(b.RedactedSecrets, "alert_route:a:failEndpoint") {
+		t.Error("missing instructions for re-entering route credentials")
+	}
+	restore := func(st *store.Store, b store.ConfigBundle) domain.AlertRoute {
+		t.Helper()
+		if _, err := st.ImportConfigBundle(ctx, driver.NewMock(), b, "admin"); err != nil {
+			t.Fatal(err)
+		}
+		got, err := st.GetAlertRoute(ctx, route.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	got := restore(src, b)
+	if !got.Enabled || got.Endpoint != route.Endpoint || got.Config["failEndpoint"] != route.Config["failEndpoint"] || !got.HasSecret {
+		t.Error("same-host restore did not keep the destination's credentials")
+	}
+	dst := open()
+	got = restore(dst, b)
+	if got.Enabled || got.Endpoint != "" || got.Config["failEndpoint"] != "" || got.Config["intervalMinutes"] != "7" {
+		t.Error("fresh restore must leave an incomplete destination off and keep its settings")
+	}
+	again, err := dst.ExportConfigBundle(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restore(dst, again).Enabled {
+		t.Error("re-export re-enabled an incomplete destination")
+	}
+}
+
+func TestRestoreRejectsChangedAlertTokenDestinations(t *testing.T) {
+	for _, tc := range []struct{ kind, field, endpoint string }{
+		{"heartbeat", "failEndpoint", "https://example.invalid/check"},
+		{"pushover", "apiUrl", "fixture-user"},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			ctx := t.Context()
+			dir := t.TempDir()
+			st, err := store.Open(filepath.Join(dir, "db"), filepath.Join(dir, "key"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			const original = "https://example.invalid/original"
+			route := domain.AlertRoute{ID: "a", Name: "original", Kind: tc.kind, Endpoint: tc.endpoint, Enabled: true, Config: map[string]string{tc.field: original}}
+			if err := st.UpsertAlertRoute(ctx, route, "fixture-token"); err != nil {
+				t.Fatal(err)
+			}
+			b, err := st.ExportConfigBundle(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b.AlertRoutes[0].Name = "changed"
+			b.AlertRoutes[0].Config = map[string]string{tc.field: "https://other.invalid/delivery"}
+			if _, err := st.ImportConfigBundle(ctx, driver.NewMock(), b, "admin"); err == nil || !strings.Contains(err.Error(), "different destination") {
+				t.Errorf("changed delivery target accepted or wrong error: %v", err)
+			}
+			got, err := st.GetAlertRoute(ctx, route.ID)
+			if err != nil || got.Name != route.Name || got.Config[tc.field] != original || !got.HasSecret {
+				t.Error("original route and token must survive rejected restore")
+			}
+		})
+	}
+}
+
+func TestBundlePreservesPausedBackupAfterShareDeletion(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "db"), filepath.Join(dir, "key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	host := driver.NewMock()
+	sh, _, err := st.SaveShare(ctx, host, domain.Share{Name: "media", Path: "/srv/media", SMB: domain.SMBConfig{Enabled: true, Access: domain.AccessPublic}}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := domain.Job{ID: "nightly", Name: "Nightly", Kind: "backup.restic", Enabled: true,
+		Spec: json.RawMessage(`{"repo":"/srv/repo","shareId":"` + sh.ID + `"}`)}
+	if err := st.UpsertJob(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DeleteShare(ctx, host, sh); err != nil {
+		t.Fatal(err)
+	}
+	b, err := st.ExportConfigBundle(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ImportConfigBundle(ctx, host, b, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	jobs, err := st.ListJobs(ctx)
+	if err != nil || len(jobs) != 1 || jobs[0].Enabled || jobs[0].ID != job.ID {
+		t.Fatalf("paused job lost or restarted: %+v, %v", jobs, err)
+	}
+}

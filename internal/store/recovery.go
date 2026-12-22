@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -265,7 +267,12 @@ func (s *Store) ExportConfigBundle(ctx context.Context) (ConfigBundle, error) {
 	if err != nil {
 		return ConfigBundle{}, err
 	}
+	secretNames := make([]string, 0)
 	for i := range routes {
+		routes[i] = routes[i].ForBackup()
+		for _, field := range routes[i].SecretFields {
+			secretNames = append(secretNames, "alert_route:"+routes[i].ID+":"+field)
+		}
 		// Delivery status belongs to this host, not to the configuration.
 		routes[i].LastOKAt, routes[i].LastError, routes[i].LastErrorAt, routes[i].Queued = "", "", "", 0
 	}
@@ -298,7 +305,6 @@ func (s *Store) ExportConfigBundle(ctx context.Context) (ConfigBundle, error) {
 		return ConfigBundle{}, err
 	}
 
-	secretNames := make([]string, 0)
 	rows, err := s.db.QueryContext(ctx, `SELECT name FROM secrets ORDER BY name`)
 	if err != nil {
 		return ConfigBundle{}, err
@@ -345,21 +351,23 @@ func ValidateConfigBundle(bundle ConfigBundle) error {
 			return fmt.Errorf("invalid shareRoot %q: %w", r, err)
 		}
 	}
-	shareNames := make(map[string]bool, len(bundle.Shares))
-	for i := range bundle.Shares {
-		sh := bundle.Shares[i]
-		if err := sh.Validate(); err != nil {
-			return fmt.Errorf("share %q: %w", sh.Name, err)
-		}
+	shares := slices.Clone(bundle.Shares)
+	if err := domain.ValidateShares(shares); err != nil {
+		return err
+	}
+	shareIDs := make(map[string]bool, len(shares))
+	for _, sh := range shares {
 		if !pathInsideRoots(bundle.Config.ShareRoots, sh.Path) {
 			return fmt.Errorf("share %q path %q is outside the bundle's shareRoots", sh.Name, sh.Path)
 		}
-		key := strings.ToLower(sh.Name)
-		if shareNames[key] {
-			return fmt.Errorf("duplicate share %q in bundle", sh.Name)
+		if strings.TrimSpace(sh.ID) != "" {
+			if shareIDs[sh.ID] {
+				return fmt.Errorf("duplicate share id %q in bundle", sh.ID)
+			}
+			shareIDs[sh.ID] = true
 		}
-		shareNames[key] = true
 	}
+	jobIDs := make(map[string]bool, len(bundle.Jobs))
 	jobNames := make(map[string]bool, len(bundle.Jobs))
 	for _, j := range bundle.Jobs {
 		if strings.TrimSpace(j.Name) == "" {
@@ -374,6 +382,24 @@ func ValidateConfigBundle(bundle ConfigBundle) error {
 		if len(j.Spec) > 0 && !json.Valid(j.Spec) {
 			return fmt.Errorf("job %q has invalid JSON spec", j.Name)
 		}
+		if strings.TrimSpace(j.ID) != "" {
+			if jobIDs[j.ID] {
+				return fmt.Errorf("duplicate job id %q in bundle", j.ID)
+			}
+			jobIDs[j.ID] = true
+		}
+		// Deleting a share intentionally keeps its paused backups for restores.
+		if j.Enabled && j.Kind == "backup.restic" && len(j.Spec) > 0 {
+			var source struct {
+				ShareID string `json:"shareId"`
+			}
+			if err := json.Unmarshal(j.Spec, &source); err != nil {
+				return fmt.Errorf("job %q: %w", j.Name, err)
+			}
+			if source.ShareID != "" && !shareIDs[source.ShareID] {
+				return fmt.Errorf("job %q references missing share %q", j.Name, source.ShareID)
+			}
+		}
 		key := strings.ToLower(strings.TrimSpace(j.Name))
 		if jobNames[key] {
 			return fmt.Errorf("duplicate job %q in bundle", j.Name)
@@ -383,7 +409,7 @@ func ValidateConfigBundle(bundle ConfigBundle) error {
 	routeNames := make(map[string]bool, len(bundle.AlertRoutes))
 	for i := range bundle.AlertRoutes {
 		r := bundle.AlertRoutes[i]
-		if err := r.Validate(); err != nil {
+		if err := r.ValidateForRestore(); err != nil {
 			return fmt.Errorf("alert route %q: %w", r.Name, err)
 		}
 		key := strings.ToLower(strings.TrimSpace(r.Name))
@@ -459,6 +485,28 @@ func ValidateConfigBundle(bundle ConfigBundle) error {
 		seenPools[b.PoolID] = true
 	}
 	return nil
+}
+
+func restoreRouteSecrets(r *domain.AlertRoute, stored domain.AlertRoute) error {
+	if len(r.SecretFields) > 0 && r.Endpoint == "" {
+		// Never write credentials back into the caller's portable bundle.
+		r.Config = maps.Clone(r.Config)
+		r.KeepSecrets(stored)
+	}
+	// A secondary or custom URL can receive the same token as the main endpoint.
+	if stored.HasSecret && (r.Kind != stored.Kind || r.Endpoint != stored.Endpoint ||
+		r.Config["apiUrl"] != stored.Config["apiUrl"] || r.Config["failEndpoint"] != stored.Config["failEndpoint"]) {
+		return errors.New("cannot reuse a stored alert token for a different destination")
+	}
+	if r.HasSecret && !stored.HasSecret {
+		r.Enabled = false
+	}
+	for _, field := range r.SecretFields {
+		if field == "endpoint" && r.Endpoint == "" || field != "endpoint" && strings.TrimSpace(r.Config[field]) == "" {
+			r.Enabled = false
+		}
+	}
+	return r.ValidateForRestore()
 }
 
 // ImportConfigBundle validates and restores config, shares, jobs, alert routes,
@@ -626,11 +674,44 @@ func (s *Store) ImportConfigBundle(ctx context.Context, host ShareHost, bundle C
 		}
 	}
 
-	// 4. Alert routes
+	// 4. Resolve any redactions against the current routes before replacing them.
+	previous, err := listAlertRoutes(ctx, tx)
+	if err != nil {
+		return ImportBundleSummary{}, err
+	}
+	oldRoutes := make(map[string]domain.AlertRoute, len(previous))
+	for _, r := range previous {
+		oldRoutes[r.ID] = r
+	}
+	routes := slices.Clone(bundle.AlertRoutes)
+	for i := range routes {
+		r := &routes[i]
+		old, found := oldRoutes[r.ID]
+		if !found {
+			// An orphaned token has no known recipient. Do not attach it to a new route.
+			secrets := secretStore{q: tx}
+			if old.HasSecret, err = secrets.HasSecret(ctx, "alert_route:"+r.ID); err != nil {
+				return ImportBundleSummary{}, err
+			}
+		}
+		if err := restoreRouteSecrets(r, old); err != nil {
+			return ImportBundleSummary{}, fmt.Errorf("restore alert route %q: %w", r.Name, err)
+		}
+		if r.Enabled && old.Enabled && r.Kind != "heartbeat" && sameAlertDestination(old, *r) {
+			delete(oldRoutes, r.ID)
+		}
+	}
+	// Drop pending messages only for old destinations that are no longer
+	// active at the same address. Browser push has its own independent queue.
+	for id := range oldRoutes {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM alert_outbox WHERE route_id = ?`, id); err != nil {
+			return ImportBundleSummary{}, err
+		}
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM alert_routes`); err != nil {
 		return ImportBundleSummary{}, fmt.Errorf("clear alert routes: %w", err)
 	}
-	for _, r := range bundle.AlertRoutes {
+	for _, r := range routes {
 		if strings.TrimSpace(r.ID) == "" {
 			r.ID = randHex8()
 		}

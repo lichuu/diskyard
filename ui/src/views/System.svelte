@@ -94,6 +94,7 @@
   let routeForm = $state<string | null>(null);
   let editingRoute = $derived(routeForm ? alertRoutes.find((r) => r.id === routeForm) ?? null : null);
   let arName = $state('');
+  let arEnabled = $state(true);
   let arKind = $state('ntfy');
   let arEndpoint = $state('');
   let arMeta = $derived(destinationKind(arKind));
@@ -106,6 +107,8 @@
   let arSmtpUser = $state('');
   let arFailEndpoint = $state('');
   let arAppriseTag = $state('');
+  let arAppriseUrls = $state('');
+  let arPushoverApiUrl = $state('');
 
   let keyForm = $state(false);
   let newKeyName = $state('');
@@ -393,6 +396,7 @@
     e.preventDefault();
     err = '';
     const name = arName.trim();
+    const editing = editingRoute;
     const cfgRes = buildAlertRouteConfig(arKind, {
       chatId: arChatId,
       smtpFrom: arSmtpFrom,
@@ -400,20 +404,21 @@
       smtpUsername: arSmtpUser,
       failEndpoint: arFailEndpoint,
       appriseTag: arAppriseTag,
-    });
+      appriseUrls: arAppriseUrls,
+      pushoverApiUrl: arPushoverApiUrl,
+    }, editing?.kind === arKind ? editing.config : undefined);
     if (!cfgRes.ok) {
       err = cfgRes.error;
       toast.err(err);
       return;
     }
-    const editing = editingRoute;
     const res = await api.POST('/api/v1/alerts/routes', {
       body: {
         route: {
           id: editing?.id ?? '',
           name,
           kind: arKind,
-          enabled: editing?.enabled ?? true,
+          enabled: arEnabled,
           endpoint: arEndpoint.trim(),
           minLevel: editing?.minLevel ?? 'warning',
           hasSecret: false,
@@ -439,6 +444,7 @@
     clearDirty('alert-route');
     const c = r?.config ?? {};
     arName = r?.name ?? '';
+    arEnabled = r?.enabled ?? true;
     arKind = r?.kind ?? 'ntfy';
     arEndpoint = r?.secretFields?.includes('endpoint') ? '' : r?.endpoint ?? '';
     arSecret = '';
@@ -448,6 +454,8 @@
     arSmtpUser = c.username ?? '';
     arFailEndpoint = c.failEndpoint ?? '';
     arAppriseTag = c.tag ?? '';
+    arAppriseUrls = '';
+    arPushoverApiUrl = '';
     routeForm = r?.id ?? '';
   }
 
@@ -744,6 +752,9 @@
             <label class="field">Failure ping address<input type="text" bind:value={arFailEndpoint} placeholder="https://hc-ping.com/…/fail" /></label>
           {:else if arKind === 'apprise'}
             <label class="field">Tag<input type="text" bind:value={arAppriseTag} /></label>
+            <label class="field">Service URLs (optional)<input type="password" bind:value={arAppriseUrls} autocomplete="new-password" placeholder={editingRoute?.secretFields?.includes('urls') ? 'Saved' : ''} /></label>
+          {:else if arKind === 'pushover'}
+            <label class="field">Custom API address (optional)<input type="url" bind:value={arPushoverApiUrl} autocomplete="off" placeholder={editingRoute?.secretFields?.includes('apiUrl') ? 'Saved' : ''} /></label>
           {/if}
           {#if arMeta.secret}
             <label class="field">{arMeta.secret}
@@ -751,6 +762,7 @@
             </label>
           {/if}
         </div>
+        <label class="tick"><input type="checkbox" bind:checked={arEnabled} /><span>Enable destination</span></label>
         <div><button class="btn primary" type="submit">Save destination</button></div>
       </form>
     {/if}
@@ -809,7 +821,7 @@
             </div>
             {#if health.tone === 'broken' && r.lastError}<p class="small flat bad-text">{r.lastError}</p>{/if}
             <div class="card-acts">
-              <button class="btn primary" type="button" onclick={() => r.id && testAlertRoute(r.id)}>Send a test</button>
+              <button class="btn primary" type="button" disabled={!r.endpoint} onclick={() => r.id && testAlertRoute(r.id)}>Send a test</button>
               <MoreMenu
                 actions={[
                   { id: 'edit', label: 'Edit' },

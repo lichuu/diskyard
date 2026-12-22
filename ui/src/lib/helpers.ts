@@ -739,6 +739,8 @@ export interface AlertRouteFields {
   smtpUsername?: string;
   failEndpoint?: string;
   appriseTag?: string;
+  appriseUrls?: string;
+  pushoverApiUrl?: string;
 }
 
 export type AlertRouteConfigResult =
@@ -749,8 +751,9 @@ export type AlertRouteConfigResult =
  * Build the `config` map an alert route kind needs to deliver
  * (internal/alerts deliver; checked by AlertRoute.Validate).
  */
-export function buildAlertRouteConfig(kind: string, f: AlertRouteFields): AlertRouteConfigResult {
-  const config: Record<string, string> = {};
+export function buildAlertRouteConfig(kind: string, f: AlertRouteFields, existing?: Record<string, string>): AlertRouteConfigResult {
+  // Retain same-kind options with no control in this form, such as TLS and heartbeat intervals.
+  const config = { ...existing };
   const t = (v?: string) => (v ?? '').trim();
   switch (kind) {
     case 'telegram':
@@ -762,6 +765,7 @@ export function buildAlertRouteConfig(kind: string, f: AlertRouteFields): AlertR
       config.from = t(f.smtpFrom);
       config.to = t(f.smtpTo);
       if (t(f.smtpUsername)) config.username = t(f.smtpUsername);
+      else delete config.username;
       break;
     case 'heartbeat':
       if (t(f.failEndpoint)) {
@@ -769,8 +773,13 @@ export function buildAlertRouteConfig(kind: string, f: AlertRouteFields): AlertR
         config.failEndpoint = t(f.failEndpoint);
       }
       break;
+    case 'pushover':
+      if (t(f.pushoverApiUrl)) config.apiUrl = t(f.pushoverApiUrl);
+      break;
     case 'apprise':
       if (t(f.appriseTag)) config.tag = t(f.appriseTag);
+      else delete config.tag;
+      if (t(f.appriseUrls)) config.urls = t(f.appriseUrls);
       break;
   }
   return { ok: true, config: Object.keys(config).length > 0 ? config : undefined };

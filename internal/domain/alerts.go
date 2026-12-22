@@ -280,6 +280,20 @@ func (r AlertRoute) Masked() AlertRoute {
 	return r
 }
 
+// ForBackup removes even the masked URL so a restore can never use the
+// display placeholder as a delivery target. Keep the marker when backing
+// up an incomplete route again before its endpoint has been re-entered.
+func (r AlertRoute) ForBackup() AlertRoute {
+	r = r.Masked()
+	if endpointIsSecret(r.Kind) {
+		if r.Endpoint == "" {
+			r.SecretFields = append(r.SecretFields, "endpoint")
+		}
+		r.Endpoint = ""
+	}
+	return r
+}
+
 // KeepSecrets fills the secret fields left blank in an edit from the stored
 // route, so a form that never received them can be saved without them. The
 // masked endpoint the form was shown counts as blank. Nothing is carried

@@ -173,8 +173,8 @@ func (e *Engine) deliver(ctx context.Context, r domain.AlertRoute, secret string
 	}
 }
 
-// sendWebPush notifies every subscribed browser and phone. It fails (and is
-// retried) only when no device could be reached and some failed.
+// Retry setup failures too. Once a device has received the message,
+// retrying the whole batch would send it a duplicate.
 func (e *Engine) sendWebPush(ctx context.Context, n notification) error {
 	payload, err := EncodeWebPushMessage(WebPushMessage{
 		Title: n.title(), Body: n.line(), Level: n.Level, URL: "/", Tag: "diskyard-" + n.Key,
@@ -183,7 +183,7 @@ func (e *Engine) sendWebPush(ctx context.Context, n notification) error {
 		return err
 	}
 	rep, err := PushToSubscribers(ctx, e.store, e.pushClient, "", e.vapidSubject(ctx), payload)
-	if err != nil && rep.Sent == 0 && rep.Failed > 0 {
+	if rep.Sent == 0 {
 		return err
 	}
 	return nil

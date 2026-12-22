@@ -192,6 +192,10 @@ func TestPoolConditions(t *testing.T) {
 	if _, ok := keys(p)["scrub-overdue"]; !ok {
 		t.Fatalf("stale scrub not raised: %v", keys(p))
 	}
+	p.LastScrub = "resilvered 1G in 00:01:00 with 0 errors on Sun Oct  4 00:24:01 2026"
+	if _, ok := keys(p)["scrub-overdue"]; ok {
+		t.Error("a resilver date cannot establish that a scrub is overdue")
+	}
 	p.LastScrub = "scrub canceled on Sun Dec  6 00:24:01 2026"
 	if _, ok := keys(p)["scrub-canceled"]; !ok {
 		t.Fatalf("canceled scrub not raised: %v", keys(p))

@@ -46,8 +46,10 @@ sudo -u _diskyard diskyard share apply
 
 ## Settings backup file
 
-**System → Settings → Settings backup → Download backup** downloads a JSON file with the settings, shares, jobs, alert destinations and limits, remote mounts, share user links and folder rules. It holds no secrets: the console lists which ones to enter again after a restore. It does not hold accounts, API keys, cloud storage remotes or job history.
+**System → Settings → Settings backup → Download backup** downloads a JSON file with the settings, shares, jobs, alert destinations and limits, remote mounts, share user links and folder rules. The file excludes accounts, API keys, cloud storage remotes and job history. The console lists the credentials it leaves out, including private alert addresses and tokens.
 
 **Restore from a backup file** replaces the shares, jobs, alert destinations, remote mounts and links with those in the file, and applies the shares. Restored folder rules start as drafts. The Samba and NFS file paths and the declarative mode of the running server are kept.
 
-Keep the file private: it describes your server. It is no replacement for the files above.
+A restore keeps matching alert credentials already on the server. Destinations missing credentials stay off. Under **System → Alerts**, edit each affected destination, enter the missing details, select **Enable destination** and save.
+
+Keep settings backups private. They describe your server, and older exports may contain private alert addresses or tokens. For a full recovery, keep the files listed above as well.

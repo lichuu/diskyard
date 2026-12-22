@@ -14,6 +14,7 @@ package alerts
 import (
 	"context"
 	"crypto/tls"
+	"fmt"
 	"net/http"
 	"sync"
 	"time"
@@ -164,7 +165,11 @@ func (e *Engine) Evaluate(ctx context.Context) ([]domain.ActiveAlert, error) {
 	changes, events := advance(prev, g, at, opt)
 
 	if len(events) > 0 {
-		changes.Outbox = e.routeEvents(ctx, events, at)
+		changes.Outbox, err = e.routeEvents(ctx, events, at)
+		if err != nil {
+			// Keep the previous state so the next evaluation retries the event.
+			return nil, err
+		}
 	}
 	changes.MaxQueue = maxQueuedPerRoute
 	if err := e.store.SaveAlertChanges(ctx, changes); err != nil {
@@ -187,9 +192,15 @@ func (e *Engine) Evaluate(ctx context.Context) ([]domain.ActiveAlert, error) {
 
 // routeEvents turns events into one outbox entry per destination that wants
 // them: enabled, not a heartbeat, and at or above the destination's level.
-func (e *Engine) routeEvents(ctx context.Context, events []event, at time.Time) []store.AlertDelivery {
-	routes, _ := e.store.ListAlertRoutes(ctx)
-	subs, _ := e.store.ListPushSubscriptions(ctx, "")
+func (e *Engine) routeEvents(ctx context.Context, events []event, at time.Time) ([]store.AlertDelivery, error) {
+	routes, err := e.store.ListAlertRoutes(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list alert routes: %w", err)
+	}
+	subs, err := e.store.ListPushSubscriptions(ctx, "")
+	if err != nil {
+		return nil, fmt.Errorf("list push subscriptions: %w", err)
+	}
 	created := at.UTC().Format(time.RFC3339Nano)
 	var out []store.AlertDelivery
 	for _, ev := range events {
@@ -206,7 +217,7 @@ func (e *Engine) routeEvents(ctx context.Context, events []event, at time.Time) 
 			out = append(out, d)
 		}
 	}
-	return out
+	return out, nil
 }
 
 func levelReaches(level, minLevel string) bool {

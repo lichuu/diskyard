@@ -434,25 +434,30 @@ type WebPushMessage struct {
 // EncodeWebPushMessage marshals msg, shortening Body so the encrypted
 // message stays within MaxWebPushPayload.
 func EncodeWebPushMessage(msg WebPushMessage) ([]byte, error) {
-	for {
-		b, err := json.Marshal(msg)
+	b, err := json.Marshal(msg)
+	if err != nil || len(b) <= MaxWebPushPayload {
+		return b, err
+	}
+	// Escaped characters can take up to six bytes in JSON. Find the
+	// longest prefix that fits after encoding, keeping whole characters.
+	body := []rune(msg.Body)
+	var best []byte
+	for lo, hi := 1, min(len(body), MaxWebPushPayload); lo <= hi; {
+		mid := (lo + hi) / 2
+		msg.Body = string(body[:mid]) + "…"
+		b, err = json.Marshal(msg)
 		if err != nil {
 			return nil, err
 		}
 		if len(b) <= MaxWebPushPayload {
-			return b, nil
+			best = b
+			lo = mid + 1
+		} else {
+			hi = mid - 1
 		}
-		over := len(b) - MaxWebPushPayload
-		if over >= len(msg.Body) {
-			return nil, errors.New("push message too large")
-		}
-		cut := len(msg.Body) - over - 3
-		for cut > 0 && !utf8.RuneStart(msg.Body[cut]) {
-			cut--
-		}
-		if cut <= 0 {
-			return nil, errors.New("push message too large")
-		}
-		msg.Body = msg.Body[:cut] + "…"
 	}
+	if best == nil {
+		return nil, errors.New("push message too large")
+	}
+	return best, nil
 }

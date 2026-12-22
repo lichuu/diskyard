@@ -468,6 +468,13 @@ func TestPushSubscriptionStoreOwnership(t *testing.T) {
 }
 
 func TestEncodeWebPushMessageTruncates(t *testing.T) {
+	// JSON expands each ampersand to six bytes. A shorter body still fits.
+	escaped, err := EncodeWebPushMessage(WebPushMessage{Title: "diskyard", Body: strings.Repeat("&", 1000)})
+	var decoded WebPushMessage
+	if err != nil || len(escaped) > MaxWebPushPayload || json.Unmarshal(escaped, &decoded) != nil ||
+		!strings.HasPrefix(decoded.Body, "&") || !strings.HasSuffix(decoded.Body, "…") {
+		t.Errorf("escaped message did not truncate correctly: %d bytes, %v", len(escaped), err)
+	}
 	b, err := EncodeWebPushMessage(WebPushMessage{Title: "diskyard", Body: strings.Repeat("é\"", 3000)})
 	if err != nil {
 		t.Fatal(err)

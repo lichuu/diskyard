@@ -72,12 +72,12 @@ func (s *Server) registerAlertOps(api huma.API) {
 		}
 		r := in.Body.Route
 		r.SecretFields, r.LastOKAt, r.LastError, r.LastErrorAt, r.Queued, r.HasSecret = nil, "", "", "", 0, false
-		var stored *domain.AlertRoute
+		action := "alert.route.create"
 		if r.ID != "" {
 			got, err := s.Store.GetAlertRoute(ctx, r.ID)
 			switch {
 			case err == nil:
-				stored = &got
+				action = "alert.route.update"
 				r.KeepSecrets(got)
 			case !errors.Is(err, store.ErrNotFound):
 				return nil, huma.Error500InternalServerError(err.Error())
@@ -92,17 +92,6 @@ func (s *Server) registerAlertOps(api huma.API) {
 		}
 		if err := s.Store.UpsertAlertRoute(ctx, r, in.Body.Secret); err != nil {
 			return nil, huma.Error409Conflict(err.Error())
-		}
-		if stored != nil && stored.Kind != r.Kind && in.Body.Secret == "" {
-			// A token entered for one kind of service is never sent to another.
-			_ = s.Store.DeleteSecret(ctx, "alert_route:"+r.ID)
-		}
-		if !r.Enabled || r.Kind == "heartbeat" {
-			_ = s.Store.DropAlertDeliveries(ctx, r.ID)
-		}
-		action := "alert.route.create"
-		if stored != nil {
-			action = "alert.route.update"
 		}
 		s.audit(ctx, p, action, r.Name, "ok", r.Kind)
 		saved, err := s.Store.GetAlertRoute(ctx, r.ID)
@@ -126,7 +115,14 @@ func (s *Server) registerAlertOps(api huma.API) {
 			return nil, err
 		}
 		if err := s.Store.DeleteAlertRoute(ctx, in.ID); err != nil {
-			return nil, huma.Error404NotFound("alert route not found")
+			switch {
+			case errors.Is(err, store.ErrNotFound):
+				return nil, huma.Error404NotFound("alert route not found")
+			case errors.Is(err, store.ErrDeclarative):
+				return nil, huma.Error409Conflict(err.Error())
+			default:
+				return nil, huma.Error500InternalServerError("could not delete alert route", err)
+			}
 		}
 		s.audit(ctx, p, "alert.route.delete", in.ID, "ok", "")
 		return &struct{ Body map[string]bool }{Body: map[string]bool{"ok": true}}, nil

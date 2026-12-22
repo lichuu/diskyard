@@ -117,3 +117,54 @@ func TestAlertRouteEditKeepsSecrets(t *testing.T) {
 		t.Fatal("secret of the old kind kept after a kind change")
 	}
 }
+
+func TestAlertCredentialsAcrossSettingsDownloadAndRestore(t *testing.T) {
+	src, _, _, _, srcCookie := newRecoveryTestServer(t)
+	h := src.Handler()
+	for _, r := range []domain.AlertRoute{
+		{ID: "push", Name: "Push", Enabled: true, Kind: "pushover", Endpoint: "https://example.invalid/private-path",
+			Config: map[string]string{"user": "private-user", "apiUrl": "https://example.invalid/private-api"}},
+		{ID: "mail", Name: "Mail", Enabled: true, Kind: "smtp", Endpoint: "mail.example.invalid:587",
+			Config: map[string]string{"from": "a@example.invalid", "to": "b@example.invalid", "username": "monitor"}},
+		{ID: "notify", Name: "Notify", Enabled: true, Kind: "apprise", Endpoint: "https://example.invalid/private-notify",
+			Config: map[string]string{"urls": "service://private-token", "tag": "test"}},
+	} {
+		save := doJSON(h, http.MethodPost, "/api/v1/alerts/routes", map[string]any{"route": r, "secret": "private-password"}, srcCookie, "")
+		if save.Code != http.StatusOK {
+			t.Fatalf("save %s: %d", r.ID, save.Code)
+		}
+	}
+	download := doJSON(h, http.MethodGet, "/api/v1/config/export", nil, srcCookie, "")
+	if download.Code != http.StatusOK || strings.Contains(download.Body.String(), "private-") {
+		t.Fatal("settings export failed or included a credential")
+	}
+
+	dst, st, _, _, cookie := newRecoveryTestServer(t)
+	h = dst.Handler()
+	restore := doJSON(h, http.MethodPost, "/api/v1/config/import", json.RawMessage(download.Body.Bytes()), cookie, "")
+	if restore.Code != http.StatusOK {
+		t.Fatalf("restore: %d %s", restore.Code, restore.Body.String())
+	}
+	for _, id := range []string{"push", "mail", "notify"} {
+		got, err := st.GetAlertRoute(t.Context(), id)
+		if err != nil || got.Enabled || got.HasSecret {
+			t.Fatalf("route %s not restored in a paused state: %v", id, err)
+		}
+		if id == "mail" && (got.Endpoint != "mail.example.invalid:587" || got.Config["username"] != "monitor") {
+			t.Error("SMTP server or username missing after restore")
+		}
+	}
+	// The same empty address that a redacted backup can carry is invalid in a normal save.
+	route := domain.AlertRoute{ID: "notify", Name: "Notify", Kind: "apprise", Enabled: true, SecretFields: []string{"endpoint"}}
+	save := doJSON(h, http.MethodPost, "/api/v1/alerts/routes", map[string]any{"route": route}, cookie, "")
+	if save.Code != http.StatusBadRequest {
+		t.Fatalf("enabled an incomplete destination: status %d", save.Code)
+	}
+	route.Endpoint = "https://example.invalid/private-address"
+	route.Config = map[string]string{"urls": "service://private-token", "tag": "test"}
+	save = doJSON(h, http.MethodPost, "/api/v1/alerts/routes", map[string]any{"route": route, "secret": "private-password"}, cookie, "")
+	got, err := st.GetAlertRoute(t.Context(), route.ID)
+	if save.Code != http.StatusOK || strings.Contains(save.Body.String(), "private-") || err != nil || !got.Enabled || !got.HasSecret || got.Config["urls"] != route.Config["urls"] {
+		t.Fatalf("could not safely re-enable the restored destination: status %d, err %v", save.Code, err)
+	}
+}
