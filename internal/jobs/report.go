@@ -101,7 +101,7 @@ func saveReportToken(ctx context.Context, st store.Secrets, jobID string, cur, n
 		r.HasToken = false
 	}
 	var m map[string]any
-	if err := json.Unmarshal(next, &m); err != nil {
+	if err := decodeSpec(next, &m); err != nil {
 		return nil, err
 	}
 	m["report"] = r
@@ -148,7 +148,11 @@ func postReport(ctx context.Context, r jobReport, token string, ok bool, summary
 		u.RawQuery = q.Encode()
 	default:
 		if !ok {
-			u.Path = strings.TrimRight(u.Path, "/") + "/fail"
+			// On the escaped path: a %2F in the address is part of a name.
+			u.RawPath = strings.TrimRight(u.EscapedPath(), "/") + "/fail"
+			if u.Path, err = url.PathUnescape(u.RawPath); err != nil {
+				return errors.New("the report address is not valid")
+			}
 		}
 		body = strings.NewReader(summary)
 	}

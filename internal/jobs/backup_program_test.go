@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"diskyard/internal/domain"
 	"diskyard/internal/driver"
@@ -291,5 +292,44 @@ func TestRusticPruneGateIsPerJobRepositoryAndSwitch(t *testing.T) {
 	}
 	if _, err := e.BackupSnapshots(ctx, "j", "restic"); err != nil || h.read != "restic" {
 		t.Fatalf("read with %q, %v", h.read, err)
+	}
+}
+
+func TestEngineEditsPreserveSpecNumbers(t *testing.T) {
+	e, _, _ := programEngine(t, "restic")
+	next := json.RawMessage(`{"repo":"/r","paths":["/srv/example"],"limit":9007199254740993}`)
+	created, err := e.ChooseBackupEngine(t.Context(), "backup.restic", next)
+	if err != nil || !strings.Contains(string(created), `"limit":9007199254740993`) {
+		t.Errorf("engine choice changed an unrelated number: %s (%v)", created, err)
+	}
+	edited, err := keepBackupEngine("backup.restic", json.RawMessage(`{"engine":"rustic"}`), next)
+	if err != nil || !strings.Contains(string(edited), `"limit":9007199254740993`) {
+		t.Errorf("engine edit changed an unrelated number: %s (%v)", edited, err)
+	}
+}
+
+// Every step of an edit that rewrites the spec keeps its numbers, and two
+// large numbers that differ are a change.
+func TestSpecEditsKeepLargeNumbers(t *testing.T) {
+	const limit = `"limit":9007199254740993`
+	next := json.RawMessage(`{"ruleId":"r","closeFolder":true,"nested":{` + limit + `}}`)
+	secret, err := keepSecretName(json.RawMessage(`{"secretName":"s"}`), next, false)
+	if err != nil || !strings.Contains(string(secret), limit) {
+		t.Errorf("keeping the secret name: %s (%v)", secret, err)
+	}
+	consent, err := StampPlacementConsent(PlacementMoveKind, nil, next, "alice", time.Now())
+	if err != nil || !strings.Contains(string(consent), limit) {
+		t.Errorf("recording the consent: %s (%v)", consent, err)
+	}
+	saved, err := SaveJobSecrets(t.Context(), reportStore(t), domain.Job{ID: "j", Kind: PlacementMoveKind, Spec: next}, "fixture", nil, nil)
+	if err != nil || !strings.Contains(string(saved), limit) {
+		t.Errorf("saving a secret: %s (%v)", saved, err)
+	}
+	a, b := json.RawMessage(`{"limit":9007199254740992}`), json.RawMessage(`{`+limit+`}`)
+	if !runChangesContent(JobChange{}, a, b) || canonicalJSON(a) == canonicalJSON(b) {
+		t.Error("two different numbers compare equal")
+	}
+	if runChangesContent(JobChange{}, b, json.RawMessage(`{ `+limit+`, "keepDaily": 3 }`)) {
+		t.Error("a change of retention counts as a change of content")
 	}
 }

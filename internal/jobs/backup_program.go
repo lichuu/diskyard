@@ -43,7 +43,7 @@ func (e *Engine) ChooseBackupEngine(ctx context.Context, kind string, spec json.
 	}
 	var s backupSpec
 	var m map[string]any
-	if json.Unmarshal(spec, &s) != nil || json.Unmarshal(spec, &m) != nil || m == nil {
+	if json.Unmarshal(spec, &s) != nil || decodeSpec(spec, &m) != nil || m == nil {
 		return spec, nil // validation says what is wrong with it
 	}
 	engine := ""
@@ -128,7 +128,7 @@ func keepBackupEngine(kind string, cur, next json.RawMessage) (json.RawMessage, 
 		return next, nil
 	}
 	var m map[string]any
-	if err := json.Unmarshal(next, &m); err != nil || m == nil {
+	if err := decodeSpec(next, &m); err != nil || m == nil {
 		return nil, invalidf("spec must be a JSON object")
 	}
 	if _, named := namedEngine(next); named {

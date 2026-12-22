@@ -18,7 +18,14 @@ import (
 	"diskyard/internal/store"
 )
 
-const defaultWatchMaxAgeHours = 48
+const (
+	defaultWatchMaxAgeHours = 48
+	// maxWatchMaxAgeHours is the most whole hours a time.Duration holds.
+	maxWatchMaxAgeHours = int(math.MaxInt64 / time.Hour)
+	// maxPBSTimestamp is the last second of the year 9999. Anything later
+	// is not a time in seconds, and time.Time cannot be written as JSON.
+	maxPBSTimestamp = 253402300799
+)
 
 // backupWatchSpec configures a read-only external backup freshness check.
 type backupWatchSpec struct {
@@ -85,6 +92,9 @@ func (d *backupWatchDriver) Validate(spec json.RawMessage) error {
 	}
 	if s.MaxAgeHours < 0 {
 		return errors.New("backup.watch maxAgeHours cannot be negative")
+	}
+	if s.MaxAgeHours > maxWatchMaxAgeHours {
+		return fmt.Errorf("backup.watch maxAgeHours cannot be more than %d", maxWatchMaxAgeHours)
 	}
 	if s.Host != "" && (s.Tool != "restic" && s.Tool != "kopia" || !domain.WatchHostRe.MatchString(s.Host)) {
 		return errors.New("backup.watch host filter applies to restic and kopia and must be a host name")
@@ -213,6 +223,12 @@ func (d *backupWatchDriver) Run(ctx context.Context, jobID string, spec json.Raw
 	return summary, nil
 }
 
+// watchMaxAge is hours as a duration, held to the longest one there is: more
+// would wrap.
+func watchMaxAge(hours int) time.Duration {
+	return time.Duration(min(hours, maxWatchMaxAgeHours)) * time.Hour
+}
+
 // evaluateWatchFreshness checks whether a watched repository has at least one
 // snapshot and that the newest snapshot is within maxAgeHours of now.
 func evaluateWatchFreshness(tool, repo string, newest time.Time, count int, maxAgeHours int, now time.Time) (string, error) {
@@ -226,7 +242,7 @@ func evaluateWatchFreshness(tool, repo string, newest time.Time, count int, maxA
 	if age < 0 {
 		age = 0
 	}
-	maxAge := time.Duration(maxAgeHours) * time.Hour
+	maxAge := watchMaxAge(maxAgeHours)
 	if age > maxAge {
 		return "", fmt.Errorf("%s backup overdue: newest snapshot is %.1fh old (max %dh, %d snapshot(s))",
 			tool, age.Hours(), maxAgeHours, count)
@@ -379,12 +395,18 @@ func parsePBSTimestamp(raw json.RawMessage) (time.Time, error) {
 		if unixSec <= 0 {
 			return time.Time{}, fmt.Errorf("non-positive unix timestamp %d", unixSec)
 		}
+		if unixSec > maxPBSTimestamp {
+			return time.Time{}, fmt.Errorf("unix timestamp %d is not a time in seconds", unixSec)
+		}
 		return time.Unix(unixSec, 0).UTC(), nil
 	}
 	var unixFloat float64
 	if err := json.Unmarshal(raw, &unixFloat); err == nil {
 		if math.IsNaN(unixFloat) || math.IsInf(unixFloat, 0) || unixFloat <= 0 {
 			return time.Time{}, fmt.Errorf("invalid unix timestamp %v", unixFloat)
+		}
+		if unixFloat >= maxPBSTimestamp+1 {
+			return time.Time{}, fmt.Errorf("unix timestamp %v is not a time in seconds", unixFloat)
 		}
 		sec, frac := math.Modf(unixFloat)
 		return time.Unix(int64(sec), int64(frac*1e9)).UTC(), nil
@@ -519,7 +541,7 @@ func checkWatchedFolders(tool string, raw []byte, folders []string, newest time.
 	if !known {
 		_, _ = fmt.Fprintf(logOut, "The %s listing does not say which folders a snapshot holds: %s not confirmed, taken as set on this job\n", tool, strings.Join(folders, ", "))
 	}
-	maxAge := time.Duration(maxAgeHours) * time.Hour
+	maxAge := watchMaxAge(maxAgeHours)
 	var problems []string
 	var oldest time.Time
 	for _, f := range folders {

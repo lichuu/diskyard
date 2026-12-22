@@ -198,3 +198,48 @@ func TestWatchedOutsideFoldersNeedAnAdmin(t *testing.T) {
 		}
 	}
 }
+
+func TestReportEditsPreserveSpecNumbers(t *testing.T) {
+	st := reportStore(t)
+	raw := json.RawMessage(`{"limit":9007199254740993,"report":{"type":"gatus","url":"https://example.invalid/ping"}}`)
+	updated, err := saveReportToken(t.Context(), st, "id", nil, raw, "fixture")
+	if err != nil || !strings.Contains(string(updated), `"limit":9007199254740993`) {
+		t.Errorf("changed an unrelated number while saving report settings: %s (%v)", updated, err)
+	}
+}
+
+func TestReportPreservesEscapedAddress(t *testing.T) {
+	target := make(chan string, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		target <- r.URL.RequestURI()
+	}))
+	defer srv.Close()
+	if err := postReport(t.Context(), jobReport{Type: reportHealthchecks, URL: srv.URL + "/key%2Fpart/?tag=A"}, "", false, "problem", 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-target; got != "/key%2Fpart/fail?tag=A" {
+		t.Errorf("failure report changed the configured path: %s", got)
+	}
+}
+
+func TestReportFailureAddress(t *testing.T) {
+	target := make(chan string, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		target <- r.URL.RequestURI()
+	}))
+	defer srv.Close()
+	for path, want := range map[string]string{
+		"":             "/fail",
+		"/key///":      "/key/fail",
+		"/a//b/":       "/a//b/fail",
+		"/key%2F/":     "/key%2F/fail",
+		"/a%20b%2Fc//": "/a%20b%2Fc/fail",
+	} {
+		if err := postReport(t.Context(), jobReport{Type: reportHealthchecks, URL: srv.URL + path}, "", false, "problem", 0); err != nil {
+			t.Fatal(err)
+		}
+		if got := <-target; got != want {
+			t.Errorf("%q reported to %s, want %s", path, got, want)
+		}
+	}
+}

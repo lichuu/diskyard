@@ -116,7 +116,7 @@ func StampPlacementConsent(kind string, cur, next json.RawMessage, actor string,
 		return next, nil
 	}
 	var fields map[string]any
-	if err := json.Unmarshal(next, &fields); err != nil {
+	if err := decodeSpec(next, &fields); err != nil {
 		return nil, &InvalidJobError{Msg: "placement.move spec: " + err.Error()}
 	}
 	var want, had placementMoveSpec

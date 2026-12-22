@@ -666,3 +666,31 @@ func TestBackupWatchGivesUpOnASilentRepository(t *testing.T) {
 		t.Fatalf("a cancelled run is not a silent repository: %v", err)
 	}
 }
+
+func TestWatchRejectsUnrepresentableAgeAndTimestamps(t *testing.T) {
+	d := &backupWatchDriver{}
+	if err := d.Validate(json.RawMessage(`{"tool":"borg","repo":"/r","maxAgeHours":2562048}`)); err == nil {
+		t.Error("accepted an age that wraps into a negative time.Duration")
+	}
+	if err := d.Validate(json.RawMessage(`{"tool":"borg","repo":"/r","maxAgeHours":2562047}`)); err != nil {
+		t.Errorf("rejected the largest whole-hour duration: %v", err)
+	}
+	for _, value := range []string{"1781488800000", "1.7814888e12", "9223372036854775807", "1e90"} {
+		raw := []byte(`[{"backup-time":` + value + `}]`)
+		if newest, _, err := parsePBSSnapshotsJSON(raw); err == nil {
+			t.Errorf("accepted invalid PBS time %s as %v", value, newest)
+		}
+	}
+}
+
+// A job stored before the limit cannot make an old backup look recent.
+func TestWatchOversizedStoredAgeDoesNotWrap(t *testing.T) {
+	now := time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
+	const hours = 2562048 // wraps to a negative age
+	if _, err := evaluateWatchFreshness("borg", "/r", now.Add(-time.Hour), 1, hours, now); err != nil {
+		t.Errorf("the repository's age limit wrapped: %v", err)
+	}
+	if _, _, err := checkWatchedFolders("borg", nil, []string{"/srv"}, now.Add(-time.Hour), hours, now, io.Discard); err != nil {
+		t.Errorf("a folder's age limit wrapped: %v", err)
+	}
+}

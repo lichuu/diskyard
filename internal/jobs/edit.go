@@ -101,7 +101,7 @@ func SaveJobSecrets(ctx context.Context, st store.Secrets, j domain.Job, secret 
 		return nil, err
 	}
 	var m map[string]any
-	if json.Unmarshal(spec, &m) != nil || m == nil {
+	if decodeSpec(spec, &m) != nil || m == nil {
 		return spec, nil
 	}
 	m["secretName"] = key
@@ -115,6 +115,20 @@ func SaveJobSecrets(ctx context.Context, st store.Secrets, j domain.Job, secret 
 	return json.Marshal(m)
 }
 
+// decodeSpec is json.Unmarshal for a spec that is written back or compared:
+// it keeps numbers as they were written, where a plain decode into any
+// rounds large ones.
+func decodeSpec(spec json.RawMessage, v any) error {
+	// Unmarshal first: a Decoder ignores what follows the first value and
+	// words some errors differently.
+	if err := json.Unmarshal(spec, v); err != nil {
+		return err
+	}
+	dec := json.NewDecoder(bytes.NewReader(spec))
+	dec.UseNumber()
+	return dec.Decode(v)
+}
+
 func specField(spec json.RawMessage, key string) string {
 	var m map[string]any
 	if json.Unmarshal(spec, &m) != nil {
@@ -126,7 +140,7 @@ func specField(spec json.RawMessage, key string) string {
 
 func canonicalJSON(raw json.RawMessage) string {
 	var v any
-	if json.Unmarshal(raw, &v) != nil {
+	if decodeSpec(raw, &v) != nil {
 		return string(raw)
 	}
 	b, _ := json.Marshal(v)
@@ -262,7 +276,7 @@ func runChangesContent(ch JobChange, cur, next json.RawMessage) bool {
 		return true
 	}
 	var a, b map[string]any
-	if json.Unmarshal(cur, &a) != nil || json.Unmarshal(next, &b) != nil || a == nil || b == nil {
+	if decodeSpec(cur, &a) != nil || decodeSpec(next, &b) != nil || a == nil || b == nil {
 		return true
 	}
 	for _, k := range contentNeutralSpecKeys {
@@ -278,7 +292,7 @@ func runChangesContent(ch JobChange, cur, next json.RawMessage) bool {
 // does not name one (a form never shows it), unless the secret is cleared.
 func keepSecretName(cur, next json.RawMessage, clear bool) (json.RawMessage, error) {
 	var m map[string]any
-	if err := json.Unmarshal(next, &m); err != nil || m == nil {
+	if err := decodeSpec(next, &m); err != nil || m == nil {
 		return nil, invalidf("spec must be a JSON object")
 	}
 	if clear {
