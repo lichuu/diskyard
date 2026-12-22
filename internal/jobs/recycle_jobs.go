@@ -49,9 +49,13 @@ func (e *Engine) SyncRecycleJobs(ctx context.Context) error {
 		return err
 	}
 	ours := map[string]domain.Job{}
+	otherKinds := map[string]string{}
 	userMade := map[string]bool{} // share names with a recycle.prune job of the user's own
 	for _, j := range list {
 		if j.Kind != "recycle.prune" {
+			if strings.HasPrefix(j.ID, recycleJobPrefix) {
+				otherKinds[j.ID] = j.Kind
+			}
 			continue
 		}
 		if strings.HasPrefix(j.ID, recycleJobPrefix) {
@@ -60,20 +64,40 @@ func (e *Engine) SyncRecycleJobs(ctx context.Context) error {
 		}
 		var s recyclePruneSpec
 		if json.Unmarshal(j.Spec, &s) == nil {
-			userMade[s.ShareName] = true
+			userMade[strings.ToLower(s.ShareName)] = true
 		}
 	}
 	changed := false
 	want := map[string]bool{}
 	var errs []string
 	for _, sh := range shares {
-		if !sh.SMB.Enabled || !sh.SMB.RecycleBin || sh.SMB.RecycleRetentionDays <= 0 || userMade[sh.Name] {
+		if !sh.SMB.Enabled || !sh.SMB.RecycleBin || sh.SMB.RecycleRetentionDays <= 0 || userMade[strings.ToLower(sh.Name)] {
 			continue
 		}
 		id := recycleJobID(sh)
+		if kind, taken := otherKinds[id]; taken {
+			errs = append(errs, fmt.Sprintf("%s: ID already used by a %s job", id, kind))
+			continue
+		}
 		want[id] = true
-		spec, _ := json.Marshal(recyclePruneSpec{ShareName: sh.Name, OlderThanDays: sh.SMB.RecycleRetentionDays})
 		j, exists := ours[id]
+		// Retention belongs to the share. Reporting belongs to the job.
+		var next struct {
+			recyclePruneSpec
+			Report json.RawMessage `json:"report,omitempty"`
+		}
+		if exists {
+			if err := json.Unmarshal(j.Spec, &next); err != nil {
+				errs = append(errs, fmt.Sprintf("%s: %v", id, err))
+				continue
+			}
+		}
+		next.recyclePruneSpec = recyclePruneSpec{ShareName: sh.Name, OlderThanDays: sh.SMB.RecycleRetentionDays}
+		spec, err := json.Marshal(next)
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("%s: %v", id, err))
+			continue
+		}
 		if exists && j.Name == recycleJobName(sh) && string(j.Spec) == string(spec) {
 			continue
 		}

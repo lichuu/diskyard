@@ -107,3 +107,71 @@ func TestRecycleBinJobLeavesTheUsersOwnJob(t *testing.T) {
 		t.Fatalf("jobs: %+v", got)
 	}
 }
+
+func TestRecycleSyncPreservesExistingJobs(t *testing.T) {
+	for _, test := range []string{"user prune with mixed case", "unrelated job with the generated ID", "report on a managed job"} {
+		t.Run(test, func(t *testing.T) {
+			eng, st, host, _ := newTestJobsEnv(t)
+			ctx := t.Context()
+			sh, _, err := st.SaveShare(ctx, host, domain.Share{
+				Name: "MediaTest", Path: "/srv/media",
+				SMB: domain.SMBConfig{Enabled: true, Access: domain.AccessPublic, RecycleBin: true, RecycleRetentionDays: 14},
+			}, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := "recycle-bin-" + sh.ID
+			switch test {
+			case "user prune with mixed case":
+				own := domain.Job{ID: "mine", Name: "Mine", Kind: "recycle.prune", Schedule: "0 1 * * *", Enabled: true, Spec: json.RawMessage(`{"shareName":"mediatest","olderThanDays":7}`)}
+				if err := st.UpsertJob(ctx, own); err != nil {
+					t.Fatal(err)
+				}
+				run, err := eng.Trigger(ctx, own.ID, "manual")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if fin := waitForRunFinish(t, st, own.ID, run.ID); fin.Status != "ok" {
+					t.Fatal(fin.Summary)
+				}
+				if err := eng.SyncRecycleJobs(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if jobs := pruneJobs(t, st); len(jobs) != 1 || jobs[0].ID != own.ID {
+					t.Fatal("created duplicate prune job for the same share")
+				}
+			case "unrelated job with the generated ID":
+				own := domain.Job{ID: id, Name: "Mine", Kind: "backup.verify", Schedule: "0 1 * * *", Spec: json.RawMessage(`{"repo":"/srv/backups"}`)}
+				if err := st.UpsertJob(ctx, own); err != nil {
+					t.Fatal(err)
+				}
+				if err := eng.SyncRecycleJobs(ctx); err == nil {
+					t.Error("job ID conflict was not reported")
+				}
+				if got, err := st.GetJob(ctx, id); err != nil || got.Kind != own.Kind || got.Name != own.Name || string(got.Spec) != string(own.Spec) {
+					t.Errorf("existing job was overwritten: %v %v", got, err)
+				}
+			case "report on a managed job":
+				if err := eng.SyncRecycleJobs(ctx); err != nil {
+					t.Fatal(err)
+				}
+				j := pruneJobs(t, st)[0]
+				j.Spec = json.RawMessage(`{"shareName":"MediaTest","olderThanDays":14,"report":{"type":"healthchecks","url":"https://example.invalid/ping","hasToken":true}}`)
+				if err := st.UpsertJob(ctx, j); err != nil {
+					t.Fatal(err)
+				}
+				sh.SMB.RecycleRetentionDays = 30
+				if _, _, err := st.SaveShare(ctx, host, sh, false); err != nil {
+					t.Fatal(err)
+				}
+				if err := eng.SyncRecycleJobs(ctx); err != nil {
+					t.Fatal(err)
+				}
+				updated := pruneJobs(t, st)[0]
+				if !strings.Contains(string(updated.Spec), `"olderThanDays":30`) || !strings.Contains(string(updated.Spec), `"url":"https://example.invalid/ping"`) || !strings.Contains(string(updated.Spec), `"hasToken":true`) {
+					t.Errorf("report lost after changing retention: %s", updated.Spec)
+				}
+			}
+		})
+	}
+}
