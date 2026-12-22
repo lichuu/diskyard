@@ -87,6 +87,9 @@ func mapShare(s Share, root string, knownUsers map[string]bool) domain.Importabl
 		if s.CachePool == "" {
 			return fail("it lives only on the fast pool, and the config does not name the pool")
 		}
+		if s.CachePool == "." || s.CachePool == ".." || strings.ContainsAny(s.CachePool, `/\`) {
+			return fail("shareCachePool must name a single pool under /mnt")
+		}
 		sh.Path = filepath.Join("/mnt", s.CachePool, s.Name)
 	default:
 		sh.Path = filepath.Join(root, s.Name)
@@ -114,44 +117,46 @@ func mapShare(s Share, root string, knownUsers map[string]bool) domain.Importabl
 		}
 	}
 
-	// Who can use it.
-	switch s.SMBSecurity {
-	case SecurityPublic:
-		sh.SMB.Access = domain.AccessPublic
-	case SecuritySecure:
-		writers := map[string]string{}
-		for _, u := range s.SMBWriteList {
-			writers[u] = domain.PermRW
+	// An NFS-only export needs no SMB users or permissions.
+	if sh.SMB.Enabled {
+		switch s.SMBSecurity {
+		case SecurityPublic:
+			sh.SMB.Access = domain.AccessPublic
+		case SecuritySecure:
+			writers := map[string]string{}
+			for _, u := range s.SMBWriteList {
+				writers[u] = domain.PermRW
+			}
+			if len(writers) == 0 {
+				// Unraid's secure share with an empty write list: read only.
+				sh.SMB.Access = domain.AccessReadOnly
+			} else {
+				sh.SMB.Access = domain.AccessSecure
+				sh.SMB.Users = writers
+			}
+		case SecurityPrivate:
+			users := map[string]string{}
+			for _, u := range s.SMBReadList {
+				users[u] = domain.PermRO
+			}
+			for _, u := range s.SMBWriteList {
+				users[u] = domain.PermRW // the write list wins, as in Samba
+			}
+			if len(users) == 0 {
+				return fail("it is private, and neither its read nor its write list names anyone")
+			}
+			sh.SMB.Access = domain.AccessPrivate
+			sh.SMB.Users = users
+		default:
+			if s.SMBSecurity == "" {
+				return fail("it has no shareSecurity setting; diskyard cannot guess who may use it")
+			}
+			return fail(fmt.Sprintf("its shareSecurity %q is not one diskyard understands (public, secure or private)", string(s.SMBSecurity)))
 		}
-		if len(writers) == 0 {
-			// Unraid's secure share with an empty write list: read only.
-			sh.SMB.Access = domain.AccessReadOnly
-		} else {
-			sh.SMB.Access = domain.AccessSecure
-			sh.SMB.Users = writers
-		}
-	case SecurityPrivate:
-		users := map[string]string{}
-		for _, u := range s.SMBReadList {
-			users[u] = domain.PermRO
-		}
-		for _, u := range s.SMBWriteList {
-			users[u] = domain.PermRW // the write list wins, as in Samba
-		}
-		if len(users) == 0 {
-			return fail("it is private, and neither its read nor its write list names anyone")
-		}
-		sh.SMB.Access = domain.AccessPrivate
-		sh.SMB.Users = users
-	default:
-		if s.SMBSecurity == "" {
-			return fail("it has no shareSecurity setting; diskyard cannot guess who may use it")
-		}
-		return fail(fmt.Sprintf("its shareSecurity %q is not one diskyard understands (public, secure or private)", string(s.SMBSecurity)))
-	}
-	for _, u := range slices.Concat(s.SMBReadList, s.SMBWriteList) {
-		if !knownUsers[u] {
-			warn("%s is not one of the config folder's share users; diskyard will not create them, so add them before importing", u)
+		for _, u := range slices.Concat(s.SMBReadList, s.SMBWriteList) {
+			if !knownUsers[u] {
+				warn("%s is not one of the config folder's share users; diskyard will not create them, so add them before importing", u)
+			}
 		}
 	}
 

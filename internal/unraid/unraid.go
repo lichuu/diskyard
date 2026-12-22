@@ -186,22 +186,31 @@ func Read(dir string) (Config, error) {
 	cfg.Users = users
 
 	// shares/*.cfg holds each share.
-	matches, err := filepath.Glob(filepath.Join(dir, "shares", "*.cfg"))
-	if err != nil {
+	var names []string
+	shares, err := root.OpenFile("shares", os.O_RDONLY|syscall.O_DIRECTORY, 0)
+	if err == nil {
+		names, err = shares.Readdirnames(-1)
+		shares.Close()
+	}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		note("the shares folder could not be listed: %v", err)
 	}
-	sort.Strings(matches)
-	for _, m := range matches {
-		text, err := readFile(root, filepath.Join("shares", filepath.Base(m)))
+	sort.Strings(names)
+	for _, name := range names {
+		if !strings.HasSuffix(name, ".cfg") {
+			continue
+		}
+		rel := filepath.Join("shares", name)
+		text, err := readFile(root, rel)
 		if err != nil {
-			note("%s could not be read: %v", filepath.Base(m), err)
+			note("%s could not be read: %v", name, err)
 			continue
 		}
 		k, problems := parseCfg(string(text))
 		for _, p := range problems {
-			note("%s: %s", filepath.Base(m), p)
+			note("%s: %s", name, p)
 		}
-		cfg.Shares = append(cfg.Shares, shareFromCfg(m, k))
+		cfg.Shares = append(cfg.Shares, shareFromCfg(filepath.Join(dir, rel), k))
 	}
 
 	sort.Slice(cfg.Shares, func(i, j int) bool { return cfg.Shares[i].Name < cfg.Shares[j].Name })
@@ -424,7 +433,10 @@ func readSMBPasswd(root *os.Root, name string) (map[string]SMBPasswdEntry, error
 	}
 	out := map[string]SMBPasswdEntry{}
 	for _, e := range ParseSMBPasswd(string(text)) {
-		out[e.Name] = e
+		// The importer uses the first matching line, even if its hash is invalid.
+		if _, exists := out[e.Name]; !exists {
+			out[e.Name] = e
+		}
 	}
 	return out, nil
 }

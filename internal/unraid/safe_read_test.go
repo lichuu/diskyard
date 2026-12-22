@@ -48,3 +48,54 @@ func TestReadRefusesLinksOutPipesAndNeverQuotesLines(t *testing.T) {
 		t.Error("ReadSMBPasswd followed a link out of the folder")
 	}
 }
+
+func TestReadLiteralConfigFolder(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "config [backup]")
+	shares := filepath.Join(dir, "shares")
+	if err := os.MkdirAll(shares, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(shares, "films.cfg")
+	if err := os.WriteFile(file, []byte("shareExport=e\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Read(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Shares) != 1 || cfg.Shares[0].File != file || cfg.Shares[0].SMBExport != Exported {
+		t.Fatalf("read %q: %+v", dir, cfg)
+	}
+}
+
+func TestReadReportsInvalidSharesFolder(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "shares"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Read(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(cfg.Notes, "\n"), "shares folder could not be listed") {
+		t.Errorf("expected a folder error, got %+v", cfg)
+	}
+}
+
+func TestReadPreviewsFirstSMBPasswordEntry(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "passwd"), []byte("ann:x:1000:100::/home/ann:/bin/false\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const entries = "ann:1000:X:invalid:\nann:1000:X:0123456789abcdef0123456789abcdef:\n"
+	if err := os.WriteFile(filepath.Join(dir, "smbpasswd"), []byte(entries), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Read(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Users) != 1 || cfg.Users[0].HasSMBPassword || !strings.Contains(strings.Join(cfg.Notes, "\n"), "a password must be set") {
+		t.Errorf("preview should reflect the first entry used during import: %+v", cfg)
+	}
+}

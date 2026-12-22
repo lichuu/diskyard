@@ -378,3 +378,30 @@ func TestMappedNFSExportOptions(t *testing.T) {
 		}
 	}
 }
+
+func TestMapNFSOnlyDoesNotRequireSMBPermissions(t *testing.T) {
+	for _, security := range []Security{"", SecurityPrivate, "unknown"} {
+		s := Share{Name: "archive", SMBExport: NotExported, SMBSecurity: security,
+			NFSExport: Exported, NFSSecurity: NFSSecure}
+		imp := Map(Config{Shares: []Share{s}}, "").Shares[0]
+		if imp.Unsupported != "" || imp.Share.SMB.Enabled || !imp.Share.NFS.Enabled ||
+			len(imp.Share.NFS.Clients) != 1 || !imp.Share.NFS.Clients[0].ReadOnly {
+			t.Errorf("NFS-only with shareSecurity %q: %+v", security, imp)
+		}
+		s.SMBExport = Exported
+		if imp := Map(Config{Shares: []Share{s}}, "").Shares[0]; imp.Unsupported == "" {
+			t.Errorf("SMB export accepted without usable permissions: %+v", imp)
+		}
+	}
+}
+
+func TestMapCacheOnlyRequiresOnePoolName(t *testing.T) {
+	for _, pool := range []string{".", "..", "fast/nested", "/fast", "fast/../other"} {
+		s := Share{Name: "archive", SMBExport: Exported, SMBSecurity: SecurityPublic,
+			UseCache: CacheOnly, CachePool: pool}
+		imp := Map(Config{Shares: []Share{s}}, "").Shares[0]
+		if imp.Unsupported == "" || imp.Share.Path != "" {
+			t.Errorf("cache pool %q mapped to %+v", pool, imp)
+		}
+	}
+}
