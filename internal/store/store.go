@@ -561,7 +561,7 @@ func (s *Store) ListJobs(ctx context.Context) ([]domain.Job, error) {
 		if run, err := s.LatestJobRun(ctx, out[i].ID); err == nil {
 			out[i].LastRun = &run
 		}
-		if run, err := s.latestJobRunWithStatus(ctx, out[i].ID, "ok"); err == nil {
+		if run, err := s.LatestSuccessfulJobRun(ctx, out[i].ID); err == nil {
 			out[i].LastSuccess = &run
 		}
 	}
@@ -586,7 +586,7 @@ func (s *Store) GetJob(ctx context.Context, id string) (domain.Job, error) {
 	if run, err := s.LatestJobRun(ctx, j.ID); err == nil {
 		j.LastRun = &run
 	}
-	if run, err := s.latestJobRunWithStatus(ctx, j.ID, "ok"); err == nil {
+	if run, err := s.LatestSuccessfulJobRun(ctx, j.ID); err == nil {
 		j.LastSuccess = &run
 	}
 	return j, nil
@@ -594,28 +594,36 @@ func (s *Store) GetJob(ctx context.Context, id string) (domain.Job, error) {
 
 // JobsFingerprint changes whenever a job is added, changed or removed.
 func (s *Store) JobsFingerprint(ctx context.Context) (string, error) {
-	var n int
-	var latest string
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(MAX(updated_at), '') FROM jobs`).Scan(&n, &latest)
-	return fmt.Sprintf("%d/%s", n, latest), err
+	// A single future timestamp (for example after a clock correction)
+	// must not hide schedule changes to every other job.
+	var fingerprint string
+	err := s.db.QueryRowContext(ctx, `SELECT json_group_array(json_array(id, updated_at, enabled, schedule))
+		FROM (SELECT id, updated_at, enabled, schedule FROM jobs ORDER BY id)`).Scan(&fingerprint)
+	return fingerprint, err
 }
 
-// PruneJobRuns keeps the newest keep finished runs of a job and every run
-// still in progress.
+// UTC run times use RFC3339Nano, whose fractions vary in length. Strip
+// the final Z before sorting so .1Z precedes .100000001Z. Row IDs break
+// ties when two runs start on the same clock tick.
+const newestRunFirst = "rtrim(r.started_at, 'Z') DESC, r.rowid DESC"
+
+// PruneJobRuns keeps the newest keep runs and never removes an active run.
 func (s *Store) PruneJobRuns(ctx context.Context, jobID string, keep int) error {
 	_, err := s.db.ExecContext(ctx,
 		`DELETE FROM job_runs WHERE job_id = ? AND status != 'running' AND id NOT IN (
-		   SELECT id FROM job_runs WHERE job_id = ? ORDER BY started_at DESC LIMIT ?)`,
+		   SELECT id FROM job_runs r WHERE job_id = ? ORDER BY `+newestRunFirst+` LIMIT ?)`,
 		jobID, jobID, keep)
 	return err
 }
 
-func (s *Store) latestJobRunWithStatus(ctx context.Context, jobID, status string) (domain.JobRun, error) {
+// LatestSuccessfulJobRun returns the most recent retained success of the
+// job itself. Restoring a file says nothing about its backup source.
+func (s *Store) LatestSuccessfulJobRun(ctx context.Context, jobID string) (domain.JobRun, error) {
 	var r domain.JobRun
 	var fin sql.NullString
 	err := s.db.QueryRowContext(ctx,
 		`SELECT id, job_id, kind, trigger, status, summary, started_at, finished_at, duration_ms
-		 FROM job_runs WHERE job_id = ? AND status = ? AND kind != ? ORDER BY started_at DESC LIMIT 1`, jobID, status, domain.RunKindBackupRestore,
+		 FROM job_runs r WHERE job_id = ? AND status = 'ok' AND kind != ? ORDER BY `+newestRunFirst+` LIMIT 1`, jobID, domain.RunKindBackupRestore,
 	).Scan(&r.ID, &r.JobID, &r.Kind, &r.Trigger, &r.Status, &r.Summary, &r.StartedAt, &fin, &r.DurationMs)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.JobRun{}, ErrNotFound
@@ -787,9 +795,11 @@ func (s *Store) InsertJobRun(ctx context.Context, r domain.JobRun) error {
 	return err
 }
 
+// FinishJobRun leaves a terminal result alone if shutdown or another
+// process has already marked the run interrupted.
 func (s *Store) FinishJobRun(ctx context.Context, id, status, summary, logText string, durationMs int64) error {
 	_, err := s.db.ExecContext(ctx,
-		`UPDATE job_runs SET status=?, summary=?, log_text=?, finished_at=?, duration_ms=? WHERE id=?`,
+		`UPDATE job_runs SET status=?, summary=?, log_text=?, finished_at=?, duration_ms=? WHERE id=? AND status='running'`,
 		status, summary, logText, nowUTC(), durationMs, id,
 	)
 	return err
@@ -803,7 +813,7 @@ func (s *Store) LatestJobRun(ctx context.Context, jobID string) (domain.JobRun, 
 	var fin sql.NullString
 	err := s.db.QueryRowContext(ctx,
 		`SELECT id, job_id, kind, trigger, status, summary, started_at, finished_at, duration_ms
-		 FROM job_runs WHERE job_id = ? AND kind != ? ORDER BY started_at DESC LIMIT 1`, jobID, domain.RunKindBackupRestore,
+		 FROM job_runs r WHERE job_id = ? AND kind != ? ORDER BY `+newestRunFirst+` LIMIT 1`, jobID, domain.RunKindBackupRestore,
 	).Scan(&r.ID, &r.JobID, &r.Kind, &r.Trigger, &r.Status, &r.Summary, &r.StartedAt, &fin, &r.DurationMs)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.JobRun{}, ErrNotFound
@@ -825,12 +835,12 @@ func (s *Store) ListJobRuns(ctx context.Context, jobID string, limit int) ([]dom
 		rows, err = s.db.QueryContext(ctx,
 			`SELECT r.id, r.job_id, j.name, r.kind, r.trigger, r.status, r.summary, r.started_at, COALESCE(r.finished_at,''), r.duration_ms
 			 FROM job_runs r LEFT JOIN jobs j ON j.id = r.job_id
-			 WHERE r.job_id = ? ORDER BY r.started_at DESC LIMIT ?`, jobID, limit)
+			 WHERE r.job_id = ? ORDER BY `+newestRunFirst+` LIMIT ?`, jobID, limit)
 	} else {
 		rows, err = s.db.QueryContext(ctx,
 			`SELECT r.id, r.job_id, COALESCE(j.name,''), r.kind, r.trigger, r.status, r.summary, r.started_at, COALESCE(r.finished_at,''), r.duration_ms
 			 FROM job_runs r LEFT JOIN jobs j ON j.id = r.job_id
-			 ORDER BY r.started_at DESC LIMIT ?`, limit)
+			 ORDER BY `+newestRunFirst+` LIMIT ?`, limit)
 	}
 	if err != nil {
 		return nil, err

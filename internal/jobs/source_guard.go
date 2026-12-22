@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -89,26 +90,49 @@ func loadSourceRecords(ctx context.Context, st *store.Store, jobID string) (sour
 		if err := json.Unmarshal([]byte(raw), &recs); err != nil {
 			return nil, fmt.Errorf("cannot read what this job's folders looked like at its last run: %w", err)
 		}
+		if recs == nil {
+			return nil, errors.New("cannot read what this job's folders looked like at its last run: expected a folder map")
+		}
 	}
 	return recs, nil
 }
 
-// ranBefore reports whether the job has a successful run on record.
-func ranBefore(ctx context.Context, st *store.Store, jobID string) bool {
+// Older jobs have no folder records. Save the evidence of a prior
+// success before repeated refusals can push it out of retained history.
+// No mount identity can be inferred from the old run.
+func rememberPriorSuccess(ctx context.Context, st *store.Store, jobID string, states []domain.SourceState, recs sourceRecords) error {
 	if st == nil || jobID == "" {
-		return false
+		return nil
 	}
-	runs, err := st.ListJobRuns(ctx, jobID, 500)
-	if err != nil {
-		// Unknown history counts as history: an empty folder is refused.
-		return true
-	}
-	for _, r := range runs {
-		if r.Status == "ok" {
-			return true
+	var missing []string
+	for _, s := range states {
+		// Preserve existing records, including sources known to have
+		// always been empty. A pull may also target a new folder.
+		if _, known := recs[s.Path]; !known && (len(recs) == 0 || s.Empty) {
+			missing = append(missing, s.Path)
 		}
 	}
-	return false
+	if len(missing) == 0 {
+		return nil
+	}
+	_, err := st.LatestSuccessfulJobRun(ctx, jobID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("cannot check this job's previous runs: %w", err)
+	}
+	for _, path := range missing {
+		recs[path] = sourceRecord{HadData: true}
+	}
+	raw, err := json.Marshal(recs)
+	if err != nil {
+		return err
+	}
+	if err := st.SetMetaFlag(ctx, sourceGuardKeyPrefix+jobID, string(raw)); err != nil {
+		return fmt.Errorf("cannot preserve this job's earlier folder history: %w", err)
+	}
+	return nil
 }
 
 // checkSources inspects each path through the host and applies the rules
@@ -132,21 +156,11 @@ func judgeSources(ctx context.Context, st *store.Store, jobID string, states []d
 	if err != nil {
 		return nil, err
 	}
-	history := -1 // unknown until needed
-	hadData := func(p string) bool {
-		if r, ok := recs[p]; ok {
-			return r.HadData
-		}
-		if history < 0 {
-			history = 0
-			if ranBefore(ctx, st, jobID) {
-				history = 1
-			}
-		}
-		return history == 1
+	if err := rememberPriorSuccess(ctx, st, jobID, states, recs); err != nil {
+		return nil, err
 	}
 	for _, s := range states {
-		if err := judgeSource(s, recs, hadData, opt); err != nil {
+		if err := judgeSource(s, recs, opt); err != nil {
 			return nil, err
 		}
 		if logOut != nil {
@@ -166,7 +180,7 @@ func judgeSources(ctx context.Context, st *store.Store, jobID string, states []d
 	return &sourceGuard{store: st, jobID: jobID, states: states}, nil
 }
 
-func judgeSource(s domain.SourceState, recs sourceRecords, hadData func(string) bool, opt guardOptions) error {
+func judgeSource(s domain.SourceState, recs sourceRecords, opt guardOptions) error {
 	refuse := func(format string, a ...any) error {
 		return fmt.Errorf("%s. %s", fmt.Sprintf(format, a...), opt.nothingDone)
 	}
@@ -215,7 +229,7 @@ func judgeSource(s domain.SourceState, recs sourceRecords, hadData func(string) 
 		if opt.emptyAlwaysRefused != "" {
 			return refuse("The %s folder %s is empty: %s. If its disk or pool is not mounted, mount it", opt.role, s.Path, opt.emptyAlwaysRefused)
 		}
-		if hadData(s.Path) {
+		if rec.HadData {
 			return refuse("The %s folder %s is empty, but it held data at this job's earlier runs. If its disk or pool is not mounted, mount it, then run the job again. If it is meant to be empty now, put a file in it", opt.role, s.Path)
 		}
 	}
@@ -235,12 +249,14 @@ func (g *sourceGuard) succeeded(ctx context.Context, logOut io.Writer) {
 	}
 	recs, err := loadSourceRecords(ctx, g.store, g.jobID)
 	if err != nil {
-		recs = sourceRecords{}
+		if logOut != nil {
+			_, _ = fmt.Fprintf(logOut, "warning: could not update folder records: %v\n", err)
+		}
+		return
 	}
 	for _, s := range g.states {
-		if !s.Exists {
-			continue
-		}
+		// A pull can create its destination. Inspection already identified
+		// the containing mount, even if the folder did not yet exist.
 		prev := recs[s.Path]
 		fsType := s.FSType
 		if fsType == "" {
@@ -254,7 +270,7 @@ func (g *sourceGuard) succeeded(ctx context.Context, logOut io.Writer) {
 			MountPoint:    s.MountPoint,
 			FSType:        fsType,
 			MountIdentity: mountID,
-			HadData:       !s.Empty || prev.HadData,
+			HadData:       (s.Exists && !s.Empty) || prev.HadData,
 		}
 	}
 	raw, _ := json.Marshal(recs)

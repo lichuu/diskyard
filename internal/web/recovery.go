@@ -642,7 +642,18 @@ func (s *Server) shareBackupReadiness(ctx context.Context, sh domain.Share, rest
 			}
 			return cur
 		}
-		if cur == nil || cur.run == nil || (cur.status != "failed" && (cand.status == "failed" || newerTimestamp(cand.at(), cur.at()))) {
+		if cur == nil || cur.run == nil {
+			return &cand
+		}
+		// Failures take precedence. Within the same priority, report
+		// the newest attempt regardless of the order of the jobs.
+		if (cand.status == "failed") != (cur.status == "failed") {
+			if cand.status == "failed" {
+				return &cand
+			}
+			return cur
+		}
+		if newerTimestamp(cand.at(), cur.at()) {
 			return &cand
 		}
 		return cur

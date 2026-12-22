@@ -452,3 +452,17 @@ func TestRunOutputIsStoredWhileItRunsAndCapped(t *testing.T) {
 		t.Fatalf("final log: %d bytes", len(text))
 	}
 }
+
+func TestInterruptedRunAfterClockRollbackHasNonnegativeDuration(t *testing.T) {
+	env := newRestartEnv(t)
+	j := env.job(t, domain.Job{ID: "clock", Kind: "test.block"})
+	started := time.Now().UTC().Add(time.Hour).Format(time.RFC3339Nano)
+	if err := env.st.InsertJobRun(t.Context(), domain.JobRun{ID: "future", JobID: j.ID, Kind: j.Kind, StartedAt: started, Status: "running"}); err != nil {
+		t.Fatal(err)
+	}
+	env.engine(t)
+	run, err := env.st.LatestJobRun(t.Context(), j.ID)
+	if err != nil || run.Status != "failed" || run.DurationMs != 0 {
+		t.Fatalf("interrupted run after clock rollback = %+v, err %v", run, err)
+	}
+}

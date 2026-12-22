@@ -92,7 +92,7 @@ func (s *Store) ClaimJobRun(ctx context.Context, r domain.JobRun, owner RunOwner
 func (s *Store) RunningJobRuns(ctx context.Context, jobID string) ([]RunningRun, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id, job_id, kind, started_at, owner, owner_pid, COALESCE(heartbeat_at, '')
-		 FROM job_runs WHERE status = 'running' AND (? = '' OR job_id = ?) ORDER BY started_at`, jobID, jobID)
+		 FROM job_runs WHERE status = 'running' AND (? = '' OR job_id = ?) ORDER BY rtrim(started_at, 'Z'), rowid`, jobID, jobID)
 	if err != nil {
 		return nil, err
 	}
@@ -121,10 +121,20 @@ func (s *Store) SaveRunProgress(ctx context.Context, id, logText string) error {
 // failed, with summary, and adds note to its log. It reports false when the
 // run had already ended.
 func (s *Store) InterruptJobRun(ctx context.Context, id, summary, note string, durationMs int64) (bool, error) {
+	return s.interruptJobRun(ctx, id, summary, note, durationMs, nil)
+}
+
+// InterruptAbandonedJobRun closes a run only if its heartbeat is still the
+// one the watchdog inspected. A worker may have resumed in the meantime.
+func (s *Store) InterruptAbandonedJobRun(ctx context.Context, r RunningRun, summary, note string, durationMs int64) (bool, error) {
+	return s.interruptJobRun(ctx, r.ID, summary, note, durationMs, &r.HeartbeatAt)
+}
+
+func (s *Store) interruptJobRun(ctx context.Context, id, summary, note string, durationMs int64, heartbeat *string) (bool, error) {
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE job_runs SET status = 'failed', summary = ?, log_text = log_text || ?, finished_at = ?, duration_ms = ?
-		 WHERE id = ? AND status = 'running'`,
-		summary, note, nowUTC(), durationMs, id)
+		 WHERE id = ? AND status = 'running' AND (? IS NULL OR COALESCE(heartbeat_at, '') = ?)`,
+		summary, note, nowUTC(), durationMs, id, heartbeat, heartbeat)
 	if err != nil {
 		return false, err
 	}

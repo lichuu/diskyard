@@ -402,3 +402,57 @@ func TestBackupRefusesDifferentMountCoveringExistingData(t *testing.T) {
 	})
 	mustRefuse(t, eng, st, "docs", "different filesystem is mounted")
 }
+
+func TestSourceGuardUsesAllRetainedJobRunsButNotRestores(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		kind     string
+		failures int
+	}{
+		{"success beyond first page", "backup.restic", 55},
+		{"restore only", domain.RunKindBackupRestore, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eng, st, host, _ := newTestJobsEnv(t)
+			mediaBackup(t, eng, st, "docs")
+			for i := 0; i <= tc.failures; i++ {
+				r := domain.JobRun{ID: fmt.Sprintf("r-%d", i), JobID: "docs", Kind: "backup.restic", Status: "failed",
+					StartedAt: fmt.Sprintf("2026-01-01T00:%02d:00Z", i)}
+				if i == 0 {
+					r.Kind, r.Status = tc.kind, "ok"
+				}
+				if err := st.InsertJobRun(t.Context(), r); err != nil {
+					t.Fatal(err)
+				}
+			}
+			host.SetSourceState("/srv/media", emptied)
+			if tc.kind == domain.RunKindBackupRestore {
+				mustRunOK(t, eng, st, "docs")
+			} else {
+				mustRefuse(t, eng, st, "docs", "is empty")
+				if got := resticSnaps(t, host, "docs"); got != 0 {
+					t.Fatalf("empty source produced %d snapshots", got)
+				}
+				// Repeated refusals eventually evict even the oldest success.
+				// That cannot turn this folder into a new, empty source.
+				if err := st.PruneJobRuns(t.Context(), "docs", 1); err != nil {
+					t.Fatal(err)
+				}
+				mustRefuse(t, eng, st, "docs", "is empty")
+			}
+		})
+	}
+}
+
+func TestSourceGuardPartialHistoryProtectsUnrecordedEmptySource(t *testing.T) {
+	eng, st, host, _ := newTestJobsEnv(t)
+	mediaBackup(t, eng, st, "docs")
+	if err := st.SetMetaFlag(t.Context(), "source-guard:docs", `{"/srv/other":{"mountPoint":"/srv/other","hadData":true}}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.InsertJobRun(t.Context(), domain.JobRun{ID: "older", JobID: "docs", Kind: "backup.restic", Status: "ok", StartedAt: "2026-01-01T00:00:00Z"}); err != nil {
+		t.Fatal(err)
+	}
+	host.SetSourceState("/srv/media", emptied)
+	mustRefuse(t, eng, st, "docs", "is empty")
+}

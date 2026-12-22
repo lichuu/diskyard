@@ -786,3 +786,61 @@ func TestPullSSHRefusesAMissingDestinationDiskOrAnEmptyRemote(t *testing.T) {
 		t.Fatal("rsync --delete ran from an empty remote folder")
 	}
 }
+
+func TestPullRemembersNewDestinationMountAfterFirstSuccess(t *testing.T) {
+	root := t.TempDir()
+	st := openPullTestStore(t, []string{root})
+	dest := filepath.Join(root, "nas")
+	host := driver.NewMock()
+	host.SetSourceState(dest, domain.SourceState{MountPoint: root, FSType: "ext4", MountIdentity: "disk-a"})
+	var created, copied int
+	d := &pullSSHDriver{store: st, host: host, mkdirAll: func(string, os.FileMode) error {
+		created++
+		return nil
+	}, runCmd: func(context.Context, string, []string) ([]byte, []byte, error) {
+		copied++
+		return nil, nil, nil
+	}}
+	spec := mustSpecJSON(t, PullSSHSpec{SSHHost: "nas.local", RemotePath: "/srv/data", DestPath: dest})
+	if _, err := d.Run(t.Context(), "pull", spec, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range []domain.SourceState{
+		{MountPoint: "/"},
+		{Exists: true, IsDir: true, MountPoint: root, FSType: "ext4", MountIdentity: "disk-b"},
+	} {
+		host.SetSourceState(dest, state)
+		if _, err := d.Run(t.Context(), "pull", spec, nil); err == nil {
+			t.Errorf("second pull accepted %+v", state)
+		}
+	}
+	if created != 1 || copied != 1 {
+		t.Errorf("mkdir calls = %d, copies = %d, want one of each", created, copied)
+	}
+}
+
+func TestPullRefusesMissingLegacyDestination(t *testing.T) {
+	root := t.TempDir()
+	st := openPullTestStore(t, []string{root})
+	ctx := t.Context()
+	if err := st.UpsertJob(ctx, domain.Job{ID: "j", Kind: PullSSHKind, Name: "Pull"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.InsertJobRun(ctx, domain.JobRun{ID: "previous", JobID: "j", Kind: PullSSHKind, Status: "ok", StartedAt: "2026-01-01T00:00:00Z"}); err != nil {
+		t.Fatal(err)
+	}
+	opt := guardOptions{role: "destination", mayNotExist: true}
+	if _, err := judgeSources(ctx, st, "j", []domain.SourceState{{Path: filepath.Join(root, "lost")}}, opt, nil); err == nil {
+		t.Fatal("missing destination treated as new after previous successful pull")
+	}
+}
+
+func TestSourceGuardRejectsNullHistory(t *testing.T) {
+	st := openPullTestStore(t, nil)
+	if err := st.SetMetaFlag(t.Context(), sourceGuardKeyPrefix+"j", "null"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadSourceRecords(t.Context(), st, "j"); err == nil {
+		t.Fatal("null history leaves a nil map that cannot record the next successful run")
+	}
+}

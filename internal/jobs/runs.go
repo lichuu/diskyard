@@ -262,10 +262,10 @@ func (e *Engine) closeAbandoned(ctx context.Context, jobID string) bool {
 		}
 		var dur int64
 		if t, err := time.Parse(time.RFC3339Nano, r.StartedAt); err == nil {
-			dur = now.Sub(t).Milliseconds()
+			dur = max(0, now.Sub(t).Milliseconds())
 		}
 		note := fmt.Sprintf("\n[%s] %s\n", now.UTC().Format(time.RFC3339), summaryLost)
-		if ok, _ := e.store.InterruptJobRun(ctx, r.ID, summaryLost, note, dur); ok {
+		if ok, _ := e.store.InterruptAbandonedJobRun(ctx, r, summaryLost, note, dur); ok {
 			closed = true
 		}
 	}

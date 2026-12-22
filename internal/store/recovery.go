@@ -259,7 +259,7 @@ func (s *Store) ExportConfigBundle(ctx context.Context) (ConfigBundle, error) {
 		return ConfigBundle{}, err
 	}
 	for i := range jobs {
-		jobs[i].LastRun = nil
+		jobs[i].LastRun, jobs[i].LastSuccess = nil, nil
 	}
 	routes, err := s.ListAlertRoutes(ctx)
 	if err != nil {

@@ -839,6 +839,18 @@ func TestRecoveryReadinessRejectsFalsePositiveClaims(t *testing.T) {
 		t.Fatalf("verify after latest covering backup to same repo should protect, got %+v", got)
 	}
 
+	// When both backups fail, the most recent failure should be shown,
+	// even if its job comes second alphabetically.
+	insertRun("j-b-multi-1", "backup.restic", "failed", "older failure",
+		base.Add(90*time.Second).Format(time.RFC3339Nano),
+		base.Add(91*time.Second).Format(time.RFC3339Nano))
+	latest := base.Add(95 * time.Second).Format(time.RFC3339Nano)
+	insertRun("j-b-multi-2", "backup.restic", "failed", "newer failure",
+		base.Add(94*time.Second).Format(time.RFC3339Nano), latest)
+	if got := shareStatus("multi"); got.LastBackupStatus != "failed" || got.LastBackupAt != latest {
+		t.Fatalf("wanted the latest failed backup at %s, got %+v", latest, got)
+	}
+
 	// 5. Unrelated repo paths, shareId+paths mismatch, traversal and sub/sibling paths.
 	createShare("target")
 	unrelated := createShare("unrelated")
