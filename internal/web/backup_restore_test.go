@@ -59,7 +59,7 @@ func TestBackupRestoreAPI(t *testing.T) {
 	if rec.Code != http.StatusOK || files.Path != "/srv/documents" || len(files.Files) == 0 || !files.Files[0].IsDir {
 		t.Fatalf("files: %d %s", rec.Code, rec.Body.String())
 	}
-	for _, bad := range []string{"srv", "/srv/../etc", "/srv/documents/notes.txt", "/nowhere"} {
+	for _, bad := range []string{"srv", "/srv/documents ", " ", "/srv/../etc", "/srv/documents/notes.txt", "/nowhere"} {
 		if rec := doJSON(h, "GET", base+"/a1b2c3d4/files?path="+url.QueryEscape(bad), nil, c, ""); rec.Code != http.StatusBadRequest {
 			t.Errorf("files %q: %d %s", bad, rec.Code, rec.Body.String())
 		}

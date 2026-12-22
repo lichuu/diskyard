@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"diskyard/internal/domain"
+	"diskyard/internal/driver"
 	"diskyard/internal/jobs"
 	"diskyard/internal/store"
 )
@@ -172,5 +173,37 @@ func TestRestoreRefusalsStartNothing(t *testing.T) {
 	}
 	if n := runCount(t, st, j.ID) + runCount(t, st, "snap1"); n != 0 {
 		t.Fatalf("a refused restore left %d run(s)", n)
+	}
+}
+
+type datedBackups struct{ *driver.MockHost }
+
+func (datedBackups) ListBackupSnapshots(context.Context, string, domain.RepoCredentials, string) ([]domain.BackupSnapshot, error) {
+	return []domain.BackupSnapshot{
+		{ID: "earliest", Time: "2026-12-20T15:30:00+02:00"},
+		{ID: "missing"},
+		{ID: "second", Time: "2026-12-20T14:30:00Z"},
+		{ID: "newest", Time: "2026-12-20T10:00:00-05:00"},
+		{ID: "fraction", Time: "2026-12-20T14:30:00.000000001Z"},
+		{ID: "malformed", Time: "unknown"},
+	}, nil
+}
+
+func TestBackupSnapshotsOrderedByInstant(t *testing.T) {
+	_, st, host, _ := newTestJobsEnv(t)
+	j := newBackupJob(t, st, "dated")
+	eng := jobs.NewEngine(st, datedBackups{host}, nil)
+	got, err := eng.BackupSnapshots(t.Context(), j.ID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"newest", "fraction", "second", "earliest", "missing", "malformed"}
+	if len(got) != len(want) {
+		t.Fatalf("missing snapshots: %v", got)
+	}
+	for i, id := range want {
+		if got[i].ID != id {
+			t.Fatalf("expected snapshot %d to be %q, got %+v", i, id, got)
+		}
 	}
 }

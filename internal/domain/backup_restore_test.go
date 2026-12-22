@@ -15,6 +15,12 @@ func TestResolveBackupRestore(t *testing.T) {
 		want  BackupRestoreRequest
 		err   string
 	}{
+		{name: "confirmed overwrite preserves exact filename", paths: one, opt: BackupRestoreOptions{Path: "/srv/docs/notes ", InPlace: true, ConfirmOverwrite: true},
+			want: BackupRestoreRequest{Path: "/srv/docs/notes ", TargetDir: "/srv/docs", InPlace: true}},
+		{name: "trailing spaces in destination", paths: one, opt: BackupRestoreOptions{TargetDir: "/srv/restored "},
+			want: BackupRestoreRequest{Path: "/srv/docs", TargetDir: "/srv/restored "}},
+		{name: "whitespace is not a whole snapshot", paths: one, opt: BackupRestoreOptions{Path: "  ", InPlace: true, ConfirmOverwrite: true}, err: "clean absolute"},
+		{name: "trailing control in filename", paths: one, opt: BackupRestoreOptions{Path: "/srv/docs/notes\n"}, err: "control"},
 		{name: "a file beside the original", paths: one, opt: BackupRestoreOptions{Path: "/srv/docs/a/b.txt"},
 			want: BackupRestoreRequest{Path: "/srv/docs/a/b.txt", TargetDir: "/srv/docs/a"}},
 		{name: "the whole snapshot of one folder is that folder", paths: one,

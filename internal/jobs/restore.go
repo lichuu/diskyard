@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"time"
 
 	"diskyard/internal/domain"
 )
@@ -67,7 +68,13 @@ func (e *Engine) BackupSnapshots(ctx context.Context, jobID, engine string) ([]d
 	if err != nil {
 		return nil, err
 	}
-	sort.SliceStable(list, func(i, k int) bool { return list[i].Time > list[k].Time })
+	// Restic and Rustic can mix offsets and fractional precision. Parse once
+	// and leave undated entries at the end in repository order.
+	times := make(map[string]time.Time, len(list))
+	for _, snap := range list {
+		times[snap.Time], _ = parseBackupTimestamp(snap.Time)
+	}
+	sort.SliceStable(list, func(i, k int) bool { return times[list[i].Time].After(times[list[k].Time]) })
 	return list, nil
 }
 

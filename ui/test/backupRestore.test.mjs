@@ -71,3 +71,10 @@ test('over the original only when confirmed, and never for several folders at on
     body: { path: '/srv/docs', inPlace: true, confirmOverwrite: true },
   });
 });
+
+test('restore sends the exact folder shown, including a trailing space', () => {
+  const choice = { path: '/srv/docs/notes ', mode: 'new', targetDir: '/srv/restore ', confirmed: false };
+  assert.match(describeRestore(choice, one), /in \/srv\/restore \./);
+  assert.deepEqual(buildRestoreBody(choice, one), { ok: true, body: { path: choice.path, targetDir: choice.targetDir } });
+  assert.equal(buildRestoreBody({ ...choice, targetDir: '  ' }, one).ok, false);
+});

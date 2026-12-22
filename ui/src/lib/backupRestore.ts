@@ -107,7 +107,7 @@ export function buildRestoreBody(
   snap: BackupSnapshotLike,
 ): { ok: true; body: RestoreBody } | { ok: false; error: string } {
   const path = effectivePath(choice, snap);
-  const target = choice.targetDir.trim();
+  const target = choice.targetDir;
   if (choice.mode === 'inplace') {
     if (!path) {
       return { ok: false, error: 'This snapshot holds several folders. Restore them over the originals one at a time.' };
@@ -137,8 +137,8 @@ export function describeRestore(choice: RestoreChoice, snap: BackupSnapshotLike)
     if (!path) return 'A snapshot of several folders cannot be restored over the originals in one go.';
     return `${what} replaces ${path}. The current version is kept beside it as "${baseName(path)}.before-restore-…".`;
   }
-  const target = choice.targetDir.trim() ? cleanPath(choice.targetDir) : path ? parentPath(path) : '';
+  const target = choice.targetDir ? cleanPath(choice.targetDir) : path ? parentPath(path) : '';
   if (!target) return `Choose a folder to restore ${what} into.`;
-  const beside = !choice.targetDir.trim() ? ' (beside the original)' : '';
+  const beside = !choice.targetDir ? ' (beside the original)' : '';
   return `${what} goes into a new folder "diskyard-restore-…" in ${target}${beside}. Nothing is overwritten.`;
 }

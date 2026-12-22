@@ -88,7 +88,7 @@ func (s *Server) registerSnapshotFileOps(api huma.API) {
 		if err != nil {
 			return nil, huma.Error500InternalServerError(err.Error())
 		}
-		destDir := strings.TrimSpace(in.Body.TargetDir)
+		destDir := in.Body.TargetDir
 		if destDir == "" {
 			destDir = sh.Path
 		} else {

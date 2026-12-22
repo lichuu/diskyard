@@ -98,7 +98,7 @@ func (s *Server) registerBackupRestoreOps(api huma.API) {
 		if _, err := requireScope(ctx, "admin"); err != nil {
 			return nil, err
 		}
-		dir := strings.TrimSpace(in.Path)
+		dir := in.Path
 		if dir == "" {
 			dir = "/"
 		}

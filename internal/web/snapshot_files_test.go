@@ -153,6 +153,13 @@ func TestSnapshotFilesPermWarningsAndQuotaEndpoints(t *testing.T) {
 		t.Fatalf("unexpected restore response: %+v err=%v", restoreResp, err)
 	}
 
+	rec = doJSON(h, http.MethodPost, "/api/v1/shares/media/snapshots/daily-1/restore", map[string]string{
+		"path": "Photos/vacation.jpg", "targetDir": "/srv/photos ",
+	}, nil, rwTok)
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &restoreResp) != nil || !strings.HasPrefix(restoreResp.RestoredPath, "/srv/photos /") {
+		t.Errorf("restore changed the chosen destination: %d %s", rec.Code, rec.Body.String())
+	}
+
 	// 4. GET /perm-warnings detects conflict on pub-backups (0750) and returns empty for media.
 	rec = doJSON(h, http.MethodGet, "/api/v1/shares/pub-backups/perm-warnings", nil, nil, roTok)
 	if rec.Code != http.StatusOK {
@@ -175,6 +182,12 @@ func TestSnapshotFilesPermWarningsAndQuotaEndpoints(t *testing.T) {
 	}
 
 	// 5. POST /quota enforces shares:write scope, validates backend/quotaGb, succeeds with {ok: true}.
+	for _, body := range []map[string]any{{"backend": "zfs"}, {"backend": "zfs", "quotaGb": nil}} {
+		rec = doJSON(h, http.MethodPost, "/api/v1/shares/media/quota", body, nil, rwTok)
+		if rec.Code < 400 || rec.Code >= 500 {
+			t.Errorf("implicit quota removal accepted for %v: %d %s", body, rec.Code, rec.Body.String())
+		}
+	}
 	rec = doJSON(h, http.MethodPost, "/api/v1/shares/media/quota", map[string]any{"backend": "zfs", "quotaGb": 100}, nil, roTok)
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 for read-only key on quota, got %d", rec.Code)

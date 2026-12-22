@@ -82,7 +82,8 @@ var ErrOverwriteNotConfirmed = errors.New("restoring over the original overwrite
 // in-place restore that was not confirmed, and anything it cannot express
 // safely.
 func ResolveBackupRestore(repo, snapshotID string, snapPaths []string, opt BackupRestoreOptions) (BackupRestoreRequest, error) {
-	req := BackupRestoreRequest{Repo: repo, SnapshotID: snapshotID, Path: strings.TrimSpace(opt.Path), TargetDir: strings.TrimSpace(opt.TargetDir), InPlace: opt.InPlace, Engine: opt.Engine}
+	// Spaces are part of the filename. Only an empty path selects the whole backup.
+	req := BackupRestoreRequest{Repo: repo, SnapshotID: snapshotID, Path: opt.Path, TargetDir: opt.TargetDir, InPlace: opt.InPlace, Engine: opt.Engine}
 	if err := ValidateBackupSnapshotID(snapshotID); err != nil {
 		return req, err
 	}
