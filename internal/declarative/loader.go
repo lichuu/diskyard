@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"unicode"
 
 	"diskyard/internal/domain"
 	"diskyard/internal/jobs"
@@ -101,24 +102,37 @@ func Parse(raw []byte) (DeclarativeFile, error) {
 }
 
 func decode(raw []byte) (DeclarativeFile, error) {
+	var decl DeclarativeFile
+	if err := decodeStrict(raw, &decl, ""); err != nil {
+		return DeclarativeFile{}, err
+	}
+	return decl, nil
+}
+
+// DecodeShareJSON strictly decodes one share into a *domain.Share or a
+// pointer to a struct embedding it. Callers validate the resulting share.
+func DecodeShareJSON(raw []byte, dst any) error {
+	return decodeStrict(raw, dst, ".shares")
+}
+
+func decodeStrict(raw []byte, dst any, path string) error {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 
-	var decl DeclarativeFile
-	if err := dec.Decode(&decl); err != nil {
-		return DeclarativeFile{}, fmt.Errorf("parse JSON: %w", err)
+	if err := dec.Decode(dst); err != nil {
+		return fmt.Errorf("parse JSON: %w", err)
 	}
 	// Ensure no trailing non-whitespace tokens follow the root object.
 	var trailing any
 	if err := dec.Decode(&trailing); err != io.EOF {
-		return DeclarativeFile{}, errors.New("unexpected trailing data after JSON object")
+		return errors.New("unexpected trailing data after JSON object")
 	}
 	keys := json.NewDecoder(bytes.NewReader(raw))
 	keys.UseNumber()
-	if err := checkJSONFields(keys, ""); err != nil {
-		return DeclarativeFile{}, fmt.Errorf("parse JSON: %w", err)
+	if err := checkJSONFields(keys, path); err != nil {
+		return fmt.Errorf("parse JSON: %w", err)
 	}
-	return decl, nil
+	return nil
 }
 
 // SMBConfig's custom unmarshaler lifts legacy options but does not inherit
@@ -127,10 +141,32 @@ var smbFields = func() map[string]bool {
 	fields := make(map[string]bool)
 	for _, f := range reflect.VisibleFields(reflect.TypeOf(domain.SMBConfig{})) {
 		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
-		fields[strings.ToLower(name)] = true
+		fields[foldJSONKey(name)] = true
 	}
 	return fields
 }()
+
+// Match encoding/json's case folding. Plain lowercasing misses long s (ſ)
+// as an alias for s and accepts dotted İ as an alias for i.
+func foldJSONKey(key string) string {
+	return strings.Map(func(r rune) rune {
+		if r > unicode.MaxASCII {
+			// SimpleFold cycles in increasing order. Pick the smallest rune.
+			for {
+				next := unicode.SimpleFold(r)
+				if next <= r {
+					r = next
+					break
+				}
+				r = next
+			}
+		}
+		if 'A' <= r && r <= 'Z' {
+			return r + ('a' - 'A')
+		}
+		return r
+	}, key)
+}
 
 // Inspect the original keys before trusting the decoded values. The JSON
 // decoder silently accepts repeated fields, so a second shares array could
@@ -151,7 +187,7 @@ func checkJSONFields(dec *json.Decoder, path string) error {
 			if err != nil {
 				return err
 			}
-			name := strings.ToLower(key.(string))
+			name := foldJSONKey(key.(string))
 			if seen[name] {
 				return fmt.Errorf("duplicate field %q", key)
 			}

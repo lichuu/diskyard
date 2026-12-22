@@ -8,6 +8,26 @@ import (
 	"diskyard/internal/domain"
 )
 
+// PreviewShare renders the proposed set without changing the saved list.
+// An edit may rename the share. Callers without IDs still preview by name.
+func PreviewShare(saved []domain.Share, proposed domain.Share) (smb, nfs string, err error) {
+	next := make([]domain.Share, 0, len(saved)+1)
+	for _, current := range saved {
+		if proposed.ID != "" && current.ID == proposed.ID {
+			continue
+		}
+		if proposed.ID == "" && strings.EqualFold(current.Name, proposed.Name) {
+			continue
+		}
+		next = append(next, current)
+	}
+	next = append(next, proposed)
+	if err := domain.ValidateShares(next); err != nil {
+		return "", "", err
+	}
+	return Samba(next), Exports(next), nil
+}
+
 // Samba generates the complete diskyard Samba include file.
 func Samba(shares []domain.Share) string {
 	var b strings.Builder

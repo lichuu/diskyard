@@ -821,30 +821,15 @@ func (s *Server) registerShareOps(api huma.API) {
 		if _, err := requireScope(ctx, "read"); err != nil {
 			return nil, err
 		}
-		if err := in.Body.Validate(); err != nil {
-			return nil, huma.Error400BadRequest(err.Error())
-		}
 		list, err := s.Store.ListShares(ctx)
 		if err != nil {
 			return nil, huma.Error500InternalServerError(err.Error())
 		}
-		replaced := false
-		for i := range list {
-			if strings.EqualFold(list[i].Name, in.Body.Name) {
-				list[i] = in.Body
-				replaced = true
-				break
-			}
-		}
-		if !replaced {
-			list = append(list, in.Body)
-		}
-		if err := domain.ValidateShares(list); err != nil {
+		out := &PreviewOut{}
+		out.Body.SMBText, out.Body.NFSText, err = render.PreviewShare(list, in.Body)
+		if err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
-		out := &PreviewOut{}
-		out.Body.SMBText = render.Samba(list)
-		out.Body.NFSText = render.Exports(list)
 		return out, nil
 	})
 

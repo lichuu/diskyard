@@ -224,3 +224,16 @@ func doJSON(h http.Handler, method, path string, body any, cookie *http.Cookie, 
 	h.ServeHTTP(rec, req)
 	return rec
 }
+
+func TestSharePreviewUsesIdentityOnRename(t *testing.T) {
+	srv, st, host, _, cookie := newRecoveryTestServer(t)
+	sh, _, err := st.SaveShare(t.Context(), host, domain.Share{Name: "media", Path: "/srv/media", SMB: domain.SMBConfig{Enabled: true, Access: domain.AccessPublic}}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sh.Name = "movies"
+	r := doJSON(srv.Handler(), http.MethodPost, "/api/v1/shares/preview", sh, cookie, "")
+	if r.Code != http.StatusOK || !strings.Contains(r.Body.String(), "[movies]") || strings.Contains(r.Body.String(), "[media]") {
+		t.Errorf("preview did not replace prior name: %d %s", r.Code, r.Body.String())
+	}
+}

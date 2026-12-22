@@ -576,6 +576,12 @@ func newShareEditCmd(opts *cliClientOpts) *cobra.Command {
 				if err != nil {
 					return err
 				}
+				if whole.ID != "" && whole.ID != sh.ID {
+					return fmt.Errorf("--from-json: share %q has a different ID, fetch it again before editing", sh.Name)
+				}
+				if whole.Revision != 0 && whole.Revision != sh.Revision {
+					return fmt.Errorf("--from-json: share %q is at revision %d, expected %d", sh.Name, sh.Revision, whole.Revision)
+				}
 				whole.ID, whole.Name, whole.Revision = sh.ID, sh.Name, sh.Revision
 				sh = whole
 			}
@@ -707,6 +713,9 @@ func parseUsersSpec(entries []string) (map[string]string, error) {
 		}
 		if perm != domain.PermRW && perm != domain.PermRO {
 			return nil, fmt.Errorf("invalid permission %q for user %q (want rw or ro)", perm, user)
+		}
+		if prior, ok := out[user]; ok && prior != perm {
+			return nil, fmt.Errorf("conflicting --users permissions for %q", user)
 		}
 		out[user] = perm
 	}

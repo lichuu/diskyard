@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"diskyard/internal/declarative"
 	"diskyard/internal/domain"
 
 	"github.com/spf13/cobra"
@@ -42,7 +42,7 @@ func applyExtraShareFlags(cmd *cobra.Command, v *shareFlagValues, sh *domain.Sha
 		if f.Changed("nfs") || f.Changed("nfs-client") {
 			return errors.New("cannot combine --no-nfs with NFS clients")
 		}
-		sh.NFS = domain.NFSConfig{}
+		sh.NFS.Enabled = false
 	}
 	if f.Changed("no-smb") && v.noSMB {
 		if f.Changed("smb") {
@@ -96,7 +96,7 @@ func normalizeMask(m string) string {
 }
 
 // parseNFSSpecs parses --nfs CLIENT[,ro|rw][,squash=all|root|none]
-// [,async|sync][,anonuid=N][,anongid=N]. A client without ro is read-write,
+// [,async|sync][,anonuid=N][,anongid=N]. A client without ro is read-write.
 func parseNFSSpecs(specs []string) ([]domain.NFSClient, error) {
 	var out []domain.NFSClient
 	for _, spec := range specs {
@@ -105,17 +105,22 @@ func parseNFSSpecs(specs []string) ([]domain.NFSClient, error) {
 		if err := domain.ValidateNFSHost(cl.Host); err != nil {
 			return nil, fmt.Errorf("--nfs %q: %w", spec, err)
 		}
+		seen := make(map[string]bool)
 		for _, opt := range parts[1:] {
-			key, val, _ := strings.Cut(strings.TrimSpace(opt), "=")
+			key, val, assigned := strings.Cut(strings.TrimSpace(opt), "=")
+			group := key
 			switch key {
-			case "ro":
-				cl.ReadOnly = true
-			case "rw":
-				cl.ReadOnly = false
-			case "async":
-				cl.Async = true
-			case "sync":
-				cl.Async = false
+			case "ro", "rw", "async", "sync":
+				if assigned {
+					return nil, fmt.Errorf("--nfs %q: %s takes no value", spec, key)
+				}
+				if key == "ro" || key == "rw" {
+					group = "ro/rw"
+					cl.ReadOnly = key == "ro"
+				} else {
+					group = "async/sync"
+					cl.Async = key == "async"
+				}
 			case "squash":
 				if !isValidSquash(val) {
 					return nil, fmt.Errorf("--nfs %q: squash must be all, root or none", spec)
@@ -134,6 +139,10 @@ func parseNFSSpecs(specs []string) ([]domain.NFSClient, error) {
 			default:
 				return nil, fmt.Errorf("--nfs %q: unknown option %q (want ro, rw, async, sync, squash=, anonuid=, anongid=)", spec, opt)
 			}
+			if seen[group] {
+				return nil, fmt.Errorf("--nfs %q: specify %s only once per client", spec, group)
+			}
+			seen[group] = true
 		}
 		out = append(out, cl)
 	}
@@ -166,10 +175,16 @@ func readShareJSON(cmd *cobra.Command, file, name string) (domain.Share, error) 
 		defer fh.Close()
 		r = fh
 	}
-	dec := json.NewDecoder(io.LimitReader(r, 1<<20))
-	dec.DisallowUnknownFields()
+	const limit = 1 << 20
+	raw, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return domain.Share{}, fmt.Errorf("--from-json: %w", err)
+	}
+	if len(raw) > limit {
+		return domain.Share{}, errors.New("--from-json: share exceeds 1 MiB")
+	}
 	var sh domain.Share
-	if err := dec.Decode(&sh); err != nil {
+	if err := declarative.DecodeShareJSON(raw, &sh); err != nil {
 		return domain.Share{}, fmt.Errorf("--from-json: %w", err)
 	}
 	if sh.Name == "" {
