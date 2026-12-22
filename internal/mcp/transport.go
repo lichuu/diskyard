@@ -50,30 +50,43 @@ func (s *Server) initializeResult(params json.RawMessage) map[string]any {
 	}
 }
 
-// message is any JSON-RPC message: a request (method and id), a
-// notification (method, no id) or a response (id and result or error).
-type message struct {
-	rpcReq
-	HasID bool
-}
-
-func parseMessage(data []byte) (message, error) {
-	var m message
-	if err := json.Unmarshal(data, &m.rpcReq); err != nil {
-		return message{}, err
+// Decode the envelope separately so IDs never pass through float64 and
+// only an absent ID denotes a notification.
+func parseMessage(data []byte) (rpcReq, *rpcError) {
+	invalid := &rpcError{Code: -32600, Message: "invalid request"}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		var syntax *json.SyntaxError
+		if errors.As(err, &syntax) {
+			return rpcReq{}, &rpcError{Code: -32700, Message: "parse error"}
+		}
+		return rpcReq{}, invalid
 	}
-	var probe map[string]json.RawMessage
-	if err := json.Unmarshal(data, &probe); err != nil {
-		return message{}, err
+	m := rpcReq{ID: fields["id"], Params: fields["params"]}
+	if json.Unmarshal(fields["jsonrpc"], &m.JSONRPC) != nil || m.JSONRPC != "2.0" {
+		return rpcReq{}, invalid
 	}
-	id, ok := probe["id"]
-	m.HasID = ok && string(id) != "null"
+	if m.ID != nil {
+		// A response to an unparseable request can carry a null ID.
+		if string(m.ID) == "null" && fields["error"] != nil && fields["method"] == nil {
+			return rpcReq{}, nil
+		}
+		if c := m.ID[0]; c != '"' && c != '-' && (c < '0' || c > '9') {
+			return rpcReq{}, invalid
+		}
+	}
+	hasResult, hasError := fields["result"] != nil, fields["error"] != nil
+	if fields["method"] == nil && m.ID != nil && hasResult != hasError {
+		return rpcReq{}, nil // response
+	}
+	if hasResult || hasError || json.Unmarshal(fields["method"], &m.Method) != nil || m.Method == "" {
+		return rpcReq{}, invalid
+	}
+	if m.Params != nil && m.Params[0] != '{' && m.Params[0] != '[' {
+		return rpcReq{}, invalid
+	}
 	return m, nil
 }
-
-// isRequest reports whether a message expects a response. Notifications and
-// responses never get one (JSON-RPC 2.0; MCP "MUST NOT send a response").
-func (m message) isRequest() bool { return m.HasID && m.Method != "" }
 
 func writeRPC(w http.ResponseWriter, status int, resp rpcResp) {
 	w.Header().Set("Content-Type", "application/json")
@@ -94,21 +107,17 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request, p auth.Princi
 		writeRPC(w, http.StatusRequestEntityTooLarge, rpcResp{JSONRPC: "2.0", Error: &rpcError{Code: -32600, Message: "request too large"}})
 		return
 	}
-	if trimmed := bytes.TrimSpace(body); len(trimmed) > 0 && trimmed[0] == '[' {
-		writeRPC(w, http.StatusBadRequest, rpcResp{JSONRPC: "2.0", Error: &rpcError{Code: -32600, Message: "JSON-RPC batches are not supported; send one message per request"}})
+	m, problem := parseMessage(body)
+	if problem != nil {
+		writeRPC(w, http.StatusBadRequest, rpcResp{JSONRPC: "2.0", Error: problem})
 		return
 	}
-	m, err := parseMessage(body)
-	if err != nil {
-		writeRPC(w, http.StatusBadRequest, rpcResp{JSONRPC: "2.0", Error: &rpcError{Code: -32700, Message: "parse error"}})
-		return
-	}
-	if !m.isRequest() {
+	if m.ID == nil {
 		// A notification or a response: accepted, no body.
 		w.WriteHeader(http.StatusAccepted)
 		return
 	}
-	writeRPC(w, http.StatusOK, s.Handle(r.Context(), p, m.rpcReq))
+	writeRPC(w, http.StatusOK, s.Handle(r.Context(), p, m))
 }
 
 // ServeStdio runs MCP over stdin/stdout (`diskyard mcp [--allow-changes]`):
@@ -130,17 +139,17 @@ func (s *Server) ServeStdio(ctx context.Context, in io.Reader, out io.Writer, al
 		if len(line) == 0 {
 			continue
 		}
-		m, err := parseMessage(line)
-		if err != nil {
-			if err := enc.Encode(rpcResp{JSONRPC: "2.0", ID: nil, Error: &rpcError{Code: -32700, Message: "parse error"}}); err != nil {
+		m, problem := parseMessage(line)
+		if problem != nil {
+			if err := enc.Encode(rpcResp{JSONRPC: "2.0", Error: problem}); err != nil {
 				return err
 			}
 			continue
 		}
-		if !m.isRequest() {
+		if m.ID == nil {
 			continue
 		}
-		if err := enc.Encode(s.Handle(ctx, p, m.rpcReq)); err != nil {
+		if err := enc.Encode(s.Handle(ctx, p, m)); err != nil {
 			return err
 		}
 	}

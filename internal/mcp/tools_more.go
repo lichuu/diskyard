@@ -42,7 +42,7 @@ func (s *Server) tools() []toolDef {
 }
 
 // callAPI performs one API request in-process as the calling principal and
-// returns the decoded JSON reply.
+// preserves the JSON reply, including integers too large for a float64.
 func (s *Server) callAPI(ctx context.Context, method, path string, body any) (any, error) {
 	if s.API == nil {
 		return nil, errors.New("this tool needs the diskyard API, which this MCP server was started without")
@@ -87,7 +87,7 @@ func (s *Server) callAPI(ctx context.Context, method, path string, body any) (an
 		}
 		return nil, fmt.Errorf("%s (HTTP %d)", msg, rec.Code)
 	}
-	var out any
+	var out json.RawMessage
 	if len(bytes.TrimSpace(raw)) > 0 {
 		if err := json.Unmarshal(raw, &out); err != nil {
 			return nil, err
@@ -107,12 +107,8 @@ func withDisconnect(props map[string]any) map[string]any {
 
 // disconnectIfAsked closes a share's SMB sessions when the tool arguments
 // carry disconnect: true, as V1's update and delete tools did.
-func (s *Server) disconnectIfAsked(ctx context.Context, args json.RawMessage, share string) error {
-	var p struct {
-		Disconnect bool `json:"disconnect"`
-	}
-	_ = json.Unmarshal(args, &p)
-	if !p.Disconnect {
+func (s *Server) disconnectIfAsked(ctx context.Context, disconnect bool, share string) error {
+	if !disconnect {
 		return nil
 	}
 	if err := s.Host.DisconnectShareClients(ctx, share); err != nil {
@@ -183,7 +179,10 @@ func (s *Server) poolRuns(ctx context.Context, pool string, limit int) ([]domain
 		}
 		runs = append(runs, rs...)
 	}
-	slices.SortFunc(runs, func(a, b domain.JobRun) int { return strings.Compare(b.StartedAt, a.StartedAt) })
+	// All starts use UTC RFC3339Nano. The trailing Z sorts after a fractional second.
+	slices.SortStableFunc(runs, func(a, b domain.JobRun) int {
+		return strings.Compare(strings.TrimSuffix(b.StartedAt, "Z"), strings.TrimSuffix(a.StartedAt, "Z"))
+	})
 	if len(runs) > limit {
 		runs = runs[:limit]
 	}
@@ -234,13 +233,16 @@ func (s *Server) moreTools() []toolDef {
 			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
 				p, err := decode[struct {
 					Name    string `json:"name"`
-					QuotaGB int    `json:"quotaGb"`
+					QuotaGB *int   `json:"quotaGb"`
 					Backend string `json:"backend"`
 				}](args)
 				if err != nil {
 					return nil, err
 				}
-				return s.callAPI(ctx, http.MethodPost, "/api/v1/shares/"+esc(p.Name)+"/quota", map[string]any{"quotaGb": p.QuotaGB, "backend": p.Backend})
+				if p.QuotaGB == nil {
+					return nil, errors.New("quotaGb is required (use 0 to remove the limit)")
+				}
+				return s.callAPI(ctx, http.MethodPost, "/api/v1/shares/"+esc(p.Name)+"/quota", map[string]any{"quotaGb": *p.QuotaGB, "backend": p.Backend})
 			},
 		},
 		{

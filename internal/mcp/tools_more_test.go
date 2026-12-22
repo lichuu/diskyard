@@ -217,3 +217,84 @@ func TestUpdateAndDeleteShareDisconnectWhenAsked(t *testing.T) {
 		}
 	}
 }
+
+func TestMCPShareChangesRequireExplicitAccessAndQuota(t *testing.T) {
+	srv, st, _ := newAPIBackedMCP(t)
+	for name, args := range map[string]map[string]any{
+		"missing":    {},
+		"disabled":   {"smb": map[string]any{"enabled": false, "access": "private"}},
+		"misspelled": {"smb": map[string]any{"enabled": true, "access": "public", "hostAllow": []string{"192.0.2.1"}}},
+	} {
+		args["name"], args["path"] = name, "/srv/media"
+		if r := callToolHTTP(t, srv, adminKey, "create_share", args); !r.Result.IsError {
+			t.Errorf("accepted %s access settings", name)
+		}
+	}
+	if shares, err := st.ListShares(t.Context()); err != nil || len(shares) != 0 {
+		t.Errorf("unexpected shares after invalid requests: %d, err %v", len(shares), err)
+	}
+	mustTool(t, srv, adminKey, "create_share", domain.Share{Name: "media", Path: "/srv/media",
+		SMB: domain.SMBConfig{Enabled: true, Access: domain.AccessPublic}})
+	for _, args := range []map[string]any{{"name": "media"}, {"name": "media", "quotaGb": nil}} {
+		if r := callToolHTTP(t, srv, adminKey, "set_share_limit", args); !r.Result.IsError {
+			t.Error("implicit zero quota accepted")
+		}
+	}
+	mustTool(t, srv, adminKey, "set_share_limit", map[string]any{"name": "media", "quotaGb": 0})
+}
+
+func TestMCPMountConflictLeavesHostAlone(t *testing.T) {
+	srv, st, host := newAPIBackedMCP(t)
+	ctx := t.Context()
+	original := domain.RemoteMount{ID: "nas", Name: "Video", Protocol: "nfs", Source: "nas:/video", Mountpoint: "/mnt/video"}
+	if err := st.UpsertRemoteMount(ctx, original); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetDeclarativeLock(ctx, &store.DeclarativeLock{Source: "config", RemoteMounts: []string{"managed"}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []domain.RemoteMount{
+		{ID: "other", Name: "video", Protocol: "nfs", Source: "nas:/other", Mountpoint: "/mnt/other"},
+		{ID: "samepath", Name: "other", Protocol: "nfs", Source: "nas:/other", Mountpoint: "/mnt/video"},
+		{ID: "managed", Name: "managed", Protocol: "nfs", Source: "nas:/other", Mountpoint: "/mnt/managed"},
+	} {
+		r := callToolHTTP(t, srv, adminKey, "create_remote_mount", map[string]any{"mount": m})
+		if !r.Result.IsError || host.IsMounted(ctx, m.Mountpoint) {
+			t.Errorf("conflicting mount %q touched the host or succeeded", m.ID)
+		}
+	}
+}
+
+func TestMCPPoolLogUsesNewestRunAcrossJobs(t *testing.T) {
+	srv, st, _ := newAPIBackedMCP(t)
+	for id, started := range map[string]string{"earlier": "2026-12-01T00:00:00Z", "later": "2026-12-01T00:00:00.1Z"} {
+		j := domain.Job{ID: id, Name: id, Kind: "maint.scrub", Spec: json.RawMessage(`{"kind":"zfs","pool":"tank"}`)}
+		if err := st.UpsertJob(t.Context(), j); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.InsertJobRun(t.Context(), domain.JobRun{ID: id, JobID: id, Kind: j.Kind, Status: "ok", StartedAt: started}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out := mustTool(t, srv, viewerKey, "get_pool_log", map[string]string{"pool": "tank"}); !strings.Contains(out, "later") {
+		t.Fatal("returned a stale pool log")
+	}
+}
+
+func TestMCPPreviewRenamedExportAndConflictingClients(t *testing.T) {
+	srv, _, _ := newAPIBackedMCP(t)
+	sh := domain.Share{Name: "media", Path: "/srv/media", SMB: domain.SMBConfig{Enabled: true, Access: domain.AccessPublic},
+		NFS: domain.NFSConfig{Enabled: true, Clients: []domain.NFSClient{{Host: "192.0.2.1", Squash: domain.SquashRoot}}}}
+	if err := json.Unmarshal([]byte(mustTool(t, srv, adminKey, "create_share", sh)), &sh); err != nil {
+		t.Fatal(err)
+	}
+	sh.Name = "movies"
+	r := callToolHTTP(t, srv, viewerKey, "preview_share", sh)
+	if r.Result.IsError || len(r.Result.Content) == 0 || !strings.Contains(r.Result.Content[0].Text, "[movies]") || strings.Contains(r.Result.Content[0].Text, "[media]") {
+		t.Errorf("preview left original export in place: %+v", r)
+	}
+	sh.ID, sh.Revision = "", 0
+	if r := callToolHTTP(t, srv, viewerKey, "preview_share", sh); !r.Result.IsError {
+		t.Error("duplicate export preview accepted without a matching ID")
+	}
+}

@@ -13,6 +13,7 @@ import (
 
 	"diskyard/internal/alerts"
 	"diskyard/internal/auth"
+	"diskyard/internal/declarative"
 	"diskyard/internal/domain"
 	"diskyard/internal/driver"
 	"diskyard/internal/jobs"
@@ -38,16 +39,16 @@ type Server struct {
 
 type rpcReq struct {
 	JSONRPC string          `json:"jsonrpc"`
-	ID      any             `json:"id,omitempty"`
+	ID      json.RawMessage `json:"id,omitempty"`
 	Method  string          `json:"method"`
 	Params  json.RawMessage `json:"params,omitempty"`
 }
 
 type rpcResp struct {
-	JSONRPC string    `json:"jsonrpc"`
-	ID      any       `json:"id,omitempty"`
-	Result  any       `json:"result,omitempty"`
-	Error   *rpcError `json:"error,omitempty"`
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Result  any             `json:"result,omitempty"`
+	Error   *rpcError       `json:"error,omitempty"`
 }
 
 type rpcError struct {
@@ -61,6 +62,11 @@ type toolDef struct {
 	InputSchema map[string]any                                               `json:"inputSchema"`
 	Scope       string                                                       `json:"-"`
 	Call        func(ctx context.Context, args json.RawMessage) (any, error) `json:"-"`
+}
+
+type shareChange struct {
+	domain.Share
+	Disconnect bool `json:"disconnect"`
 }
 
 func (s *Server) baseTools() []toolDef {
@@ -92,15 +98,12 @@ func (s *Server) baseTools() []toolDef {
 			},
 		},
 		{
-			Name: "create_share", Description: "Create and apply a new SMB/NFS share.", Scope: "shares:write",
+			Name: "create_share", Description: "Create and apply a new share. Enable SMB with an explicit access mode, NFS with clients, or both.", Scope: "shares:write",
 			InputSchema: map[string]any{"type": "object", "required": []string{"name", "path"}, "properties": shareProps},
 			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
 				var sh domain.Share
-				if err := json.Unmarshal(args, &sh); err != nil {
+				if err := declarative.DecodeShareJSON(args, &sh); err != nil {
 					return nil, err
-				}
-				if !sh.SMB.Enabled && !sh.NFS.Enabled {
-					sh.SMB = domain.SMBConfig{Enabled: true, Browseable: true, Access: domain.AccessPublic}
 				}
 				saved, _, err := s.Store.SaveShare(ctx, s.Host, sh, true)
 				return saved, err
@@ -110,15 +113,15 @@ func (s *Server) baseTools() []toolDef {
 			Name: "update_share", Description: "Update an existing SMB/NFS share with optimistic revision and share ID enforcement. disconnect: true closes the share's SMB sessions after saving, so the change applies to everyone at once (Samba applies it only to new connections).", Scope: "shares:write",
 			InputSchema: map[string]any{"type": "object", "required": []string{"name", "path", "id", "revision"}, "properties": withDisconnect(updateShareProps)},
 			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
-				var sh domain.Share
-				if err := json.Unmarshal(args, &sh); err != nil {
+				var sh shareChange
+				if err := declarative.DecodeShareJSON(args, &sh); err != nil {
 					return nil, err
 				}
-				saved, _, err := s.Store.SaveShare(ctx, s.Host, sh, false)
+				saved, _, err := s.Store.SaveShare(ctx, s.Host, sh.Share, false)
 				if err != nil {
 					return nil, err
 				}
-				if err := s.disconnectIfAsked(ctx, args, saved.Name); err != nil {
+				if err := s.disconnectIfAsked(ctx, sh.Disconnect, saved.Name); err != nil {
 					return nil, err
 				}
 				return saved, nil
@@ -131,15 +134,15 @@ func (s *Server) baseTools() []toolDef {
 				"disconnect": map[string]any{"type": "boolean"},
 			}},
 			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
-				var sh domain.Share
-				if err := json.Unmarshal(args, &sh); err != nil {
+				var sh shareChange
+				if err := declarative.DecodeShareJSON(args, &sh); err != nil {
 					return nil, err
 				}
-				res, err := s.Store.DeleteShare(ctx, s.Host, sh)
+				res, err := s.Store.DeleteShare(ctx, s.Host, sh.Share)
 				if err != nil {
 					return nil, err
 				}
-				if err := s.disconnectIfAsked(ctx, args, sh.Name); err != nil {
+				if err := s.disconnectIfAsked(ctx, sh.Disconnect, sh.Name); err != nil {
 					return nil, err
 				}
 				if s.Jobs != nil {
@@ -155,31 +158,18 @@ func (s *Server) baseTools() []toolDef {
 			InputSchema: map[string]any{"type": "object", "required": []string{"name", "path"}, "properties": shareProps},
 			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
 				var sh domain.Share
-				if err := json.Unmarshal(args, &sh); err != nil {
-					return nil, err
-				}
-				if err := sh.Validate(); err != nil {
+				if err := declarative.DecodeShareJSON(args, &sh); err != nil {
 					return nil, err
 				}
 				list, err := s.Store.ListShares(ctx)
 				if err != nil {
 					return nil, err
 				}
-				replaced := false
-				for i := range list {
-					if strings.EqualFold(list[i].Name, sh.Name) {
-						list[i] = sh
-						replaced = true
-						break
-					}
+				smb, nfs, err := render.PreviewShare(list, sh)
+				if err != nil {
+					return nil, err
 				}
-				if !replaced {
-					list = append(list, sh)
-				}
-				return map[string]string{
-					"smbText": render.Samba(list),
-					"nfsText": render.Exports(list),
-				}, nil
+				return map[string]string{"smbText": smb, "nfsText": nfs}, nil
 			},
 		},
 		{
@@ -557,36 +547,7 @@ func (s *Server) baseTools() []toolDef {
 						Options:    p.Options,
 					}
 				}
-				if m.ID == "" {
-					b := make([]byte, 8)
-					_, _ = rand.Read(b)
-					m.ID = hex.EncodeToString(b)
-				} else {
-					existing, err := s.Store.ListRemoteMounts(ctx)
-					if err != nil {
-						return nil, err
-					}
-					for _, e := range existing {
-						if e.ID == m.ID {
-							return nil, fmt.Errorf("remote mount %s already exists; remove it before adding it again", m.ID)
-						}
-					}
-				}
-				if err := m.Validate(); err != nil {
-					return nil, err
-				}
-				if err := s.Host.MountRemote(ctx, m, p.Password); err != nil {
-					return nil, err
-				}
-				if err := s.Store.UpsertRemoteMount(ctx, m); err != nil {
-					return nil, err
-				}
-				if p.Password != "" {
-					_ = s.Store.PutSecret(ctx, "remote_mount:"+m.ID, []byte(p.Password))
-				}
-				m.Mounted = true
-				m.Status = "mounted"
-				return m, nil
+				return s.Store.CreateRemoteMount(ctx, s.Host, m, p.Password)
 			},
 		},
 		{

@@ -847,3 +847,43 @@ func TestAdoptDiskThroughMCP(t *testing.T) {
 		t.Fatalf("%+v", plan)
 	}
 }
+
+func TestMCPExactNumbersAndInvalidMessages(t *testing.T) {
+	srv := &mcp.Server{API: func(auth.Principal) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"bytes":9007199254740993}`)
+		})
+	}}
+	if out := mustTool(t, srv, viewerKey, "get_recovery_readiness", nil); !strings.Contains(out, "9007199254740993") {
+		t.Errorf("API byte count rounded: %s", out)
+	}
+	for _, tc := range []struct {
+		body   string
+		status int
+		want   string
+	}{
+		{`{"jsonrpc":"2.0","id":9007199254740993,"method":"ping"}`, 200, `"id":9007199254740993`},
+		{`{"jsonrpc":"2.0","id":"job","method":"ping"}`, 200, `"id":"job"`},
+		{`{"jsonrpc":"2.0","id":1,"result":{}}`, 202, ""},
+		{`{"jsonrpc":"2.0","method":"notifications/initialized"}`, 202, ""},
+		{`null`, 400, `"code":-32600`},
+		{`{}`, 400, `"code":-32600`},
+		{`{"jsonrpc":"1.0","id":1,"method":"ping"}`, 400, `"code":-32600`},
+		{`{"jsonrpc":"2.0","id":true,"method":"ping"}`, 400, `"code":-32600`},
+		{`{"jsonrpc":"2.0","id":1,"method":12}`, 400, `"code":-32600`},
+		{`{"jsonrpc":"2.0","id":1}`, 400, `"code":-32600`},
+		{`{bad`, 400, `"code":-32700`},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(tc.body))
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req, viewerKey)
+		var out bytes.Buffer
+		if err := srv.ServeStdio(t.Context(), strings.NewReader(tc.body+"\n"), &out, false); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Code != tc.status || rec.Body.String() != out.String() || !strings.Contains(out.String(), tc.want) ||
+			(tc.status == 202 && out.Len() != 0) || (tc.status == 400 && !strings.Contains(out.String(), `"id":null`)) {
+			t.Errorf("%s: HTTP %d %q, stdio %q", tc.body, rec.Code, rec.Body.String(), out.String())
+		}
+	}
+}
