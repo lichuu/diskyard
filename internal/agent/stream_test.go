@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -268,4 +270,137 @@ func startAgentAt(t *testing.T, h driver.Host, root, sock string) *agent.Client 
 	t.Cleanup(func() { cancel(); <-errCh })
 	waitSocket(t, sock)
 	return agent.NewClient(sock)
+}
+
+// An agent that is still finishing the first run must keep a second writer
+// out even when its caller spells the destination differently.
+type destinationHost struct {
+	*driver.MockHost
+	started chan struct{}
+	stopped chan struct{}
+}
+
+func (h *destinationHost) run(ctx context.Context) (string, error) {
+	select {
+	case <-h.started:
+		select {
+		case <-h.stopped:
+			return "done", nil
+		default:
+			return "", errors.New("two writers entered the same destination")
+		}
+	default:
+		close(h.started)
+		<-ctx.Done()
+		close(h.stopped)
+		return "", ctx.Err()
+	}
+}
+
+func (h *destinationHost) RunCloudMirror(ctx context.Context, _ domain.CloudMirrorRequest, _ io.Writer) (string, error) {
+	return h.run(ctx)
+}
+
+func (h *destinationHost) RestoreBackup(ctx context.Context, _ domain.BackupRestoreRequest, _ domain.RepoCredentials, _ io.Writer) (string, error) {
+	return h.run(ctx)
+}
+
+func (h *destinationHost) RunReplication(ctx context.Context, _, _, _, _ string, _ int, _ io.Writer) (string, error) {
+	return h.run(ctx)
+}
+
+type stopOnWait struct{ stop context.CancelFunc }
+
+func (w stopOnWait) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), "Waiting for an earlier run") {
+		w.stop()
+	}
+	return len(p), nil
+}
+
+func TestAgentSerializesAliasesOfOneDestination(t *testing.T) {
+	root := t.TempDir()
+	target, alias := filepath.Join(root, "real", "dest"), filepath.Join(root, "alias", "dest")
+	if err := os.MkdirAll(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Dir(target), filepath.Dir(alias)); err != nil {
+		t.Fatal(err)
+	}
+	for _, op := range []string{"mirror", "restore", "replication"} {
+		t.Run(op, func(t *testing.T) {
+			h := &destinationHost{driver.NewMock(), make(chan struct{}), make(chan struct{})}
+			cli := startAgentAt(t, h, root, filepath.Join(t.TempDir(), "agent.sock"))
+			run := func(ctx context.Context, dest string, log io.Writer) error {
+				var err error
+				switch op {
+				case "mirror":
+					_, err = cli.RunCloudMirror(ctx, domain.CloudMirrorRequest{SrcPath: root, RemoteName: "offsite", DestPath: dest}, log)
+				case "restore":
+					_, err = cli.RestoreBackup(ctx, domain.BackupRestoreRequest{Repo: root, TargetDir: dest, SnapshotID: "latest"}, domain.RepoCredentials{}, log)
+				case "replication":
+					_, err = cli.RunReplication(ctx, "job", root, dest, "", 0, log)
+				}
+				return err
+			}
+			first, second := target, alias
+			if op == "mirror" {
+				first, second = "archive", "/archive"
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			start, stop := context.WithCancel(ctx)
+			defer stop()
+			done := make(chan error, 1)
+			go func() { done <- run(start, first, io.Discard) }()
+			select {
+			case <-h.started:
+			case err := <-done:
+				t.Fatalf("first run stopped before starting: %v", err)
+			}
+			err := run(ctx, second, stopOnWait{stop})
+			stop()
+			<-done
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// A run whose last line carries neither a result nor an error did not say
+// how it went, so it is not a success. A result with fields missing, as an
+// older agent sends, is one.
+func TestClientRefusesARunWithoutAResult(t *testing.T) {
+	root := t.TempDir()
+	sock := filepath.Join(t.TempDir(), "agent.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := make(chan string, 1)
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		_, _ = io.WriteString(w, <-last+"\n")
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	cli := agent.NewClient(sock)
+	backup := func(frame string) (domain.BackupResult, error) {
+		last <- frame
+		return cli.RunBackup(t.Context(), domain.BackupRequest{JobID: "job", Repo: filepath.Join(root, "repo"), Paths: []string{root}}, io.Discard)
+	}
+	for _, frame := range []string{`{"done":true}`, `{"done":true,"result":null}`} {
+		if res, err := backup(frame); err == nil || !strings.Contains(err.Error(), "without a result") {
+			t.Errorf("%s was taken for a finished backup: %+v, %v", frame, res, err)
+		}
+	}
+	if res, err := backup(`{"done":true,"result":{"summary":"Backed up"}}`); err != nil || res.Summary != "Backed up" || res.Engine != domain.BackupEngineRestic {
+		t.Errorf("an older agent's backup = %+v, %v", res, err)
+	}
+	// A storage operation has no result to give.
+	last <- `{"done":true}`
+	if err := cli.ExecuteStoragePlan(t.Context(), domain.ExecutePlanRequest{}, io.Discard); err != nil {
+		t.Errorf("a storage operation = %v", err)
+	}
 }

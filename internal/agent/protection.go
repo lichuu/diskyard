@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path"
+	"strings"
 
 	"diskyard/internal/domain"
 	"diskyard/internal/driver"
@@ -174,7 +176,10 @@ func (s *Server) handleRunCloudMirror(w http.ResponseWriter, r *http.Request) {
 		writeRPCErr(w, http.StatusForbidden, err)
 		return
 	}
-	s.streamRun(w, r, "rclone "+req.RemoteName+":"+req.DestPath, func(logOut io.Writer) (any, error) {
+	// Match the driver's removal of one leading slash. A second slash can
+	// still distinguish an absolute path on the remote from a relative one.
+	dest := path.Clean(strings.TrimPrefix(req.DestPath, "/"))
+	s.streamRun(w, r, "rclone "+req.RemoteName+":"+dest, func(logOut io.Writer) (any, error) {
 		sum, err := s.Host.RunCloudMirror(r.Context(), req, logOut)
 		return runSummaryResp{Summary: sum}, err
 	})
@@ -250,11 +255,12 @@ func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request) {
 		writeRPCErr(w, http.StatusForbidden, err)
 		return
 	}
-	if err := s.checkPathInsidePolicy(req.Req.TargetDir); err != nil {
+	dest, err := s.resolvePolicyPath(req.Req.TargetDir)
+	if err != nil {
 		writeRPCErr(w, http.StatusForbidden, err)
 		return
 	}
-	s.streamRun(w, r, "restore folder "+req.Req.TargetDir, func(logOut io.Writer) (any, error) {
+	s.streamRun(w, r, "restore folder "+dest, func(logOut io.Writer) (any, error) {
 		sum, err := s.Host.RestoreBackup(r.Context(), req.Req, req.Creds, logOut)
 		return runSummaryResp{Summary: sum}, err
 	})
@@ -269,13 +275,16 @@ func (s *Server) handleRunReplication(w http.ResponseWriter, r *http.Request) {
 		writeRPCErr(w, http.StatusForbidden, err)
 		return
 	}
+	dest := req.Target
 	if req.SSHHost == "" {
-		if err := s.checkReplicaTarget(r.Context(), req.Target); err != nil {
+		var err error
+		dest, err = s.localReplicaTarget(r.Context(), req.Target)
+		if err != nil {
 			writeRPCErr(w, http.StatusForbidden, err)
 			return
 		}
 	}
-	s.streamRun(w, r, "replica "+req.SSHHost+":"+req.Target, func(logOut io.Writer) (any, error) {
+	s.streamRun(w, r, "replica "+req.SSHHost+":"+dest, func(logOut io.Writer) (any, error) {
 		sum, err := s.Host.RunReplication(r.Context(), req.JobID, req.SharePath, req.Target, req.SSHHost, req.KeepOnCopy, logOut)
 		return runSummaryResp{Summary: sum}, err
 	})

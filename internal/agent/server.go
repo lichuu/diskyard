@@ -178,17 +178,24 @@ func (s *Server) enforceRoots(_ []string) []string {
 // checkPathInsidePolicy wants path, with every link in it followed, to be a
 // share root or inside one: people can make links in the shares they write to.
 func (s *Server) checkPathInsidePolicy(path string) error {
+	_, err := s.resolvePolicyPath(path)
+	return err
+}
+
+// resolvePolicyPath returns the folder checked against the policy so jobs
+// can lock one destination even when a parent is reached through a link.
+func (s *Server) resolvePolicyPath(path string) (string, error) {
 	if err := domain.ValidateAbsPath(path); err != nil {
-		return err
+		return "", err
 	}
 	real, err := driver.RealPath(path)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if insideRoots(s.activePolicy().ShareRoots, real) {
-		return nil
+		return real, nil
 	}
-	return s.outsideRoots("path", path)
+	return "", s.outsideRoots("path", path)
 }
 
 // insideRoots reports whether path, its links already followed, is one of
@@ -231,13 +238,17 @@ func (s *Server) checkMountInsidePolicy(mountpoint string) error {
 	return nil
 }
 
-// checkReplicaTarget wants a copy made on this machine to land inside the
-// share roots. A Btrfs target is a folder. A ZFS target is a dataset, which
-// is mounted where its parent's mountpoint says unless it has its own.
-func (s *Server) checkReplicaTarget(ctx context.Context, target string) error {
+// localReplicaTarget checks and names the destination for the run lock.
+// A Btrfs target is a folder. A ZFS target is a dataset, which is mounted
+// where its parent's mountpoint says unless it has its own.
+func (s *Server) localReplicaTarget(ctx context.Context, target string) (string, error) {
 	if strings.HasPrefix(target, "/") {
-		return s.checkPathInsidePolicy(target)
+		return s.resolvePolicyPath(target)
 	}
+	return target, s.checkReplicaDataset(ctx, target)
+}
+
+func (s *Server) checkReplicaDataset(ctx context.Context, target string) error {
 	if err := driver.ValidateZFSDataset(target); err != nil {
 		return err
 	}

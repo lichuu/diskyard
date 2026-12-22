@@ -185,9 +185,12 @@ func (c *Client) callStream(ctx context.Context, path string, in, out any, logOu
 		if f.Error != "" {
 			return rpcError{Error: f.Error, Busy: f.Busy}.asError()
 		}
-		if out != nil && len(f.Result) > 0 && !bytes.Equal(f.Result, []byte("null")) {
-			return json.Unmarshal(f.Result, out)
+		if out == nil {
+			return nil
 		}
-		return nil
+		if len(f.Result) == 0 || bytes.Equal(f.Result, []byte("null")) {
+			return errors.New("diskyardd ended the run without a result")
+		}
+		return json.Unmarshal(f.Result, out)
 	}
 }
