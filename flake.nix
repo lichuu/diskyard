@@ -52,6 +52,9 @@
         inherit (pkgSet) diskyard diskyard-ui;
         inherit rustic;
         nixos-vm-test = vmTest ./packaging/nix/vm-test.nix { };
+        nixos-vm-test-nfs = vmTest ./packaging/nix/vm-test-nfs.nix { };
+        nixos-vm-test-storage = vmTest ./packaging/nix/vm-test-storage.nix { inherit rustic; };
+        nixos-vm-test-restore = vmTest ./packaging/nix/vm-test-restore.nix { inherit rustic; };
         default = pkgSet.diskyard;
       };
 
