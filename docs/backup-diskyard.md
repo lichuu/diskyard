@@ -14,7 +14,7 @@ The database is useless without `master.key`, and the key opens every stored sec
 
 ## With a backup job
 
-Tick **Diskyard's settings** on a [restic backup job](jobs.md#restic-and-rustic). Each run then writes a consistent copy of the database and `master.key` to `/var/lib/diskyard/settings-backup` and backs that folder up. On a new server, restore that folder [with Rustic or restic itself](restore.md#without-diskyard): the repository password is in the lost database. Then put its `diskyard.db` and `master.key` in `/var/lib/diskyard` as below. To back up `/etc/diskyard` too, list it in a job that backs up fixed folders rather than a share. It is outside the share roots, so add it to `backupRoots` in [`agent.json`](configuration.md#agentjson) first.
+Tick **Diskyard's settings** on a [restic backup job](jobs.md#restic-and-rustic). Each run then writes a consistent copy of the database and `master.key` to `/var/lib/diskyard/settings-backup` and backs that folder up. On a new server, restore that folder [with Rustic or restic itself](restore.md#without-diskyard): the repository password is in the lost database. Then stop Diskyard, put its `diskyard.db` and `master.key` in `/var/lib/diskyard`, and go on as [below](#restore). To back up `/etc/diskyard` too, list it in a job that backs up fixed folders rather than a share. It is outside the share roots, so add it to `backupRoots` in [`agent.json`](configuration.md#agentjson) first.
 
 ## By hand
 
@@ -39,10 +39,15 @@ sudo chown -R _diskyard:_diskyard /var/lib/diskyard
 sudo chown -R root:root /etc/diskyard
 sudo chmod 644 /etc/diskyard/agent.json
 sudo systemctl start diskyardd diskyard-web
+```
+
+Share users and their Samba passwords are not in the backup: they are accounts of the old server. Add each one again under **Shares → Share users** with the same name, then write the shares:
+
+```bash
 sudo -u _diskyard diskyard share apply
 ```
 
-`share apply` writes the Samba and NFS files from the database. Pools, mounts and disks are not in the backup: they are on the disks themselves. Import ZFS pools, mount the filesystems, and check that the shares' folders are where they were.
+`share apply` fails while a share names a user that does not exist. It writes the Samba and NFS files from the database. Pools, mounts and disks are not in the backup: they are on the disks themselves. Import ZFS pools, mount the filesystems, and check that the shares' folders are where they were.
 
 ## Settings backup file
 

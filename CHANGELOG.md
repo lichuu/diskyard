@@ -43,6 +43,12 @@ of the version it builds as the release notes.
 - A backup that holds file names that are not UTF-8 can be browsed and checked
   with Rustic.
 - `diskyard doctor` says which backup programs are installed.
+- Rustic must be 0.12.0 or later. With an older one, browsing, restoring,
+  checking and pruning now say so.
+- On NixOS, Diskyard refuses to change files the NixOS configuration makes,
+  such as `/etc/fstab`, before it changes anything, and says what to set
+  there. Share users work with and without `users.mutableUsers`. The flake
+  provides a Rustic that is new enough.
 - The diskyard name and icon at the top of the sidebar lead to the Overview.
 - A Heartbeat destination tells Gatus what is wrong, and no longer needs a
   failure address for it.
