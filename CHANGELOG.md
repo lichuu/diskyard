@@ -3,6 +3,23 @@
 Each release has a section here. The release workflow publishes the section
 of the version it builds as the release notes.
 
+## 2.3.0
+
+- **Protection** starts with your shares: which are backed up, which are not,
+  and whose backup check failed, is missing or is out of date. From there you
+  can back a share up, run or add a check, restore, or say that a share needs
+  no backup.
+- A notice about several shares names them, and opens them on **Protection**.
+  So do the lines of the Protection card on the Overview.
+- The state beside the Protection title counts the shares too. It said "All
+  jobs successful" while shares had no backup.
+- A backup check that is older than the backup's settings, overdue, stopped
+  or paused is called out of date. It used to say that the backup had not
+  been checked.
+- A new backup job for a repository whose password is saved no longer needs
+  the password typed again.
+- The diskyard name and icon at the top of the sidebar lead to the Overview.
+
 ## 2.2.0
 
 ### The console

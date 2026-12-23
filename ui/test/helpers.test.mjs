@@ -209,6 +209,10 @@ test('share backups follow the selected ID across path changes and reject missin
   const unknown = buildJobSpec({ kind: 'backup.verify', backupRepo: '/r', backupProgram: '' }, shares);
   assert.equal(unknown.ok && 'engine' in unknown.spec, false);
 
+  // A stored password is named only when the form says so.
+  const stored = buildJobSpec({ kind: 'backup.restic', shareName: 'photos', backupRepo: '/r', backupSecretName: 'restic:/r' }, shares);
+  assert.equal(stored.ok && stored.spec.secretName, 'restic:/r');
+
   // Rejects empty or whitespace-only repository URLs
   const emptyRepo = buildJobSpec(
     { kind: 'backup.restic', shareName: 'photos', backupRepo: '   ' },

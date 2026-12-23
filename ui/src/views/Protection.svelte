@@ -19,7 +19,8 @@
     type JobGoal,
     jobGroup,
     jobWhat,
-    jobsPill,
+    onlyRepo,
+    protectionPill,
     lastRunPill,
     moveFolderHasNfs,
     newestFirst,
@@ -37,6 +38,7 @@
     type JobGroup,
   } from '../lib/protection';
   import {
+    getRecoveryReadiness,
     listSnapshotFiles,
     restoreSnapshotFile,
     scanSSHHostKey,
@@ -44,8 +46,12 @@
     trustSSHHostKey,
     type SSHHostKeyEntry,
     type SSHTestResult,
+    type ShareRecoveryStatus,
     type SnapshotFile,
   } from '../lib/recovery';
+  import { shareGroups, type ShareGroupId } from '../lib/overview';
+  import { refreshNotices } from '../lib/notices.svelte';
+  import { setNoBackup } from '../lib/noBackup.svelte';
   import { confirmAction, toast, uiState } from '../lib/ui.svelte';
   import { clearDirty, confirmDiscard, trackDirty } from '../lib/dirty.svelte';
   import { keepWords, parseExcludeLines, parsePathLines, type BackupProgram as BackupProgramName } from '../lib/jobEdit';
@@ -54,6 +60,7 @@
   import FolderRulePicker from '../components/FolderRulePicker.svelte';
   import JobRunHistory from '../components/JobRunHistory.svelte';
   import BackupRestore from '../components/BackupRestore.svelte';
+  import ShareProtection from '../components/ShareProtection.svelte';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import MoreMenu, { type MenuAction } from '../components/MoreMenu.svelte';
   import RunLog from '../components/RunLog.svelte';
@@ -115,7 +122,19 @@
     return true;
   }
   let jobs = $state<Job[]>([]);
-  const allJobs = $derived(jobsPill(jobs));
+  let jobsLoaded = $state(false);
+  // Whether each share is backed up and checked: null until it is read.
+  let readiness = $state<ShareRecoveryStatus[] | null>(null);
+  let readinessFailed = $state(false);
+  const groups = $derived(readiness && shareGroups(readiness));
+  const pagePill = $derived(protectionPill(jobs, groups, readinessFailed));
+  let openGroups = $state<Partial<Record<ShareGroupId, boolean>>>({});
+  let shareList = $state<ShareProtection | null>(null);
+  // Nothing is backed up yet: what to do about it shows without a click.
+  $effect(() => {
+    if (!jobsLoaded || !groups?.length || jobs.some((j) => j.kind === 'backup.restic')) return;
+    untrack(() => (openGroups['not-backed-up'] ??= true));
+  });
   let runs = $state<JobRun[]>([]);
   let shares = $state<Share[]>([]);
   let pools = $state<Pool[]>([]);
@@ -160,20 +179,25 @@
   // server chooses again when it saves the job.
   let jProgram = $state<BackupProgramName | ''>('');
   let jProgramPicked = $state(false);
+  // The repository whose password the server already has.
+  let jSavedRepo = $state('');
+  const jPasswordSaved = $derived(jSavedRepo !== '' && jSavedRepo === jBackupRepo.trim());
   $effect(() => {
     const kind = jKind;
     const repo = jBackupRepo.trim();
     const shareId = kind === 'backup.restic' ? shares.find((s) => s.name === jShare)?.id : undefined;
     const exclude = kind === 'backup.restic' ? parseExcludeLines(jExcludeText).patterns : [];
-    if (jProgramPicked) return;
-    jProgram = '';
+    const picked = jProgramPicked;
+    if (!picked) jProgram = '';
     if (!repo || (kind !== 'backup.restic' && kind !== 'backup.verify')) return;
     let stale = false;
     const timer = setTimeout(async () => {
       const res = await api.GET('/api/v1/backups/credentials', {
         params: { query: { tool: 'restic', repo, shareId, exclude: exclude.length ? exclude : undefined } },
       });
-      if (stale || jProgramPicked) return;
+      if (stale) return;
+      jSavedRepo = res.data?.passwordSet ? repo : '';
+      if (picked) return;
       jProgram = (kind === 'backup.verify' ? res.data?.verifyEngine : res.data?.backupEngine) ?? '';
     }, 250);
     return () => {
@@ -408,8 +432,25 @@
     }
   }
 
+  // The report behind the Shares list. The bell says the same, so when a
+  // group changes the bell reads it again too.
+  let readinessSeq = 0;
+  let lastGroups = '';
+  async function loadReadiness() {
+    const seq = ++readinessSeq;
+    const res = await getRecoveryReadiness();
+    if (seq !== readinessSeq) return;
+    readinessFailed = !res.data;
+    readiness = res.data ? (res.data.shares ?? []) : null;
+    if (!groups) return;
+    const sig = JSON.stringify(groups.map((g) => [g.id, g.shares.map((s) => s.name)]));
+    if (lastGroups && sig !== lastGroups) void refreshNotices(true);
+    lastGroups = sig;
+  }
+
   async function load(silent = false) {
     if (!silent) err = '';
+    const report = loadReadiness();
     const [jRes, sRes, cRes, stRes, sessRes, fRes, pRes] = await Promise.all([
       api.GET('/api/v1/jobs'),
       api.GET('/api/v1/shares'),
@@ -430,6 +471,7 @@
     if (jRes.error && !silent) err = apiErr(jRes.error);
     if (jRes.data) {
       jobs = jRes.data.jobs ?? [];
+      jobsLoaded = true;
       runs = jRes.data.runs ?? [];
       if (selectedRun) {
         const updated = runs.find((r) => r.id === selectedRun!.id);
@@ -475,7 +517,7 @@
       }
     }
 
-    await loadSnaps();
+    await Promise.all([loadSnaps(), report]);
   }
 
   async function loadSnaps() {
@@ -600,6 +642,7 @@
         keepMonthly: jKeepMonthly,
         pruneEvery: jPruneEvery,
         backupExclude: exclude.patterns,
+        backupSecretName: jPasswordSaved && !jBackupPassword ? `restic:${jSavedRepo}` : '',
         snapPrefix: jSnapPrefix,
         snapKeepCount: jSnapKeep,
         pruneOlderThanDays: jPruneDays,
@@ -675,12 +718,64 @@
       jNameCustom = false;
       jSchedTouched = false;
       await load();
+      if (jobFormFromShares) void shareList?.refocus();
     }
   }
 
   function openJobForm() {
     jobFormOpen = true;
     jobFormErr = '';
+    jobFormFromShares = false;
+  }
+
+  // From the Shares list the dialog opens on its last step, with what the
+  // list knows filled in and nothing left from a form given up before.
+  let jobFormFromShares = false;
+  function openJobFormFor(kind: string, repo: string, share = '') {
+    openJobForm();
+    jobFormFromShares = true;
+    jNameCustom = false;
+    jSchedTouched = false;
+    jBackupPassword = '';
+    jExcludeText = '';
+    jBackupRepo = repo;
+    if (share) jShare = share;
+    pickKind(kind);
+  }
+
+  async function runChecks(list: Job[]) {
+    if (isReadOnly) return;
+    err = '';
+    const waiting = list.filter((j) => !isJobRunning(j));
+    const started = await Promise.all(
+      waiting.map((j) => api.POST('/api/v1/jobs/{id}/trigger', { params: { path: { id: j.id } } })),
+    );
+    started.forEach((res, i) => {
+      if (res.error) {
+        err = apiErr(res.error);
+        toast.err(err);
+      } else toast.info(`Started "${waiting[i].name}".`);
+    });
+    await load(true);
+  }
+
+  async function markNoBackup(name: string, noBackup: boolean) {
+    const sh = shares.find((s) => s.name === name);
+    if (isReadOnly || !sh) return;
+    err = await setNoBackup(sh, noBackup);
+    await load(true);
+  }
+
+  async function showRestore(job: Job) {
+    restoreJobId = job.id;
+    await tick();
+    focusJob(job.id, 'start');
+  }
+
+  function focusJob(id: string, block: ScrollLogicalPosition = 'center') {
+    const el = document.querySelector<HTMLElement>(`[data-job="${CSS.escape(id)}"]`);
+    el?.scrollIntoView({ block });
+    el?.focus({ preventScroll: true });
   }
 
   async function closeJobForm() {
@@ -691,6 +786,7 @@
     jGoal = '';
     jNameCustom = false;
     jSchedTouched = false;
+    if (jobFormFromShares) void shareList?.refocus();
   }
 
   // The choice button disappears when the step changes. Keep Escape
@@ -983,11 +1079,7 @@
     if (!r || r.kind !== 'job' || subtab !== 'jobs' || !jobs.some((j) => j.id === r.name)) return;
     untrack(() => {
       uiState.reveal = null;
-      void tick().then(() => {
-        const el = document.querySelector<HTMLElement>(`[data-job="${CSS.escape(r.name)}"]`);
-        el?.scrollIntoView({ block: 'center' });
-        el?.focus({ preventScroll: true });
-      });
+      void tick().then(() => focusJob(r.name));
     });
   });
 
@@ -1052,7 +1144,7 @@
 <div class="page-head head">
   <div class="title-line">
     <h1>Protection</h1>
-    {#if subtab === 'jobs' && allJobs}<span class="badge state {allJobs.tone}">{allJobs.text}</span>{/if}
+    {#if subtab === 'jobs' && pagePill}<span class="badge state {pagePill.tone}">{pagePill.text}</span>{/if}
   </div>
   <div class="head-acts">
     {#if !isReadOnly && subtab === 'jobs' && !jobFormOpen}
@@ -1207,7 +1299,7 @@
                 <input type="text" bind:value={jBackupRepo} placeholder="s3:https://... or /mnt/backup-repo" required />
               </label>
               <label class="field">Backup password (saved encrypted)
-                <input type="password" bind:value={jBackupPassword} autocomplete="new-password" />
+                <input type="password" bind:value={jBackupPassword} placeholder={jPasswordSaved ? 'Saved' : ''} autocomplete="new-password" />
               </label>
               <BackupProgram bind:value={jProgram} name="job-program" onpick={() => { jProgramPicked = true; }} />
               {@const excludeCount = jExcludeText.split('\n').filter((l) => l.trim()).length}
@@ -1260,7 +1352,7 @@
               <details class="reveal">
                 <summary>Password, if it is not saved yet</summary>
                 <label class="field">Backup password
-                  <input type="password" bind:value={jBackupPassword} autocomplete="new-password" />
+                  <input type="password" bind:value={jBackupPassword} placeholder={jPasswordSaved ? 'Saved' : ''} autocomplete="new-password" />
                 </label>
               </details>
               <details class="reveal">
@@ -1498,6 +1590,25 @@
 
     {#if orphanRun}
       <div class="card">{@render logPanel(orphanRun)}</div>
+    {/if}
+
+    {#if jobsLoaded && (groups?.length || (readinessFailed && shares.length > 0))}
+      <ShareProtection
+        bind:this={shareList}
+        bind:open={openGroups}
+        {groups}
+        {jobs}
+        {shares}
+        {now}
+        readOnly={isReadOnly}
+        isRunning={isJobRunning}
+        onBackUp={(share) => openJobFormFor('backup.restic', onlyRepo(jobs), share)}
+        onAddCheck={(repo) => openJobFormFor('backup.verify', repo)}
+        onCheck={runChecks}
+        onShowJob={(job) => focusJob(job.id)}
+        onRestore={showRestore}
+        onNoBackup={markNoBackup}
+      />
     {/if}
 
     {#if jobs.length === 0}

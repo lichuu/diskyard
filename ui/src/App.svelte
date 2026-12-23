@@ -122,6 +122,14 @@
     return true;
   }
 
+  // A plain click goes the way of the nav buttons, so unsaved edits are asked
+  // about first; any other opens a tab as links do.
+  function brandClick(e: MouseEvent) {
+    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    void navigateTo('overview');
+  }
+
   // Back, Forward, or a typed or pasted address.
   async function onHashChange() {
     if (!session?.authenticated || isMemberSelfService(session)) return;
@@ -538,10 +546,10 @@
 {:else}
   <div class="shell" class:collapsed={collapsed && !narrow}>
     <aside class="sidebar">
-      <div class="brand">
+      <a class="brand" href="#/overview" aria-label="diskyard" onclick={brandClick}>
         <img src="/favicon.svg" alt="" width="24" height="24" />
         <span class="brand-name">diskyard</span>
-      </div>
+      </a>
       <div class="server" title={notices.host}>
         <span class="server-dot {serverTone}" aria-hidden="true"></span>
         <span>{notices.host || 'This server'}</span>

@@ -2,6 +2,20 @@
 
 Backups, snapshots and upkeep are jobs, under **Protection → Jobs** or `diskyard job`. **New job** asks what you are after (**Backup**, **Snapshots** or **Maintenance**), then how, then only the fields that choice needs. Jobs run in `diskyard-web`; whatever needs root runs in the agent.
 
+## Which shares are backed up
+
+**Shares**, at the top of **Protection → Jobs**, lists every share by the state of its backup. A notice in the bell or on the Overview about shares opens its group here.
+
+| Group | What to do |
+| --- | --- |
+| Backup failing | **Show job** goes to the backup job. |
+| Backup check failing, never made or out of date | **Check now** runs the **Verify a backup** jobs of the repositories these shares are backed up to. Without such a job, **Add a check** creates one. **Restore** opens the backups of a share, except while its check is failing. |
+| Not backed up | **Back up** creates a backup job for the share, with the repository filled in when all backup jobs use the same one. A share that already has a backup job shows **Show job** instead. **No backup needed** stops the reminders. |
+| Backed up | **Restore** opens the backups of the share. |
+| No backup needed | **Needs a backup** turns the reminders on again. |
+
+A check is out of date when it is older than the backup's present settings, or is overdue, stopped or paused. A share backed up only by another tool, which a **Monitor another backup** job watches, has no **Restore**, and Diskyard can check that backup only when the tool is restic.
+
 ## Schedules
 
 A job runs on a schedule, by hand (**Run now**, `diskyard job trigger ID`), or both. The schedule is a 5-field cron expression in the server's time zone, such as `30 2 * * *` for 02:30 every day, or a shortcut such as `@daily`. The console offers **Every night** (02:00), **Every week** (Sunday 03:00), **Every month** (the 1st, 03:00), **Every hour** and **Custom**. An empty schedule means by hand only.
@@ -29,7 +43,7 @@ sudo -u _diskyard diskyard job runs ID
 sudo -u _diskyard diskyard job log RUN_ID
 ```
 
-**Protection** shows whether every job's latest run succeeded or how many failed. A scheduled job that has not succeeded for longer than its schedule plus a grace period (at least two hours) raises an [alert](alerts.md).
+Beside its title, **Protection** shows the shares that need something, or else whether every job's latest run succeeded or how many failed. A scheduled job that has not succeeded for longer than its schedule plus a grace period (at least two hours) raises an [alert](alerts.md).
 
 ## The source check
 
@@ -49,7 +63,7 @@ A new, empty share is backed up until it first holds something. From then on an 
 **Back up a share (restic, Rustic)** backs up a share, or fixed folders, to a restic repository, with restic or with [Rustic](#rustic).
 
 - **The repository must exist.** Diskyard never creates one, and a backup to an empty place fails. Create it first, for example `restic -r s3:https://s3.example.com/nas-backup init` or `rustic -r /mnt/backup/nas init`, and give the job the same address and password. Both programs can use a repository either of them made. A repository in a folder on this machine must be inside the [`shareRoots`](configuration.md#agentjson).
-- The password and the storage credentials of the repository's backend (S3 keys, a B2 key, an SSH key, …) are stored encrypted and passed only to the program that makes the backup.
+- The password and the storage credentials of the repository's backend (S3 keys, a B2 key, an SSH key, …) are stored encrypted and passed only to the program that makes the backup. A new job for a repository whose password is saved uses that password when you leave the field empty.
 - A job that backs up a share follows the share when its folder changes. Folders outside the share roots can be backed up only when they are under `backupRoots` in [`agent.json`](configuration.md#agentjson).
 - **Diskyard's settings** adds a consistent copy of Diskyard's database and master key to the backup; see [Backing up Diskyard](backup-diskyard.md).
 - Exclude patterns are restic's `--exclude` patterns, with either program.

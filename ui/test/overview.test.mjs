@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ago, headline, poolFill, shareLine, shareToneLabel, thingsToLookAt, worstFirst } from '../src/lib/overview.ts';
+import { SHARE_GROUPS, ago, headline, namesLine, poolFill, shareGroupOf, shareGroups, shareLine, shareToneLabel, thingsToLookAt, worstFirst } from '../src/lib/overview.ts';
 
 const now = Date.parse('2026-12-14T12:00:00Z');
 const well = { inSync: true, includeActive: true, smbActive: true, nfsActive: true, problems: [], shares: [] };
@@ -120,9 +120,16 @@ test('shares in the same state are one protection row, worst first', async () =>
     { name: 'media', status: 'at_risk' },
   ], now);
   assert.deepEqual(groups, [
-    { tone: 'broken', line: 'No backup yet', names: ['media', 'photos'] },
-    { tone: 'on', line: 'Backed up', names: ['a', 'b'] },
+    { tone: 'broken', line: 'No backup yet', names: ['media', 'photos'], group: 'not-backed-up' },
+    { tone: 'on', line: 'Backed up', names: ['a', 'b'], group: 'backed-up' },
   ]);
+  // One line can hold shares of two groups: it leads to the first of them.
+  const at = '2026-12-14T10:00:00Z';
+  const mixed = protectionGroups([
+    { name: 'a', status: 'warning', backedUp: true, lastBackupAt: at, lastBackupStatus: 'ok' },
+    { name: 'b', status: 'warning', backedUp: false, lastBackupAt: at, lastBackupStatus: 'ok' },
+  ], now);
+  assert.deepEqual(mixed.map((g) => [g.names, g.group]), [[['a', 'b'], 'not-backed-up']]);
 });
 
 test('a share that needs no backup is never a thing to look at and sorts last, in a neutral tone', async () => {
@@ -134,8 +141,8 @@ test('a share that needs no backup is never a thing to look at and sorts last, i
   assert.deepEqual(thingsToLookAt({ ...well, shares }), []);
   assert.deepEqual(worstFirst(shares).map((s) => s.name), ['media', 'scratch']);
   assert.deepEqual(protectionGroups(shares, now), [
-    { tone: 'on', line: 'Backed up', names: ['media'] },
-    { tone: 'none', line: 'No backup needed', names: ['scratch'] },
+    { tone: 'on', line: 'Backed up', names: ['media'], group: 'backed-up' },
+    { tone: 'none', line: 'No backup needed', names: ['scratch'], group: 'no-backup-needed' },
   ]);
 });
 
@@ -165,6 +172,48 @@ test('shares are not backed up, not checked or failing, each counted apart', () 
   assert.deepEqual(look([{ name: 'e', status: 'at_risk', backedUp: true }, { name: 'h', status: 'at_risk', backedUp: true }]), [
     ['broken', 'The backup check for 2 shares is failing.', '#/protection'],
   ]);
+});
+
+test('a check that is older than the backup is out of date, not missing', () => {
+  const backed = { status: 'warning', backedUp: true, lastBackupStatus: 'ok' };
+  const old = { ...backed, lastVerifiedAt: '2026-12-01T10:00:00Z', lastVerifiedSummary: 'stale: ok' };
+  const look = (shares) => thingsToLookAt({ ...well, shares }).map((i) => [i.tone, i.text]);
+  assert.deepEqual(look([{ name: 'a', ...old }]), [['hold', 'The backup check for "a" is out of date.']]);
+  assert.deepEqual(look([{ name: 'a', ...old }, { name: 'b', ...old }, { name: 'c', ...backed }]), [
+    ['hold', 'The backup of "c" has not been checked.'],
+    ['hold', 'The backup check for 2 shares is out of date.'],
+  ]);
+});
+
+test('every share is in one group, in a fixed order, and the bell says the same as the row', () => {
+  const shares = [
+    { name: 'g', status: 'not_needed', backedUp: false },
+    { name: 'f', status: 'protected', backedUp: true },
+    { name: 'e', status: 'warning', backedUp: true, lastVerifiedAt: '2026-12-01T10:00:00Z' },
+    { name: 'd', status: 'warning', backedUp: true },
+    { name: 'c2', status: 'at_risk', backedUp: false },
+    { name: 'c1', status: 'warning', backedUp: false },
+    { name: 'b', status: 'at_risk', backedUp: true },
+    { name: 'a', status: 'at_risk', backedUp: false, lastBackupStatus: 'failed' },
+  ];
+  const groups = shareGroups(shares);
+  assert.deepEqual(groups.map((g) => g.id), [...SHARE_GROUPS]);
+  assert.deepEqual(groups.map((g) => g.tone), ['broken', 'broken', 'hold', 'hold', 'hold', 'on', 'none']);
+  assert.deepEqual(groups.flatMap((g) => g.shares.map((s) => s.name)), ['a', 'b', 'c1', 'c2', 'd', 'e', 'f', 'g']);
+  assert.equal(shareGroupOf(shares[0]), 'no-backup-needed');
+  const items = thingsToLookAt({ ...well, shares });
+  assert.deepEqual(items.map((i) => i.text), groups.slice(0, 5).map((g) => g.text));
+  assert.deepEqual(items.map((i) => i.group), groups.slice(0, 5).map((g) => g.id));
+  assert.deepEqual(items[2].shareNames, ['c1', 'c2']);
+  assert.deepEqual(groups.slice(5).map((g) => g.text), ['1 share is backed up', '1 share needs no backup']);
+  const twice = shareGroups([shares[0], shares[1], { ...shares[0], name: 'h' }, { ...shares[1], name: 'i' }]);
+  assert.deepEqual(twice.map((g) => g.text), ['2 shares are backed up', '2 shares need no backup']);
+  assert.deepEqual(shareGroups([]), []);
+});
+
+test('up to four names are listed, then three and how many more', () => {
+  assert.equal(namesLine(['a', 'b', 'c', 'd']), 'a, b, c, d');
+  assert.equal(namesLine(['a', 'b', 'c', 'd', 'e']), 'a, b, c and 2 more');
 });
 
 test('a readiness kept from before backedUp existed still reads', () => {

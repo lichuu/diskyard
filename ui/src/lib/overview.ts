@@ -12,6 +12,9 @@ export interface LookItem {
   href?: string;
   /** The one thing fixable from the Overview itself. */
   fix?: 'shares';
+  /** The group of shares on Protection it is about, and their names. */
+  group?: ShareGroupId;
+  shareNames?: string[];
 }
 
 export interface ShareProtectionLike {
@@ -108,6 +111,83 @@ export function worstFirst<T extends ShareProtectionLike>(shares: readonly T[]):
   );
 }
 
+/** What a share has or lacks, in the order the groups are listed. */
+export const SHARE_GROUPS = [
+  'backup-failing',
+  'check-failing',
+  'not-backed-up',
+  'never-checked',
+  'check-outdated',
+  'backed-up',
+  'no-backup-needed',
+] as const;
+export type ShareGroupId = (typeof SHARE_GROUPS)[number];
+
+const groupWords: Record<ShareGroupId, { tone: ShareTone; one: (name: string) => string; many: (n: number) => string }> = {
+  'backup-failing': {
+    tone: 'broken',
+    one: (name) => `The backup of "${name}" is failing.`,
+    many: (n) => `The backup of ${n} shares is failing.`,
+  },
+  'check-failing': {
+    tone: 'broken',
+    one: (name) => `The backup check for "${name}" is failing.`,
+    many: (n) => `The backup check for ${n} shares is failing.`,
+  },
+  'not-backed-up': {
+    tone: 'hold',
+    one: (name) => `"${name}" is not backed up.`,
+    many: (n) => `${n} shares are not backed up.`,
+  },
+  'never-checked': {
+    tone: 'hold',
+    one: (name) => `The backup of "${name}" has not been checked.`,
+    many: (n) => `The backup of ${n} shares has not been checked.`,
+  },
+  'check-outdated': {
+    tone: 'hold',
+    one: (name) => `The backup check for "${name}" is out of date.`,
+    many: (n) => `The backup check for ${n} shares is out of date.`,
+  },
+  'backed-up': { tone: 'on', one: () => '1 share is backed up', many: (n) => `${n} shares are backed up` },
+  'no-backup-needed': { tone: 'none', one: () => '1 share needs no backup', many: (n) => `${n} shares need no backup` },
+};
+
+/** The one group a share belongs to. */
+export function shareGroupOf(sh: ShareProtectionLike): ShareGroupId {
+  const tone = shareTone(sh.status);
+  if (tone === 'none') return 'no-backup-needed';
+  // A failed last run also means no current backup: say it failed.
+  if (tone === 'broken' && sh.lastBackupStatus === 'failed') return 'backup-failing';
+  if (!shareBackedUp(sh)) return 'not-backed-up';
+  if (tone === 'broken') return 'check-failing';
+  if (tone === 'on') return 'backed-up';
+  return sh.lastVerifiedAt ? 'check-outdated' : 'never-checked';
+}
+
+export interface ShareGroup<T extends ShareProtectionLike = ShareProtectionLike> {
+  id: ShareGroupId;
+  tone: ShareTone;
+  /** The bell's words for it, and the title of its row on Protection. */
+  text: string;
+  shares: T[];
+}
+
+/** Every share in its group, the groups that hold any in order, shares by name. */
+export function shareGroups<T extends ShareProtectionLike>(shares: readonly T[]): ShareGroup<T>[] {
+  return SHARE_GROUPS.flatMap((id) => {
+    const list = shares.filter((s) => shareGroupOf(s) === id).sort((a, b) => a.name.localeCompare(b.name));
+    if (list.length === 0) return [];
+    const { tone, one, many } = groupWords[id];
+    return [{ id, tone, text: list.length === 1 ? one(list[0].name) : many(list.length), shares: list }];
+  });
+}
+
+/** Names on one line: all of up to four, else three and how many more. */
+export function namesLine(names: readonly string[]): string {
+  return names.length <= 4 ? names.join(', ') : `${names.slice(0, 3).join(', ')} and ${names.length - 3} more`;
+}
+
 const neverScrubbed = / has never been scrubbed\.?$/;
 const snapraidChore = /^SnapRAID parity (is out of date|could not be checked)/;
 
@@ -137,38 +217,10 @@ export function thingsToLookAt(f: OverviewFacts): LookItem[] {
     out.push({ text: 'Could not check backup protection.', tone: 'hold', href: '#/protection' });
     return out;
   }
-  const tone = (s: ShareProtectionLike) => shareTone(s.status);
-  const backed = f.shares.filter((s) => shareBackedUp(s));
-  const shareNotice = (list: readonly ShareProtectionLike[], one: (name: string) => string, many: (n: number) => string, t: Tone) => {
-    if (list.length === 1) out.push({ text: one(list[0].name), tone: t, href: '#/protection' });
-    else if (list.length > 1) out.push({ text: many(list.length), tone: t, href: '#/protection' });
-  };
-  // A failed last run also means no current backup: say it failed.
-  const failing = (s: ShareProtectionLike) => tone(s) === 'broken' && s.lastBackupStatus === 'failed';
-  shareNotice(
-    f.shares.filter(failing),
-    (name) => `The backup of "${name}" is failing.`,
-    (n) => `The backup of ${n} shares is failing.`,
-    'broken',
-  );
-  shareNotice(
-    backed.filter((s) => tone(s) === 'broken' && !failing(s)),
-    (name) => `The backup check for "${name}" is failing.`,
-    (n) => `The backup check for ${n} shares is failing.`,
-    'broken',
-  );
-  shareNotice(
-    f.shares.filter((s) => !shareBackedUp(s) && !failing(s) && tone(s) !== 'none'),
-    (name) => `"${name}" is not backed up.`,
-    (n) => `${n} shares are not backed up.`,
-    'hold',
-  );
-  shareNotice(
-    backed.filter((s) => tone(s) === 'hold'),
-    (name) => `The backup of "${name}" has not been checked.`,
-    (n) => `The backup of ${n} shares has not been checked.`,
-    'hold',
-  );
+  for (const g of shareGroups(f.shares)) {
+    if (g.tone === 'on' || g.tone === 'none') continue;
+    out.push({ text: g.text, tone: g.tone, href: '#/protection', group: g.id, shareNames: g.shares.map((s) => s.name) });
+  }
   return out;
 }
 
@@ -263,6 +315,8 @@ export interface ProtectionGroup {
   /** What these shares have in common, e.g. "No backup yet". */
   line: string;
   names: string[];
+  /** The group on Protection its shares are in, the first when in several. */
+  group: ShareGroupId;
 }
 
 /** Shares in the same state as one row, worst first. */
@@ -272,8 +326,10 @@ export function protectionGroups(shares: readonly ShareProtectionLike[], now: nu
     const tone = shareTone(sh.status);
     const line = tone === 'on' || tone === 'none' ? shareToneLabel(sh.status) : shareLine(sh, now);
     const key = `${tone}\n${line}`;
-    const g = groups.get(key) ?? { tone, line, names: [] };
+    const group = shareGroupOf(sh);
+    const g = groups.get(key) ?? { tone, line, names: [], group };
     g.names.push(sh.name);
+    if (SHARE_GROUPS.indexOf(group) < SHARE_GROUPS.indexOf(g.group)) g.group = group;
     groups.set(key, g);
   }
   return [...groups.values()];

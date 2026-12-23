@@ -1,6 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { shareGroups } from '../src/lib/overview.ts';
 import {
+  checkAction,
+  coveringJobs,
+  jobCoversShare,
+  jobToRestoreFrom,
+  jobToShow,
+  normalizeRepo,
+  onlyRepo,
+  pathCovers,
+  protectionPill,
   jobGroup,
   jobWhat,
   jobsPill,
@@ -115,4 +125,104 @@ test('the jobs together are successful only when every active one succeeded', ()
   assert.deepEqual(jobsPill([job('ok'), job('failed'), job('')]), { text: '1 failed', tone: 'broken' });
   for (const other of ['', 'running', 'canceled']) assert.equal(jobsPill([job('ok'), job(other)]), null);
   assert.equal(jobsPill([]), null);
+});
+
+const media = { id: 's2', name: 'media', path: '/srv/media' };
+const restic = (id, spec, more = {}) => ({ id, kind: 'backup.restic', enabled: true, spec, ...more });
+const verify = (id, repo, more = {}) => ({ id, kind: 'backup.verify', enabled: true, spec: { repo }, ...more });
+const watch = (id, spec, more = {}) => ({ id, kind: 'backup.watch', enabled: true, spec, ...more });
+
+test('repositories and folders are compared as the server compares them', () => {
+  assert.equal(normalizeRepo(' s3:host/nas// '), 's3:host/nas');
+  assert.equal(normalizeRepo('/'), '/');
+  assert.ok(pathCovers('/srv/media/', '/srv/media'));
+  assert.ok(pathCovers('/srv//./media', '/srv/media/films'));
+  assert.ok(pathCovers('/', '/srv/media'));
+  assert.ok(!pathCovers('/srv/med', '/srv/media'));
+  assert.ok(!pathCovers('/srv/media/films', '/srv/media'));
+  assert.ok(!pathCovers('/srv/x/../media', '/srv/media'));
+  assert.ok(!pathCovers('srv', '/srv'));
+  assert.ok(!pathCovers('', '/srv'));
+});
+
+test('a job covers a share by its ID, or else by a folder at or above it', () => {
+  assert.ok(jobCoversShare(restic('a', { shareId: 's2' }), media));
+  // An ID decides alone, whatever the paths say.
+  assert.ok(!jobCoversShare(restic('a', { shareId: 's1', paths: ['/srv/media'] }), media));
+  assert.ok(!jobCoversShare(restic('a', { shareId: 's2' }), { path: '/srv/media' }));
+  assert.ok(jobCoversShare(restic('a', { paths: ['/srv/docs', '/srv'] }), media));
+  assert.ok(jobCoversShare(watch('w', { paths: ['/srv/media'] }), media));
+  assert.ok(!jobCoversShare(watch('w', { shareId: 's2' }), media));
+  assert.ok(!jobCoversShare(watch('w', {}), media));
+  assert.ok(!jobCoversShare({ id: 'm', kind: 'mirror.rclone', enabled: true, spec: { paths: ['/srv'] } }, media));
+  assert.ok(!jobCoversShare(restic('a', null), media));
+  const jobs = [watch('w', { paths: ['/srv'] }), restic('off', { shareId: 's2' }, { enabled: false }), restic('on', { shareId: 's2' })];
+  assert.deepEqual(coveringJobs(jobs, media).map((j) => j.id), ['on', 'off', 'w']);
+});
+
+test('the job shown is the one that failed, and a restore comes from the newest that worked', () => {
+  const run = (status, finishedAt) => ({ lastRun: { status, finishedAt } });
+  const jobs = [
+    restic('old', { shareId: 's2' }, run('ok', '2026-12-10T02:00:00Z')),
+    restic('new', { shareId: 's2' }, run('ok', '2026-12-13T02:00:00Z')),
+    restic('bad', { shareId: 's2' }, run('failed', '2026-12-14T02:00:00Z')),
+  ];
+  assert.equal(jobToShow(jobs, media).id, 'bad');
+  assert.equal(jobToShow(jobs.slice(0, 1), media).id, 'old');
+  assert.equal(jobToShow(jobs, { id: 's1', path: '/srv/documents' }), undefined);
+  assert.equal(jobToRestoreFrom(jobs, media).id, 'new');
+  assert.equal(jobToRestoreFrom([watch('w', { tool: 'borg', paths: ['/srv'] })], media), undefined);
+});
+
+test('checking shares runs each check of their repositories once, or adds the one missing', () => {
+  const docs = { id: 's1', path: '/srv/documents' };
+  const jobs = [
+    restic('a', { shareId: 's2', repo: 's3:h/nas/' }),
+    restic('b', { shareId: 's1', repo: 's3:h/nas' }),
+    verify('v1', 's3:h/nas'),
+    verify('v2', '/mnt/elsewhere'),
+  ];
+  assert.deepEqual(checkAction(jobs, [media, docs]), { kind: 'run', jobs: [jobs[2]] });
+  // No check of that repository: the address as the backup job has it.
+  assert.deepEqual(checkAction(jobs.slice(0, 2), [media, docs]), { kind: 'add', repo: 's3:h/nas/' });
+  // The only one is paused.
+  const paused = verify('v', 's3:h/nas', { enabled: false });
+  assert.deepEqual(checkAction([jobs[0], paused], [media]), { kind: 'show', job: paused });
+  // A watched restic repository can be checked, another tool's cannot.
+  assert.deepEqual(checkAction([watch('w', { tool: 'restic', repo: '/r', paths: ['/srv'] })], [media]), { kind: 'add', repo: '/r' });
+  assert.equal(checkAction([watch('w', { tool: 'borg', repo: '/r', paths: ['/srv'] }), verify('v', '/r')], [media]), null);
+});
+
+test('a new backup goes where all the others go, when that is one place', () => {
+  assert.equal(onlyRepo([]), '');
+  assert.equal(onlyRepo([restic('a', { repo: '/r/' }), restic('b', { repo: '/r' }), verify('v', '/other')]), '/r/');
+  assert.equal(onlyRepo([restic('a', { repo: '/r' }), restic('b', { repo: '/q' })]), '');
+});
+
+test('the page pill is good only when the shares and the jobs both are', () => {
+  const job = (status, enabled = true) => ({ enabled, lastRun: status ? { status } : null });
+  const good = [job('ok')];
+  const bad = [job('failed')];
+  const safe = { name: 'a', status: 'protected', backedUp: true };
+  const open = (n) => Array.from({ length: n }, (_, i) => ({ name: `o${i}`, status: 'at_risk', backedUp: false }));
+  const pill = (jobs, shares) => protectionPill(jobs, shareGroups(shares));
+  assert.deepEqual(pill(good, [safe, ...open(9)]), { text: '9 shares not backed up', tone: 'hold' });
+  assert.deepEqual(pill(good, open(1)), { text: '1 share not backed up', tone: 'hold' });
+  // The shares give the words, the worse of the two the tone.
+  assert.deepEqual(pill(bad, open(2)), { text: '2 shares not backed up', tone: 'broken' });
+  assert.deepEqual(pill(bad, [safe]), { text: '1 failed', tone: 'broken' });
+  assert.deepEqual(pill(good, [safe]), { text: '1 share backed up', tone: 'on' });
+  assert.equal(pill([job(null)], [safe]), null);
+  assert.deepEqual(pill(good, [{ name: 'x', status: 'not_needed' }]), { text: 'All jobs successful', tone: 'on' });
+  // Never green while a group needs something.
+  for (const s of [
+    { status: 'at_risk', backedUp: false, lastBackupStatus: 'failed' },
+    { status: 'at_risk', backedUp: true },
+    { status: 'warning', backedUp: true },
+    { status: 'warning', backedUp: true, lastVerifiedAt: '2026-12-01T00:00:00Z' },
+  ]) assert.notEqual(pill(good, [safe, { name: 's', ...s }]).tone, 'on');
+  // Not read yet: the jobs' words. Not readable: no all-clear.
+  assert.deepEqual(protectionPill(good, null), { text: 'All jobs successful', tone: 'on' });
+  assert.equal(protectionPill(good, null, true), null);
+  assert.deepEqual(protectionPill(bad, null, true), { text: '1 failed', tone: 'broken' });
 });

@@ -62,7 +62,7 @@ Under **Advanced** in the share's editor:
 | Audit log | Logs new folders, renames and deletes to syslog (facility `LOCAL7`) with Samba's `full_audit` module. |
 | Description | The share's comment, shown to clients. |
 | Size limit | A quota in GB. The folder must be on ZFS or Btrfs; Diskyard makes it a dataset or subvolume of its own when it is not one yet. Empty or 0 means none. |
-| No backup needed | The share is never reported as not backed up. |
+| No backup needed | The share is never reported as not backed up. Also in the share's menu and under [**Protection → Jobs**](jobs.md#which-shares-are-backed-up). |
 
 Masks and modes for new files and folders, a forced user and group and extra Samba options are set with `diskyard share create` or `share edit` (`--create-mask`, `--force-user`, `--option NAME=VALUE`, …). Refused users, allowed and refused hosts (addresses and networks, not names) and blocked file names are set through the API, or `--from-json` with the whole share as JSON. A share imported with such settings keeps them; the editor lists them under **Kept as they are**.
 

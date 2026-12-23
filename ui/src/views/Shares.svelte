@@ -5,6 +5,7 @@
   import { isReadOnlySession, type SessionLike } from '../lib/access';
   import { quotaToApply, shareChangeMessage } from '../lib/helpers';
   import { refreshNotices } from '../lib/notices.svelte';
+  import { setNoBackup } from '../lib/noBackup.svelte';
   import {
     buildCreateFolderRequest,
     buildDraftShare,
@@ -644,15 +645,11 @@
 
   async function toggleNoBackup(sh: Share) {
     if (isReadOnly) return;
-    const body: Share = { ...$state.snapshot(sh), noBackup: !sh.noBackup };
-    const res = await api.PUT('/api/v1/shares/{name}', { params: { path: { name: sh.name } }, body });
-    if (res.error) {
-      err = apiErr(res.error);
-      toast.err(err);
+    const failed = await setNoBackup(sh, !sh.noBackup);
+    if (failed) {
+      err = failed;
       return;
     }
-    toast.ok(body.noBackup ? `"${sh.name}" needs no backup.` : `"${sh.name}" needs a backup.`);
-    void refreshNotices(true);
     await loadAll();
   }
 

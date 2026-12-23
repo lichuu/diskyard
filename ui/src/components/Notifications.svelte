@@ -6,6 +6,7 @@
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import { bellSplit, dismissNotices, notices, refreshNotices, restoreNotices } from '../lib/notices.svelte';
   import { backAt, type BellItem } from '../lib/attention';
+  import { namesLine } from '../lib/overview';
   import { uiState } from '../lib/ui.svelte';
   import { onOutsideTap } from '../lib/outsideTap';
 
@@ -33,7 +34,11 @@
     return item.fix === 'shares' ? '#/overview' : (item.href ?? '');
   }
 
+  // The page a notice leads to puts the focus on what it names; closing must
+  // not take it back to the bell.
+  let followed = false;
   function go(item: BellItem) {
+    followed = Boolean(item.reveal);
     uiState.reveal = item.reveal ?? null;
     notices.open = false;
   }
@@ -47,14 +52,22 @@
   });
 </script>
 
+{#snippet words(item: BellItem, after: string)}
+  <span>
+    {item.text}
+    {#if (item.shareNames?.length ?? 0) > 1}<span class="notice-names">{namesLine(item.shareNames ?? [])}</span>{/if}
+    {#if after}<span class="notice-until">{after}</span>{/if}
+  </span>
+{/snippet}
+
 {#snippet line(item: BellItem, after: string)}
   {#if dest(item)}
     <a class="link-row notice-text" href={dest(item)} onclick={() => go(item)}>
-      <span>{item.text}{#if after}<span class="notice-until">{after}</span>{/if}</span>
+      {@render words(item, after)}
       <ChevronRight class="chev" size={15} strokeWidth={1.75} aria-hidden="true" />
     </a>
   {:else}
-    <span class="notice-text"><span>{item.text}{#if after}<span class="notice-until">{after}</span>{/if}</span></span>
+    <span class="notice-text">{@render words(item, after)}</span>
   {/if}
 {/snippet}
 
@@ -70,7 +83,7 @@
     {#if count > 0}<span class="bell-count">{count}</span>{/if}
   </Popover.Trigger>
   <Popover.Portal>
-    <Popover.Content class="notices" side="bottom" align="end" sideOffset={8} collisionPadding={10} aria-label="Notifications">
+    <Popover.Content class="notices" side="bottom" align="end" sideOffset={8} collisionPadding={10} aria-label="Notifications" onCloseAutoFocus={(e) => { if (followed) e.preventDefault(); followed = false; }}>
       <div class="notices-head">
         <span>Notifications</span>
         {#if count > 0}

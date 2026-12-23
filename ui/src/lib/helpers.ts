@@ -138,6 +138,8 @@ export interface JobSpecInput {
   watchRepo?: string;
   watchMaxAgeHours?: number;
   watchSecretName?: string;
+  /** The stored password a new backup job uses when none was typed. */
+  backupSecretName?: string;
   /** Checked with parsePathLines (jobEdit.ts). */
   watchPaths?: string[];
   pullSshHost?: string;
@@ -489,6 +491,7 @@ export function buildJobSpec(
       if (keepMonthly > 0) spec.keepMonthly = keepMonthly;
       if (input.pruneEvery === 'week') spec.pruneEvery = 'week';
       if (input.backupExclude && input.backupExclude.length > 0) spec.exclude = [...input.backupExclude];
+      if (input.backupSecretName) spec.secretName = input.backupSecretName;
       return { ok: true, spec };
     }
 

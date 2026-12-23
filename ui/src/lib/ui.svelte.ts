@@ -1,4 +1,5 @@
 // Reactive Svelte 5 UI feedback primitives: Toasts & Accessible Confirm Dialog.
+import type { Reveal } from './attention';
 
 export type ToastKind = 'ok' | 'bad' | 'warn' | 'info';
 
@@ -26,8 +27,8 @@ const toastTimers = new Map<number, ReturnType<typeof setTimeout>>();
 export const uiState = $state<{
   toasts: ToastItem[];
   confirm: PendingConfirm | null;
-  /** A pool, disk or job a link asked its page to open and scroll to. */
-  reveal: { kind: 'pool' | 'disk' | 'job'; name: string } | null;
+  /** What a link asked its page to open and scroll to. */
+  reveal: Reveal | null;
 }>({
   toasts: [],
   confirm: null,

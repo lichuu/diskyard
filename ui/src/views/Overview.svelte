@@ -469,12 +469,15 @@
       {:else}
         <ul class="lines">
           {#each groups as g}
-            <li>
-              <div class="line-main">
-                <strong>{g.line}</strong>
-                <span class="muted small">{g.names.join(', ')}</span>
-              </div>
-              <span class="badge state {g.tone}">{toneBadge(g.tone, g.names.length)}</span>
+            <li class="linked">
+              <a class="link-row" href="#/protection" onclick={() => (uiState.reveal = { kind: 'shares', name: g.group })}>
+                <div class="line-main">
+                  <strong>{g.line}</strong>
+                  <span class="muted small">{g.names.join(', ')}</span>
+                </div>
+                <span class="badge state {g.tone}">{toneBadge(g.tone, g.names.length)}</span>
+                <ChevronRight class="chev" size={15} strokeWidth={1.75} aria-hidden="true" />
+              </a>
             </li>
           {/each}
         </ul>
@@ -561,6 +564,10 @@
   .lines { list-style: none; margin: 0; padding: 0; }
   .lines > li { display: flex; align-items: center; justify-content: space-between; gap: 6px 12px; padding: 12px 16px; min-width: 0; }
   .lines > li + li { border-top: 1px solid var(--hairline); }
+  /* The line is the link: its padding is the target's. */
+  .lines > li.linked { display: block; padding: 0; }
+  .linked > .link-row { gap: 6px 12px; margin: 0; padding: 12px 16px; border-radius: 0; }
+  .lines:last-child > li.linked:last-child > .link-row { border-radius: 0 0 calc(var(--radius) - 1px) calc(var(--radius) - 1px); }
   .lines strong { font-weight: 600; }
   .line-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; overflow-wrap: anywhere; }
   .lines .badge, .lines .btn { flex: none; }

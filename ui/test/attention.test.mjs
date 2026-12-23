@@ -189,6 +189,16 @@ test('SnapRAID lines and the SnapRAID alert are one notice, in the alert’s wor
   assert.deepEqual(bell[0].reveal, { kind: 'pool', name: 'snapraid' });
 });
 
+test('an item about shares keeps their names and leads to their group, with the same key', () => {
+  const [item] = mergeAttention(thingsToLookAt({ ...well, shares: unprotected(2) }), []);
+  assert.deepEqual(item.reveal, { kind: 'shares', name: 'not-backed-up' });
+  assert.equal(item.group, 'not-backed-up');
+  assert.deepEqual(item.shareNames, ['s0', 's1']);
+  // The key comes from the words alone: other names, same dismissal.
+  const [renamed] = mergeAttention([{ text: item.text, tone: 'hold', href: '#/protection' }], []);
+  assert.equal(renamed.key, item.key);
+});
+
 test('an item names the pool, disk or job its page opens', () => {
   assert.deepEqual(revealOf('pool:zfs:tank:state'), { kind: 'pool', name: 'tank' });
   assert.deepEqual(revealOf('pool:tank:state'), { kind: 'pool', name: 'tank' });

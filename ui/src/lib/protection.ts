@@ -1,5 +1,7 @@
 // Words for the Protection page: what a job does, when it runs and how its
-// last run went, in the person's words. No imports, so unit tests can load it.
+// last run went, in the person's words, and which jobs look after a share.
+// Only type imports, so unit tests can load it.
+import type { ShareGroup, ShareGroupId } from './overview';
 
 export type Tone = 'on' | 'hold' | 'broken' | '';
 
@@ -283,6 +285,151 @@ export function jobsPill(jobs: { enabled: boolean; lastRun?: RunLike | null }[])
   if (failed) return { text: `${failed} failed`, tone: 'broken' };
   if (active.length && active.every((j) => j.lastRun?.status === 'ok')) return { text: 'All jobs successful', tone: 'on' };
   return null;
+}
+
+const groupPill: Partial<Record<ShareGroupId, (shares: string) => string>> = {
+  'backup-failing': (s) => `Backup of ${s} failing`,
+  'check-failing': (s) => `Backup check of ${s} failing`,
+  'not-backed-up': (s) => `${s} not backed up`,
+  'never-checked': (s) => `Backup of ${s} not checked`,
+  'check-outdated': (s) => `Backup check of ${s} out of date`,
+};
+
+/**
+ * The pill beside the Protection title: the shares and the jobs together, in
+ * the worse of their tones. Shares that need something give the words, then
+ * jobs that do; it is good only when both are. groups is null until the
+ * protection report is there, and failed says that it could not be read.
+ */
+export function protectionPill(
+  jobs: Parameters<typeof jobsPill>[0],
+  groups: readonly Pick<ShareGroup, 'id' | 'tone' | 'shares'>[] | null,
+  failed = false,
+): { text: string; tone: Tone } | null {
+  const job = jobsPill(jobs);
+  if (groups === null) return failed && job?.tone === 'on' ? null : job;
+  const count = (n: number) => (n === 1 ? '1 share' : `${n} shares`);
+  const worst = groups.find((g) => groupPill[g.id]);
+  if (worst) {
+    const broken = job?.tone === 'broken' || groups.some((g) => g.tone === 'broken');
+    return { text: groupPill[worst.id]!(count(worst.shares.length)), tone: broken ? 'broken' : 'hold' };
+  }
+  const safe = groups.find((g) => g.id === 'backed-up');
+  return job?.tone === 'on' && safe ? { text: `${count(safe.shares.length)} backed up`, tone: 'on' } : job;
+}
+
+/** What says which shares and repository a job works on. */
+export interface CoverJob {
+  id: string;
+  kind: string;
+  enabled: boolean;
+  spec?: unknown;
+  lastRun?: RunLike | null;
+}
+
+// The next functions mirror the server's (internal/web/recovery.go), which
+// decides from the same jobs whether a share is backed up and checked.
+
+/** Surrounding space and a trailing slash do not make another repository. */
+export function normalizeRepo(repo: string): string {
+  const r = repo.trim();
+  return r.length > 1 ? r.replace(/\/+$/, '') : r;
+}
+
+function cleanPath(p: string): string | null {
+  if (!p.startsWith('/')) return null;
+  const parts = p.split('/');
+  if (parts.includes('..')) return null;
+  return '/' + parts.filter((s) => s && s !== '.').join('/');
+}
+
+/** Whether target is parent or a folder under it. */
+export function pathCovers(parent: string, target: string): boolean {
+  const p = cleanPath(parent);
+  const t = cleanPath(target);
+  if (p === null || t === null) return false;
+  return p === t || p === '/' || t.startsWith(p + '/');
+}
+
+function specOf(job: CoverJob): Record<string, unknown> {
+  return (job.spec && typeof job.spec === 'object' ? job.spec : {}) as Record<string, unknown>;
+}
+
+/** The address of a job's repository as it is saved. */
+function repoOf(job: CoverJob): string {
+  return str(specOf(job), 'repo');
+}
+
+/** Whether a backup.restic or backup.watch job looks after the share. */
+export function jobCoversShare(job: CoverJob, share: { id?: string; path: string }): boolean {
+  if (job.kind !== 'backup.restic' && job.kind !== 'backup.watch') return false;
+  const spec = specOf(job);
+  if (job.kind === 'backup.restic' && spec.shareId) return spec.shareId === share.id;
+  const paths = Array.isArray(spec.paths) ? spec.paths : [];
+  return paths.some((p) => typeof p === 'string' && pathCovers(p, share.path));
+}
+
+/** The jobs that look after a share: backups before watches, those that run
+ * before paused ones. */
+export function coveringJobs<T extends CoverJob>(jobs: readonly T[], share: { id?: string; path: string }): T[] {
+  const rank = (j: T) => (j.kind === 'backup.restic' ? 0 : 2) + (j.enabled ? 0 : 1);
+  return jobs.filter((j) => jobCoversShare(j, share)).sort((a, b) => rank(a) - rank(b));
+}
+
+/** The job to look at when a share's backup is not as it should be. */
+export function jobToShow<T extends CoverJob>(jobs: readonly T[], share: { id?: string; path: string }): T | undefined {
+  const list = coveringJobs(jobs, share);
+  return list.find((j) => j.enabled && j.lastRun?.status === 'failed') ?? list[0];
+}
+
+/** The backup job to restore a share from: the newest that worked, else any.
+ * Undefined when only a watch job, whose backups are another tool's, has it. */
+export function jobToRestoreFrom<T extends CoverJob>(jobs: readonly T[], share: { id?: string; path: string }): T | undefined {
+  const at = (j: T) => (j.lastRun?.status === 'ok' ? (j.lastRun.finishedAt ?? j.lastRun.startedAt ?? '') : '');
+  return coveringJobs(jobs, share)
+    .filter((j) => j.kind === 'backup.restic')
+    .sort((a, b) => at(b).localeCompare(at(a)))[0];
+}
+
+/** What can be done about the checks of some shares' backups. */
+export type CheckAction<T> =
+  | { kind: 'run'; jobs: T[] }
+  | { kind: 'add'; repo: string }
+  /** The only check is paused. */
+  | { kind: 'show'; job: T };
+
+/**
+ * The checks of the repositories the shares are backed up to: the enabled
+ * verify jobs, else the first repository that has none, else a paused one.
+ * Null when nothing here can check them (another tool's backups).
+ */
+export function checkAction<T extends CoverJob>(
+  jobs: readonly T[],
+  shares: readonly { id?: string; path: string }[],
+): CheckAction<T> | null {
+  const repos = new Map<string, string>();
+  for (const share of shares) {
+    for (const j of coveringJobs(jobs, share)) {
+      // Verify opens restic repositories only.
+      if (j.kind === 'backup.watch' && specOf(j).tool !== 'restic') continue;
+      const repo = repoOf(j);
+      if (repo && !repos.has(normalizeRepo(repo))) repos.set(normalizeRepo(repo), repo);
+    }
+  }
+  const verify = jobs.filter((j) => j.kind === 'backup.verify' && repos.has(normalizeRepo(repoOf(j))));
+  const run = verify.filter((j) => j.enabled);
+  if (run.length > 0) return { kind: 'run', jobs: run };
+  for (const [key, repo] of repos) {
+    if (!verify.some((j) => normalizeRepo(repoOf(j)) === key)) return { kind: 'add', repo };
+  }
+  return verify.length > 0 ? { kind: 'show', job: verify[0] } : null;
+}
+
+/** The repository every backup.restic job writes to, or '' when they use
+ * several or there is none. */
+export function onlyRepo(jobs: readonly CoverJob[]): string {
+  const repos = jobs.filter((j) => j.kind === 'backup.restic').map(repoOf).filter(Boolean);
+  return new Set(repos.map(normalizeRepo)).size === 1 ? repos[0] : '';
 }
 
 /** How long a run took. */

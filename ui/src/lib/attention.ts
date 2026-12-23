@@ -11,9 +11,10 @@ export interface AlertLike {
   message: string;
 }
 
-/** The one thing an item is about, for its page to open and scroll to. */
+/** The one thing an item is about, for its page to open and scroll to. For
+ * shares the name is their group's id (ShareGroupId). */
 export interface Reveal {
-  kind: 'pool' | 'disk' | 'job';
+  kind: 'pool' | 'disk' | 'job' | 'shares';
   name: string;
 }
 
@@ -24,7 +25,7 @@ export interface BellItem extends LookItem {
    * old one no longer hides it.
    */
   key: string;
-  /** The pool, disk or job it names, when there is one. */
+  /** The pool, disk, job or group of shares it names, when there is one. */
   reveal?: Reveal;
 }
 
@@ -157,7 +158,7 @@ export function mergeAttention(items: readonly LookItem[], alerts: readonly Aler
       }
       continue;
     }
-    drafts.push({ ...i, parts: [i.text], subject, reveal: revealOf(subject) });
+    drafts.push({ ...i, parts: [i.text], subject, reveal: i.group ? { kind: 'shares', name: i.group } : revealOf(subject) });
   }
   const sorted = [...alerts].sort((a, b) => a.key.localeCompare(b.key));
   for (const a of sorted) {
@@ -197,6 +198,8 @@ export function mergeAttention(items: readonly LookItem[], alerts: readonly Aler
       if (d.href) item.href = d.href;
       if (d.fix) item.fix = d.fix;
       if (d.reveal && (d.href || d.fix)) item.reveal = d.reveal;
+      if (d.group) item.group = d.group;
+      if (d.shareNames) item.shareNames = d.shareNames;
       return item;
     });
 }
