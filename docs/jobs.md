@@ -60,9 +60,9 @@ A new, empty share is backed up until it first holds something. From then on an 
 
 ### restic and Rustic
 
-**Back up a share (restic, Rustic)** backs up a share, or fixed folders, to a restic repository, with restic or with [Rustic](#rustic).
+**Back up a share (Rustic, restic)** backs up a share, or fixed folders, to a restic repository, with [Rustic](#rustic) or with restic. One of the two programs is enough: [Rustic](#rustic) does everything on this page alone.
 
-- **The repository must exist.** Diskyard never creates one, and a backup to an empty place fails. Create it first, for example `restic -r s3:https://s3.example.com/nas-backup init` or `rustic -r /mnt/backup/nas init`, and give the job the same address and password. Both programs can use a repository either of them made. A repository in a folder on this machine must be inside the [`shareRoots`](configuration.md#agentjson).
+- **The repository must exist.** Diskyard never creates one, and a backup to an empty place fails. Create it first, for example `rustic -r /mnt/backup/nas init` or `restic -r s3:https://s3.example.com/nas-backup init`, and give the job the same address and password. Both programs can use a repository either of them made. See [Create a repository](#create-a-repository). A repository in a folder on this machine must be inside the [`shareRoots`](configuration.md#agentjson).
 - The password and the storage credentials of the repository's backend (S3 keys, a B2 key, an SSH key, …) are stored encrypted and passed only to the program that makes the backup. A new job for a repository whose password is saved uses that password when you leave the field empty.
 - A job that backs up a share follows the share when its folder changes. Folders outside the share roots can be backed up only when they are under `backupRoots` in [`agent.json`](configuration.md#agentjson).
 - **Diskyard's settings** adds a consistent copy of Diskyard's database and master key to the backup; see [Backing up Diskyard](backup-diskyard.md).
@@ -93,9 +93,10 @@ A backup job can back up thin LVM volumes through a read-only snapshot, taken ju
 - **A new backup job uses Rustic** when the `rustic` program is installed and it can write the job's repository with the job's exclude patterns, and none of the job's folders is a symbolic link or below one. Otherwise it uses restic. The choice is made when the job is created and saved in it.
 - **A job made before 2.1.0 stays on restic** until you change it.
 - **A new check, and browsing and restoring,** use the program of the backup job that writes the repository.
-- If a job's program is not installed, the job fails. Diskyard does not use the other one instead.
+- If the program of a backup job is not installed, the job fails. Diskyard does not write with the other one instead.
+- Where restic is not installed, checks, monitoring, browsing and restoring read the repository with Rustic. So do they for an Azure repository with Debian's restic, which is built without Azure. A check says so in its log and its result.
 
-**Install Rustic.** Debian and Ubuntu do not package it. Download the archive for your processor from [its releases](https://github.com/rustic-rs/rustic/releases), compare its SHA-256 checksum with the one GitHub lists beside the file, and put the program in `/usr/bin`:
+**Install Rustic.** Debian and Ubuntu do not package it; Arch Linux (`rustic`) and NixOS (`pkgs.rustic`) do. Download the archive for your processor from [its releases](https://github.com/rustic-rs/rustic/releases), compare its SHA-256 checksum with the one GitHub lists beside the file, and put the program in `/usr/bin`:
 
 ```bash
 sha256sum rustic-v0.12.0-x86_64-unknown-linux-musl.tar.gz
@@ -103,13 +104,52 @@ tar -xzf rustic-v0.12.0-x86_64-unknown-linux-musl.tar.gz rustic
 sudo install -o root -g root -m 755 rustic /usr/bin/rustic
 ```
 
-Diskyard is tested with Rustic 0.12.0. Keep restic installed too: Diskyard needs it before a job's first prune with Rustic.
+Diskyard is tested with Rustic 0.12.0. `diskyard doctor` says which of the two programs it finds.
 
-**Switch a job.** Open **Edit** on the job and change **Program**. The repository, its password, the job's snapshots and its retention stay as they are, and the next backup continues from the last one. Switch back the same way.
+#### Create a repository
 
-**Repositories.** Rustic works with local, rclone, S3 and B2 repositories, with the same addresses and credentials as restic. SFTP, REST and the others need restic: Rustic's SFTP cannot be held to the host keys Diskyard trusts. For a `b2:` address Diskyard looks up the bucket's ID with the repository's key. It has been tested with a real Backblaze bucket, with Object Lock on, through both its S3 address and its `b2:` address.
+Rustic takes the password from `RUSTIC_PASSWORD`, or asks for it:
 
-**The first prune.** The first time a job would prune with Rustic, Diskyard makes the backup and then runs `restic check` on the repository. Only if that passes does it forget and prune. If the check fails, the backup is kept, no snapshot is removed and the run fails. If restic is not installed, the backup is made and old snapshots are forgotten, but nothing is pruned, and the run says so. The check is asked for again after the job has run with restic, after a run of the job that failed, and when the job writes to another repository than the one checked. Changing a job's program or repository and back, with no run between, does not ask for it.
+```bash
+sudo rustic -r /mnt/backup/nas init
+sudo rustic -r rclone:remote:backups/nas init
+sudo rustic -r rest:https://user:password@backup.example.com:8000/nas/ init
+```
+
+`rclone:` uses the remotes of the `rclone.conf` of whoever runs it; for the ones set up in Diskyard add `RCLONE_CONFIG=/etc/diskyard/rclone.conf`. The other kinds of storage have settings of their own in Rustic. For S3, with the address the job gets as `s3:https://s3.example.com/nas-backup/nas`:
+
+```bash
+sudo env OPENDAL_ENDPOINT=https://s3.example.com OPENDAL_REGION=us-east-1 \
+  OPENDAL_BUCKET=nas-backup OPENDAL_ROOT=/nas \
+  OPENDAL_ACCESS_KEY_ID=… OPENDAL_SECRET_ACCESS_KEY=… \
+  rustic -r opendal:s3 init
+```
+
+Rustic does not make the bucket or container: it must be there first. With restic the address is the one the job gets: `restic -r s3:https://s3.example.com/nas-backup/nas init`.
+
+**Switch a job.** Open **Edit** on a backup, check or monitor job and change **Program**, or run `diskyard job program ID rustic`. The repository, its password, the job's snapshots and its retention stay as they are, and the next backup continues from the last one. Switch back the same way. A job that Rustic cannot do is refused with the reason. Diskyard never switches a job by itself.
+
+**Repositories.** Rustic takes the addresses and the stored credentials of restic:
+
+| Address | Rustic reaches it | Notes |
+| --- | --- | --- |
+| a folder, `rclone:` | itself, or through rclone | |
+| `s3:` | itself | |
+| `b2:` | itself | Diskyard looks up the bucket's ID with the repository's key. Tested with a real Backblaze bucket, with Object Lock on, through both its S3 address and its `b2:` address. |
+| `rest:` | itself | `http` and `https` only. The certificate must be one the server's system trusts. |
+| `azure:` | itself | Needs the account key or a SAS token stored with the repository. Tested with Microsoft's emulator, not with a real account. |
+| `gs:` | itself | Needs a service account key or an access token stored with the repository. Other kinds of Google credentials are refused. Tested with an emulator, not with a real account. |
+| `sftp:` | through rclone 1.54 or later | Needs an SSH key stored with the repository, and the server's host key trusted. |
+| `swift:` | through rclone | Tested with OpenStack's test server and its simple login (v1), not with Keystone. A remote of type `swift` in your own `rclone.conf`, used as `rclone:`, needs `no_chunk = true`: without it restic cannot prune what Rustic wrote. |
+
+SFTP goes through rclone because Rustic's own SFTP cannot be held to the host keys Diskyard trusts. A server whose host key is unknown or has changed is refused before anything is sent. Without a stored SSH key, only restic works: it then uses root's own SSH setup. A host key trusted for a server without its port does not count for another port, which `ssh` allows. rclone before 1.63 cannot be told which kind of host key to ask for: with such a version, 1.60 in Debian 13 included, trust the server's ECDSA key too, or it is refused with "key mismatch".
+
+**The first prune.** The first time a job would prune with Rustic, Diskyard makes the backup and then has the repository checked: by `restic check` where restic is installed, and otherwise by Rustic's own check, which then also reads at least 1 GB of the packs, or all of a smaller repository. Only if that passes does it forget and prune. If the check fails or is interrupted, the backup is kept, no snapshot is removed and the run fails. The check is asked for again after the job has run with restic, after a run of the job that failed, and when the job writes to another repository than the one checked. Changing a job's program or repository and back, with no run between, does not ask for it.
+
+**What Rustic's check finds.** Diskyard runs both programs' checks on copies of a repository with one thing wrong each. Both find missing and shortened packs, damaged folder data, and missing or damaged index and snapshot files; and, when they read the packs, damaged file contents. Two things differ:
+
+- Packs that no snapshot uses are read by restic only. No existing backup needs them, but a later backup can use their data again until a prune deletes them. If such a pack is damaged, Rustic's check finds it only once a snapshot uses it.
+- Rustic's check is made by the program that wrote the backups. restic's is a second opinion: keep restic installed if you want one, and set **Program** on a check to it.
 
 **Pruning.** Rustic prunes in two steps. It first marks data that no snapshot needs, and deletes it in a prune at least six days later. It leaves up to 5 % unused data and rewrites at most 10 % of the repository per run, so the repository shrinks over several runs. Until marked data is deleted, `restic check` reports "additional files were found in the repo". That is not damage.
 
@@ -119,9 +159,16 @@ Diskyard is tested with Rustic 0.12.0. Keep restic installed too: Diskyard needs
 - a Rustic that is not Diskyard's;
 - two jobs that reach the same repository by different addresses, such as `b2:` and S3.
 
+A REST server does not say when a lock was written. Diskyard then waits for any lock it finds, also one a crashed restic left; `restic unlock` removes those, or delete the files in `locks` on the server.
+
 If another machine or your own scripts prune the repository, use restic for every job on it.
 
-**Exclude patterns** are restic's, and mean the same. Diskyard refuses to save the few that Rustic cannot apply in the same way: patterns with `?` or `[^…]`, with `.` or `..` as a part of the path, with more than one `**` in a pattern that starts with `/`, or that match a folder the job backs up.
+**Exclude patterns** are restic's, and mean the same. Diskyard refuses to save the few that Rustic cannot apply in exactly the same way:
+
+- `?` and `[^…]`, unless a `*` is right beside them: `?*.tmp` and `[^.]*` work, `?.tmp` does not. Rustic counts bytes where restic counts characters, and would leave out other files;
+- `[^…]` with characters other than ASCII;
+- more than four `**` in a pattern;
+- a pattern that matches a folder the job backs up.
 
 **Differences from restic:**
 
@@ -129,13 +176,13 @@ If another machine or your own scripts prune the repository, use restic for ever
 - An empty source folder does not appear in the snapshot.
 - A source folder that is missing or a symbolic link, or is below one, fails the run. Diskyard refuses to save a Rustic job whose folder is a symbolic link or below one.
 - A file that could not be read fails the run. The snapshot is kept without that file, and the log names it.
-- A folder that holds a file name that is not UTF-8 is backed up, but Rustic cannot list it. Browse and restore it, and run its checks, with restic.
+- A file name that is not UTF-8 is backed up and restored with its folder. As with restic, it is listed with a stand-in for the odd characters, so it cannot be restored alone.
 - The log counts symbolic links as changed on every run.
 - Sockets are stored; restic leaves them out.
 
 **Configuration.** Rustic reads no `rustic.toml`: not in root's config folder, not in `/etc/rustic`, not in the current folder. Diskyard gives it an empty profile of its own and only the variables the repository needs. Its cache is in `/root/.cache/rustic`, which only root can open, and can be deleted at any time.
 
-**Checks.** Rustic does not check what it restored. When a check restores a file, Diskyard compares it byte for byte with the backup. A check that reads a subset reads at least what restic would read: Rustic can only split the packs into numbered groups, so a percentage or a size becomes a group that holds at least that share of the packs, and at least one pack of file data. `100%`, `1/1` and a size of the whole repository read every pack, and so does any subset of a repository too small to split. The job log says which group was read and how many packs it holds.
+**Checks.** Diskyard has Rustic check without its cache, which would hide damage to the repository's own index and snapshot files. Rustic does not check what it restored. When a check restores a file, Diskyard compares it byte for byte with the backup. A check that reads a subset reads at least what restic would read: Rustic can only split the packs into numbered groups, so a percentage or a size becomes a group that holds at least that share of the packs, and at least one pack of file data. `100%`, `1/1` and a size of the whole repository read every pack, and so does any subset of a repository too small to split. The job log says which group was read and how many packs it holds.
 
 ### Size and cost
 
@@ -170,7 +217,7 @@ When you add a backup job, the form shows the size of the share and its cost the
 
 An SFTP remote is saved only once its server's host key is trusted: scan it in the form, and trust it if the fingerprint matches the one on the server. rclone then refuses any other server. A remote imported from root's rclone config is checked the same way, unless it names a `known_hosts_file` of its own.
 
-A cloud copy is not versioned: a file damaged in the share is copied damaged. Use restic for versions.
+A cloud copy is not versioned: a file damaged in the share is copied damaged. Use a [backup](#restic-and-rustic) for versions.
 
 ### Pull over SSH
 
@@ -194,8 +241,8 @@ A snapshot is on the same disks as the data. It protects against deleted and ove
 | --- | --- |
 | **Scrub a pool** | Scrubs a ZFS, Btrfs, mdadm or SnapRAID pool. |
 | **SnapRAID sync** | Updates SnapRAID parity. See [SnapRAID and mergerfs](snapraid.md). |
-| **Verify a backup** | Runs `restic check`, optionally reading a subset of the data (`1/10`, `5%`, `500M`), and restores one random file of the latest snapshot (up to 50 MB by default) to prove it reads back. Can ping Gatus or Healthchecks with the result. It can use [Rustic](#rustic) instead (`rustic check`). |
-| **Monitor another backup** | Checks, read-only, that a restic, Borg, Kopia or Proxmox Backup Server repository has a snapshot younger than the age you set. For backups made by other tools. |
+| **Verify a backup** | Runs `rustic check` or `restic check`, optionally reading a subset of the data (`1/10`, `5%`, `500M`), and restores one random file of the latest snapshot (up to 50 MB by default) to prove it reads back. Can ping Gatus or Healthchecks with the result. **Program** chooses [Rustic](#rustic) or restic. |
+| **Monitor another backup** | Checks, read-only, that a restic, Borg, Kopia or Proxmox Backup Server repository has a snapshot younger than the age you set. For backups made by other tools. A restic repository is listed with restic or [Rustic](#rustic). |
 | **Empty a recycle bin** | Deletes files older than *N* days from a share's recycle bin. A share with a recycle bin retention gets one automatically. |
 | **Move finished files to slow storage** | See [Folder placement](folders.md#scheduled-moves). |
 
@@ -203,4 +250,4 @@ A scrub, sync or move waits while another operation runs on the same pool or arr
 
 ## Change a job
 
-**Edit** changes a job's settings. `diskyard job rename ID NAME` renames it and keeps its ID, history and snapshots. Through the API (`PUT /api/v1/jobs/ID`) or the MCP tool `update_job`, send only what changes: a field left out keeps the job's current value. Leaving out the schedule keeps it, and `"schedule": ""` clears it so the job runs only by hand. A `spec` that is sent replaces the stored one as a whole, so send all of it. Deleting a job stops its run and deletes the job; the backups, snapshots and copies it made stay where they are.
+**Edit** changes a job's settings. `diskyard job program ID rustic` (or `restic`) changes the program a job uses for its restic repository; the API has `POST /api/v1/jobs/ID/program` and MCP `set_job_program`. `diskyard job rename ID NAME` renames it and keeps its ID, history and snapshots. Through the API (`PUT /api/v1/jobs/ID`) or the MCP tool `update_job`, send only what changes: a field left out keeps the job's current value. Leaving out the schedule keeps it, and `"schedule": ""` clears it so the job runs only by hand. A `spec` that is sent replaces the stored one as a whole, so send all of it. Deleting a job stops its run and deletes the job; the backups, snapshots and copies it made stay where they are.

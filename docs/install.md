@@ -8,10 +8,12 @@ Two services make up a server:
 
 | Service | Runs as | Does |
 | --- | --- | --- |
-| `diskyardd` | root | The agent: runs every command that needs root (Samba, NFS, disks, pools, mounts, restic). It listens only on the Unix socket `/run/diskyard/agent.sock` and accepts root and `_diskyard`. |
+| `diskyardd` | root | The agent: runs every command that needs root (Samba, NFS, disks, pools, mounts, Rustic, restic). It listens only on the Unix socket `/run/diskyard/agent.sock` and accepts root and `_diskyard`. |
 | `diskyard-web` | `_diskyard` | The web console, the API, the MCP endpoint, alerts and the job scheduler. It has no root rights and asks the agent for everything else. |
 
-The package needs `samba` and recommends `nfs-kernel-server`, `smartmontools`, `restic` and `rclone`. Install the tools for the storage you use: `zfsutils-linux`, `btrfs-progs`, `mdadm`, `lvm2`, `xfsprogs`, `snapraid`, `mergerfs`. New backup jobs use Rustic where it is installed; Debian and Ubuntu do not package it, see [Rustic](jobs.md#rustic).
+The package needs `samba` and recommends `nfs-kernel-server`, `smartmontools`, `rclone`, and Rustic or `restic` for backups. Install the tools for the storage you use: `zfsutils-linux`, `btrfs-progs`, `mdadm`, `lvm2`, `xfsprogs`, `snapraid`, `mergerfs`.
+
+**Backups** use Rustic, or restic: one of them is enough. Debian and Ubuntu do not package Rustic, so `apt` installs `restic`. To use Rustic, [install it with its checksum](jobs.md#rustic); new backup jobs then use it, and restic can be removed once no backup job uses it.
 
 ## Install from a release package
 

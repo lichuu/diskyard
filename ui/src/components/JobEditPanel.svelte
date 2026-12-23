@@ -704,6 +704,9 @@
         <label class="field">Where the backup is
           <input type="text" bind:value={draft.watchRepo} placeholder="s3:https://..., ssh://..., or /mnt/backup-repo" required />
         </label>
+        {#if draft.watchTool === 'restic'}
+          <BackupProgram bind:value={draft.backupProgram} name={`edit-program-${job.id}`} />
+        {/if}
         <label class="field">Folders in the backup (one per line)
           <textarea rows="3" bind:value={draft.watchPathsText} placeholder={'/srv/media\n/srv/photos'} spellcheck="false"></textarea>
         </label>

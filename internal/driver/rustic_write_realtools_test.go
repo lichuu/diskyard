@@ -240,6 +240,18 @@ func writeInTurn(t *testing.T, rr realRepo, dir, pw string) {
 		}
 	}
 	tag1, tag2 := backupJobTag("j1"), backupJobTag("j2")
+	// The folder with a name that is not UTF-8 is listed alike.
+	sameListing := func(id string) {
+		t.Helper()
+		var got [2][]snapshotEntry
+		for i, engine := range []string{"restic", "rustic"} {
+			r := openEngine(t, engine, rr)
+			got[i] = collectEntries(t, func(f func(snapshotEntry) bool) error { return r.List(ctx, id, filepath.Join(data, "meta"), f) })
+		}
+		if len(got[0]) < 3 || fmt.Sprintf("%+v", got[0]) != fmt.Sprintf("%+v", got[1]) {
+			t.Fatalf("listings differ:\nrestic %+v\nrustic %+v", got[0], got[1])
+		}
+	}
 
 	// A place that holds no repository stays empty.
 	mustOK(t, os.MkdirAll(dir, 0o700))
@@ -280,6 +292,8 @@ func writeInTurn(t *testing.T, rr realRepo, dir, pw string) {
 		t.Fatalf("Rustic stored files again that restic had stored: %d bytes", added)
 	}
 	resticRestores(sn.ID, "of Rustic's first snapshot")
+	sameListing(before.ID)
+	sameListing(sn.ID)
 	writeData(t, filepath.Join(data, "docs", "a.txt"), []byte("changed\n"), 0o600)
 	writeData(t, filepath.Join(data, "big", "more.bin"), randomBytes(t, 60<<20), 0o644)
 	must("rustic", "j1", nil)
@@ -545,8 +559,9 @@ func sameExcludes(t *testing.T, rr realRepo, restic func(...string) string) {
 	patterns := [][]string{
 		{"*.tmp"}, {"a/*"}, {"cache/**"}, {"**/cache/a"}, {src + "/a"}, {src + "/*/cache"}, {src + "/**/x-[1-2]"}, {"{a,b}"}, {"a,b"}, {`\*`}, {`\[a]`}, {"a "},
 		{"nbsp\u00a0"}, {"a**b"}, {"#a"}, {`\!a`}, {"~$*"}, {"[ä*]*"}, {"-a"}, {`a\\`}, {"a/cache/"}, {"./cache"}, {"/a"}, {"x-[!-3]"}, {"caf*"}, {"**/cache/**"}, {src + "/cache/**"}, {"a/**/x-1"}, {src + "/**/cache"},
+		{"?*.tmp"}, {"*?.log"}, {"[^.a-cTtx0]*"}, {"x-[^1]*"}, {"x*[^2]"}, {"../a"}, {"a/.."}, {src + "/**/a/**/in"}, {src + "/**/cache/**/a"}, {src + "/**/a/**"}, {src + "/**/x-1/**/a/**"},
 	}
-	atoms := []string{"a", "b", "*", "*a", "a*", "**", "**", "**", ".tmp", "[a-c]", "[ab]*", `\*`, "{a,b}", "x-[0-5]", "ä", " ", ",", "cache", "#", `\\`, "in", "!", "]"}
+	atoms := []string{"a", "b", "*", "*a", "a*", "**", "**", "**", ".tmp", "[a-c]", "[ab]*", `\*`, "{a,b}", "x-[0-5]", "ä", " ", ",", "cache", "#", `\\`, "in", "!", "]", "?*", "*?", "[^.a-cTtx0]*", "a*[^b]", ".."}
 	for len(patterns) < 140 {
 		var parts []string
 		for range 1 + rnd.Intn(3) {

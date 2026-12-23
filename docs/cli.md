@@ -32,14 +32,14 @@ diskyard share list
 | `passwd` | Sets the password of the account `admin`, read from standard input; creates it if needed. |
 | `setup-code` | Prints a one-time code to create the first admin in the console, valid for an hour. |
 | `status` | Samba, NFS and share state as JSON. |
-| `doctor` | Checks the agent, Samba, NFS and the database. |
+| `doctor` | Checks the agent, Samba, NFS and the database, and on the server itself which backup programs are installed. |
 | `share` | `list`, `show`, `create`, `edit`, `delete`, `clients`, `disconnect`, `apply`. `create` and `edit` take `--dry-run`. See [Shares](shares.md). |
 | `user` | Share users: `list`, `add`, `passwd`, `rm`, `link`, `unlink`. Passwords come from `--password` or standard input. |
 | `folder` | `list`, `add`, `set`, `perms`: folders in the share roots and their owner, group, mode and ACLs. `perms --dry-run` shows a change without making it. |
 | `storage` | Without a subcommand: disks, SMART health and pools. `adopt`, `release`, `balance`, `preview` and `folder` (folder rules). See [Storage](storage.md) and [Folder placement](folders.md). |
 | `snapshot` | `list`, `create`, `delete`, `ls`, `restore`, `history`, `log`, `unschedule` for share snapshots. |
-| `job` | `list`, `trigger`, `cancel`, `runs`, `log`, `schedule`, `pause`, `resume`, `rename`. See [Jobs](jobs.md). |
-| `backup` | `list`, `run`, `snapshots`, `ls`, `restore` for restic and Rustic backup jobs. See [Restoring files](restore.md). `size` shows how big the repositories are and about what they cost, `measure` measures one now, `price` sets what its storage costs (`--per-tb`, `--free-gb`, `--none`). See [Size and cost](jobs.md#size-and-cost). |
+| `job` | `list`, `trigger`, `cancel`, `runs`, `log`, `schedule`, `pause`, `resume`, `rename`, `program` (`rustic` or `restic`, for a job on a restic repository). See [Jobs](jobs.md). |
+| `backup` | `list`, `run`, `snapshots`, `ls`, `restore` for Rustic and restic backup jobs. See [Restoring files](restore.md). `size` shows how big the repositories are and about what they cost, `measure` measures one now, `price` sets what its storage costs (`--per-tb`, `--free-gb`, `--none`). See [Size and cost](jobs.md#size-and-cost). |
 | `import unraid` | See [Importing from Unraid](unraid.md). |
 | `key` | API keys: `list`, `add`, `rm`. |
 | `alert` | `list` (`--all` with resolved ones), `test`. |

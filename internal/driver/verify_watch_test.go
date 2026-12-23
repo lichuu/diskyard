@@ -221,7 +221,7 @@ echo '[]'
 		{"pbs", "backup@pbs@pbs.local:8007:nas", "snapshot list --output-format=json --repository=backup@pbs@pbs.local:8007:nas", []string{"PBS_PASSWORD=pw"}},
 	}
 	for _, c := range cases {
-		out, err := NewLinux().WatchExternalBackup(context.Background(), c.tool, c.repo, domain.RepoCredentials{Password: "pw"}, "")
+		out, err := NewLinux().WatchExternalBackup(context.Background(), c.tool, c.repo, domain.RepoCredentials{Password: "pw"}, "", "")
 		if err != nil || strings.TrimSpace(out) != "[]" {
 			t.Fatalf("%s: got %q, %v", c.tool, out, err)
 		}
@@ -236,13 +236,13 @@ echo '[]'
 
 func TestWatchExternalBackupAllowlist(t *testing.T) {
 	fakeTools(t, map[string]string{"sh": "echo pwned\n", "restic": "echo '[]'\n"})
-	if _, err := NewLinux().WatchExternalBackup(context.Background(), "sh", "/srv/x", domain.RepoCredentials{Password: ""}, ""); err == nil {
+	if _, err := NewLinux().WatchExternalBackup(context.Background(), "sh", "/srv/x", domain.RepoCredentials{Password: ""}, "", ""); err == nil {
 		t.Fatal("unsupported tool must be rejected")
 	}
 	if findTool("sh") != "" {
 		t.Fatal("sh must not be on the tool allowlist")
 	}
-	if _, err := NewLinux().WatchExternalBackup(context.Background(), "restic", "-r/etc", domain.RepoCredentials{Password: ""}, ""); err == nil {
+	if _, err := NewLinux().WatchExternalBackup(context.Background(), "restic", "-r/etc", domain.RepoCredentials{Password: ""}, "", ""); err == nil {
 		t.Fatal("repository starting with '-' must be rejected")
 	}
 }
@@ -252,19 +252,19 @@ func TestWatchExternalBackupAllowlist(t *testing.T) {
 func TestWatchExternalBackupReturnsListingsAndMaskedErrors(t *testing.T) {
 	listing := `[{"id":"0123456789abcdef","short_id":"01234567","time":"2026-06-15T10:00:00Z","hostname":"nas","paths":["/srv/a"],"tree":"ff"}]`
 	fakeTools(t, map[string]string{"restic": "echo '" + listing + "'\n"})
-	out, err := NewLinux().WatchExternalBackup(context.Background(), "restic", "/srv/r", domain.RepoCredentials{Password: "pw"}, "")
+	out, err := NewLinux().WatchExternalBackup(context.Background(), "restic", "/srv/r", domain.RepoCredentials{Password: "pw"}, "", "")
 	if want := `[{"id":"01234567","time":"2026-06-15T10:00:00Z","hostname":"nas","paths":["/srv/a"]}]`; err != nil || out != want {
 		t.Fatalf("got %q, %v, want %q", out, err, want)
 	}
 	kopia := `[{"id":"k1","endTime":"2026-06-15T11:30:00Z","source":{"host":"nas"}}]`
 	fakeTools(t, map[string]string{"kopia": "echo '" + kopia + "'\n"})
-	out, err = NewLinux().WatchExternalBackup(context.Background(), "kopia", "default", domain.RepoCredentials{}, "")
+	out, err = NewLinux().WatchExternalBackup(context.Background(), "kopia", "default", domain.RepoCredentials{}, "", "")
 	if err != nil || strings.TrimSpace(out) != kopia || !json.Valid([]byte(out)) {
 		t.Fatalf("got %q, %v", out, err)
 	}
 
 	fakeTools(t, map[string]string{"borg": "echo \"passphrase $BORG_PASSPHRASE rejected\" >&2\nexit 2\n"})
-	_, err = NewLinux().WatchExternalBackup(context.Background(), "borg", "/srv/b", domain.RepoCredentials{Password: "topsecret"}, "")
+	_, err = NewLinux().WatchExternalBackup(context.Background(), "borg", "/srv/b", domain.RepoCredentials{Password: "topsecret"}, "", "")
 	if err == nil || strings.Contains(err.Error(), "topsecret") || !strings.Contains(err.Error(), "borg list failed") {
 		t.Fatalf("want masked borg error, got %v", err)
 	}
@@ -278,12 +278,12 @@ func TestMockVerifyAndWatch(t *testing.T) {
 		t.Fatalf("mock verify: %q, %v", sum, err)
 	}
 	for _, tool := range []string{"restic", "borg", "kopia", "pbs"} {
-		out, err := m.WatchExternalBackup(ctx, tool, "/srv/backups/"+tool, domain.RepoCredentials{Password: ""}, "")
+		out, err := m.WatchExternalBackup(ctx, tool, "/srv/backups/"+tool, domain.RepoCredentials{Password: ""}, "", "")
 		if err != nil || !json.Valid([]byte(out)) {
 			t.Fatalf("mock watch %s: %q, %v", tool, out, err)
 		}
 	}
-	if _, err := m.WatchExternalBackup(ctx, "tar", "/srv/x", domain.RepoCredentials{Password: ""}, ""); err == nil {
+	if _, err := m.WatchExternalBackup(ctx, "tar", "/srv/x", domain.RepoCredentials{Password: ""}, "", ""); err == nil {
 		t.Fatal("mock must reject unsupported tools")
 	}
 }
@@ -358,7 +358,7 @@ func TestBackupToolOutputIsCapped(t *testing.T) {
 	if _, err := NewLinux().ListBackupSnapshots(context.Background(), "/srv/repo", domain.RepoCredentials{Password: "pw"}, ""); err == nil || !strings.Contains(err.Error(), "output exceeded") {
 		t.Fatalf("snapshot list: want the output limit, got %v", err)
 	}
-	if _, err := NewLinux().WatchExternalBackup(context.Background(), "borg", "/srv/borg", domain.RepoCredentials{Password: "pw"}, ""); err == nil || !strings.Contains(err.Error(), "output exceeded") {
+	if _, err := NewLinux().WatchExternalBackup(context.Background(), "borg", "/srv/borg", domain.RepoCredentials{Password: "pw"}, "", ""); err == nil || !strings.Contains(err.Error(), "output exceeded") {
 		t.Fatalf("borg watch: want the output limit, got %v", err)
 	}
 }

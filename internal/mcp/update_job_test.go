@@ -3,6 +3,7 @@ package mcp_test
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"diskyard/internal/auth"
@@ -47,5 +48,23 @@ func TestUpdateJobKeepsWhatItLeavesOut(t *testing.T) {
 	j = update(map[string]any{"schedule": ""})
 	if j.Name != "Nightly B" || j.Schedule != "" || j.Enabled {
 		t.Fatalf("cleared schedule: %+v", j)
+	}
+	if resp := callToolHTTP(t, srv, admin, "set_job_program", map[string]any{"id": job.ID, "program": "borg"}); !resp.Result.IsError {
+		t.Fatalf("borg was accepted: %+v", resp)
+	}
+	reader := auth.Principal{Actor: "key:reader", AuthMethod: "apikey", Scopes: []string{"read"}}
+	if resp := callToolHTTP(t, srv, reader, "set_job_program", map[string]any{"id": job.ID, "program": "rustic"}); resp.Error == nil && !resp.Result.IsError {
+		t.Fatalf("a reader switched it: %+v", resp)
+	}
+	// "local" is no address Rustic takes.
+	if resp := callToolHTTP(t, srv, admin, "set_job_program", map[string]any{"id": job.ID, "program": "rustic"}); !resp.Result.IsError {
+		t.Fatalf("a repository Rustic cannot use: %+v", resp)
+	}
+	update(map[string]any{"spec": map[string]any{"paths": []string{"/srv/media"}, "repo": "/srv/r"}})
+	if resp := callToolHTTP(t, srv, admin, "set_job_program", map[string]any{"id": job.ID, "program": "rustic"}); resp.Error != nil || resp.Result.IsError {
+		t.Fatalf("set_job_program: %+v", resp)
+	}
+	if j, err := st.GetJob(ctx, job.ID); err != nil || !strings.Contains(string(j.Spec), `"engine":"rustic"`) {
+		t.Fatalf("%s, %v", j.Spec, err)
 	}
 }

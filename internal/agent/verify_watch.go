@@ -28,6 +28,7 @@ type watchBackupReq struct {
 	Repo      string                 `json:"repo"`
 	Creds     domain.RepoCredentials `json:"creds"`
 	Namespace string                 `json:"namespace,omitempty"`
+	Engine    string                 `json:"engine,omitempty"`
 }
 
 // Output is []byte so the listing crosses the socket byte-for-byte.
@@ -65,7 +66,7 @@ func (s *Server) handleWatchExternalBackup(w http.ResponseWriter, r *http.Reques
 		writeRPCErr(w, http.StatusForbidden, err)
 		return
 	}
-	out, err := s.Host.WatchExternalBackup(r.Context(), req.Tool, req.Repo, req.Creds, req.Namespace)
+	out, err := s.Host.WatchExternalBackup(r.Context(), req.Tool, req.Repo, req.Creds, req.Namespace, req.Engine)
 	writeRPCResp(w, watchBackupResp{Output: []byte(out)}, err)
 }
 
@@ -167,9 +168,9 @@ func (c *Client) VerifyBackup(ctx context.Context, repo string, creds domain.Rep
 	return out.Summary, nil
 }
 
-func (c *Client) WatchExternalBackup(ctx context.Context, tool, repo string, creds domain.RepoCredentials, namespace string) (string, error) {
+func (c *Client) WatchExternalBackup(ctx context.Context, tool, repo string, creds domain.RepoCredentials, namespace, engine string) (string, error) {
 	var out watchBackupResp
-	if err := c.call(ctx, "/rpc/backup/watch", watchBackupReq{Tool: tool, Repo: repo, Creds: creds, Namespace: namespace}, &out); err != nil {
+	if err := c.call(ctx, "/rpc/backup/watch", watchBackupReq{Tool: tool, Repo: repo, Creds: creds, Namespace: namespace, Engine: engine}, &out); err != nil {
 		return "", err
 	}
 	return string(out.Output), nil

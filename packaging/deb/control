@@ -4,7 +4,7 @@ Section: admin
 Priority: optional
 Architecture: amd64
 Depends: adduser, samba
-Recommends: nfs-kernel-server, smartmontools, restic, rclone
+Recommends: nfs-kernel-server, smartmontools, rustic | restic, rclone
 Maintainer: diskyard <diskyard@example.com>
 Description: Privilege-separated web console, CLI and MCP server for Linux file servers
  Manages SMB/NFS shares, POSIX ACLs, disks, ZFS/Btrfs/mdadm/LVM storage pools,

@@ -27,6 +27,21 @@ of the version it builds as the release notes.
   measured after each backup, or with **Measure now**. The price is filled in
   for Backblaze B2 and can be set for any other storage. Also in the API, MCP
   and `diskyard backup size`, `measure` and `price`.
+- Rustic is enough for backups; restic is optional. Without restic, Rustic's
+  own check now comes before a job's first prune, and checks, monitoring,
+  browsing and restoring use Rustic. Backup jobs that use restic stay with it
+  until you change them, and fail if it is not installed.
+- Rustic also reaches SFTP, REST server, Azure, Google Cloud Storage and Swift
+  repositories, with the addresses and logins restic uses. SFTP needs an SSH
+  key stored with the repository and refuses a host key that is not trusted.
+- **Program** can be changed for monitoring jobs too, and with
+  `diskyard job program`, the API and MCP.
+- Rustic's check could pass over damage to the index and snapshot files of a
+  repository it had a good copy of in its cache. It now checks without it.
+- Rustic takes more exclude patterns: `?*`, `[^.]*`, `..` and several `**`.
+- A backup that holds file names that are not UTF-8 can be browsed and checked
+  with Rustic.
+- `diskyard doctor` says which backup programs are installed.
 - The diskyard name and icon at the top of the sidebar lead to the Overview.
 - A Heartbeat destination tells Gatus what is wrong, and no longer needs a
   failure address for it.

@@ -72,7 +72,8 @@ func TestNewBackupJobsGetAProgram(t *testing.T) {
 		{"no rustic", `{"repo":"/srv/r","paths":["/srv/a"]}`, []string{"restic"}, nil, "restic"},
 		{"old or stopped agent", `{"repo":"/srv/r","paths":["/srv/a"]}`, both, errors.New("404"), "restic"},
 		{"sftp", `{"repo":"sftp:u@h:/r","paths":["/srv/a"]}`, both, nil, "restic"},
-		{"rest", `{"repo":"rest:https://h/","paths":["/srv/a"]}`, both, nil, "restic"},
+		{"rest", `{"repo":"rest:https://h/","paths":["/srv/a"]}`, both, nil, "rustic"},
+		{"an address Rustic cannot use", `{"repo":"rest:https://h/a/../b","paths":["/srv/a"]}`, both, nil, "restic"},
 		{"an exclude Rustic cannot apply", `{"repo":"/srv/r","paths":["/srv/a"],"exclude":["?.tmp"]}`, both, nil, "restic"},
 		{"named restic", `{"repo":"/srv/r","paths":["/srv/a"],"engine":"restic"}`, both, nil, "restic"},
 		{"named rustic, not installed", `{"repo":"/srv/r","paths":["/srv/a"],"engine":"rustic"}`, nil, nil, "rustic"},
@@ -81,7 +82,7 @@ func TestNewBackupJobsGetAProgram(t *testing.T) {
 	} {
 		e, _, h := programEngine(t, c.engines...)
 		h.err = c.err
-		spec, err := e.ChooseBackupEngine(ctx, "backup.restic", json.RawMessage(c.spec))
+		spec, err := e.ChooseBackupEngine(ctx, "backup.restic", json.RawMessage(c.spec), nil)
 		if err != nil || specField(spec, "engine") != c.want {
 			t.Errorf("%s: %s, %v; want %s", c.name, spec, err, c.want)
 		}
@@ -90,7 +91,7 @@ func TestNewBackupJobsGetAProgram(t *testing.T) {
 	// A program named for a repository it cannot write is refused.
 	e, st, _ := programEngine(t, both...)
 	for _, bad := range []string{
-		`{"repo":"sftp:u@h:/r","paths":["/srv/a"],"engine":"rustic"}`,
+		`{"repo":"rest:https://h/a/../b","paths":["/srv/a"],"engine":"rustic"}`,
 		`{"repo":"/srv/r","paths":["/srv/a"],"engine":"rustic","exclude":["[^a]*"]}`,
 		`{"repo":"/srv/r","paths":["/srv/a"],"engine":"rustic","exclude":["a"]}`,
 		`{"repo":"/srv/r","paths":["/srv/a"],"engine":"borg"}`,
@@ -111,7 +112,7 @@ func TestNewBackupJobsGetAProgram(t *testing.T) {
 		t.Fatal(err)
 	}
 	linked := `{"repo":"/srv/r","paths":["` + filepath.Join(root, "link") + `"]}`
-	if spec, _ := e.ChooseBackupEngine(ctx, "backup.restic", json.RawMessage(linked)); specField(spec, "engine") != "restic" {
+	if spec, _ := e.ChooseBackupEngine(ctx, "backup.restic", json.RawMessage(linked), nil); specField(spec, "engine") != "restic" {
 		t.Errorf("a source through a link: %s", spec)
 	}
 	err := e.ValidateJob(domain.Job{ID: "x", Name: "x", Kind: "backup.restic", Spec: json.RawMessage(`{"repo":"/srv/r","engine":"rustic","paths":["` + filepath.Join(root, "link") + `"]}`)})
@@ -119,7 +120,7 @@ func TestNewBackupJobsGetAProgram(t *testing.T) {
 		t.Errorf("Rustic for a source through a link: %v", err)
 	}
 	for _, p := range []string{filepath.Join(root, "real"), filepath.Join(root, "not-yet")} {
-		spec, _ := e.ChooseBackupEngine(ctx, "backup.restic", json.RawMessage(`{"repo":"/srv/r","paths":["`+p+`"]}`))
+		spec, _ := e.ChooseBackupEngine(ctx, "backup.restic", json.RawMessage(`{"repo":"/srv/r","paths":["`+p+`"]}`), nil)
 		if specField(spec, "engine") != "rustic" {
 			t.Errorf("%s: %s", p, spec)
 		}
@@ -130,14 +131,14 @@ func TestNewBackupJobsGetAProgram(t *testing.T) {
 
 	// A verify job reads with the program of the job that writes.
 	verify := json.RawMessage(`{"repo":"/srv/r/"}`)
-	if spec, _ := e.ChooseBackupEngine(ctx, "backup.verify", verify); string(spec) != string(verify) {
+	if spec, _ := e.ChooseBackupEngine(ctx, "backup.verify", verify, nil); string(spec) != string(verify) {
 		t.Fatalf("no backup job: %s", spec)
 	}
 	saveBackup(t, st, "b", `{"repo":"/srv/r","paths":["/srv/a"],"engine":"rustic"}`)
-	if spec, _ := e.ChooseBackupEngine(ctx, "backup.verify", verify); specField(spec, "engine") != "rustic" {
+	if spec, _ := e.ChooseBackupEngine(ctx, "backup.verify", verify, nil); specField(spec, "engine") != "rustic" {
 		t.Fatalf("verify: %s", spec)
 	}
-	if spec, _ := e.ChooseBackupEngine(ctx, "backup.verify", json.RawMessage(`{"repo":"/srv/r","engine":"restic"}`)); specField(spec, "engine") != "restic" {
+	if spec, _ := e.ChooseBackupEngine(ctx, "backup.verify", json.RawMessage(`{"repo":"/srv/r","engine":"restic"}`), nil); specField(spec, "engine") != "restic" {
 		t.Fatalf("verify: %s", spec)
 	}
 }
@@ -298,7 +299,7 @@ func TestRusticPruneGateIsPerJobRepositoryAndSwitch(t *testing.T) {
 func TestEngineEditsPreserveSpecNumbers(t *testing.T) {
 	e, _, _ := programEngine(t, "restic")
 	next := json.RawMessage(`{"repo":"/r","paths":["/srv/example"],"limit":9007199254740993}`)
-	created, err := e.ChooseBackupEngine(t.Context(), "backup.restic", next)
+	created, err := e.ChooseBackupEngine(t.Context(), "backup.restic", next, nil)
 	if err != nil || !strings.Contains(string(created), `"limit":9007199254740993`) {
 		t.Errorf("engine choice changed an unrelated number: %s (%v)", created, err)
 	}
@@ -331,5 +332,93 @@ func TestSpecEditsKeepLargeNumbers(t *testing.T) {
 	}
 	if runChangesContent(JobChange{}, b, json.RawMessage(`{ `+limit+`, "keepDaily": 3 }`)) {
 		t.Error("a change of retention counts as a change of content")
+	}
+}
+
+// Another program is the owner's choice, for every job on a restic
+// repository, and is refused where the program cannot do that job.
+func TestSetProgram(t *testing.T) {
+	ctx := context.Background()
+	e, st, h := programEngine(t, "restic", "rustic")
+	save := func(id, kind, spec string) {
+		t.Helper()
+		if err := st.UpsertJob(ctx, domain.Job{ID: id, Name: id, Kind: kind, Spec: json.RawMessage(spec)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save("backup", "backup.restic", `{"repo":"/srv/r","paths":["/srv/a"],"keepDaily":7}`)
+	save("verify", "backup.verify", `{"repo":"/srv/r"}`)
+	save("watch", "backup.watch", `{"tool":"restic","repo":"/srv/r"}`)
+	for _, id := range []string{"backup", "verify", "watch"} {
+		for _, program := range []string{"rustic", "restic"} {
+			j, err := e.SetProgram(ctx, id, program, false, "someone")
+			if err != nil || specField(j.Spec, "engine") != program || specField(j.Spec, "repo") != "/srv/r" {
+				t.Errorf("%s to %s: %s, %v", id, program, j.Spec, err)
+			}
+		}
+	}
+	// Already the program: nothing is written into the job.
+	save("old", "backup.restic", `{"repo":"/srv/r","paths":["/srv/a"]}`)
+	if j, err := e.SetProgram(ctx, "old", "restic", false, ""); err != nil || specField(j.Spec, "engine") != "" {
+		t.Errorf("%s, %v", j.Spec, err)
+	}
+	// An edit that does not name the program keeps it.
+	if _, err := e.SetProgram(ctx, "watch", "rustic", false, ""); err != nil {
+		t.Fatal(err)
+	}
+	if j, err := e.UpdateJob(ctx, "watch", JobChange{Spec: json.RawMessage(`{"tool":"restic","repo":"/srv/r","maxAgeHours":5}`)}); err != nil || specField(j.Spec, "engine") != "rustic" {
+		t.Errorf("%s, %v", j.Spec, err)
+	}
+
+	save("sftp", "backup.restic", `{"repo":"sftp:u@h:/r","paths":["/srv/a"]}`)
+	save("sftp-watch", "backup.watch", `{"tool":"restic","repo":"sftp:u@h:/r"}`)
+	save("exclude", "backup.restic", `{"repo":"/srv/r","paths":["/srv/a"],"exclude":["?.tmp"]}`)
+	save("borg", "backup.watch", `{"tool":"borg","repo":"/srv/b"}`)
+	save("scrub", "maint.scrub", `{"pool":"tank"}`)
+	for id, want := range map[string]string{"sftp": "SSH key", "sftp-watch": "SSH key", "exclude": "?.tmp", "borg": "no program", "scrub": "no program", "none": ""} {
+		if _, err := e.SetProgram(ctx, id, "rustic", true, ""); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", id, err, want)
+		}
+	}
+	for _, program := range []string{"", "borg", "Rustic"} {
+		if _, err := e.SetProgram(ctx, "backup", program, true, ""); !IsInvalid(err) {
+			t.Errorf("%q: %v", program, err)
+		}
+	}
+	// With its key stored, an SFTP repository is Rustic's too, and a new
+	// job gets it.
+	if err := SaveRepoCredentials(ctx, st, "restic", "sftp:u@h:/r", map[string]string{domain.SSHKeyCredential: "KEY"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.SetProgram(ctx, "sftp", "rustic", false, ""); err != nil {
+		t.Error(err)
+	}
+	if got := e.DefaultBackupEngine(ctx, "sftp:u@h:/r", []string{"/srv/a"}, nil, nil); got != "rustic" {
+		t.Errorf("a new job gets %s", got)
+	}
+	if got := e.DefaultBackupEngine(ctx, "sftp:u@h:/other", []string{"/srv/a"}, nil, map[string]string{domain.SSHKeyCredential: "KEY"}); got != "rustic" {
+		t.Errorf("a new job that brings its key gets %s", got)
+	}
+	// Not installed, and an agent that does not answer.
+	h.engines = []string{"restic"}
+	if _, err := e.SetProgram(ctx, "backup", "rustic", false, ""); err == nil || !strings.Contains(err.Error(), "rustic is not installed") {
+		t.Errorf("%v", err)
+	}
+	h.err = errors.New("no agent")
+	if _, err := e.SetProgram(ctx, "backup", "rustic", false, ""); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestWatchEngine(t *testing.T) {
+	d := &backupWatchDriver{}
+	for spec, ok := range map[string]bool{
+		`{"tool":"restic","repo":"/r","engine":"rustic"}`: true,
+		`{"tool":"restic","repo":"/r","engine":"borg"}`:   false,
+		`{"tool":"borg","repo":"/r","engine":"rustic"}`:   false,
+	} {
+		if err := d.Validate(json.RawMessage(spec)); (err == nil) != ok {
+			t.Errorf("%s: %v", spec, err)
+		}
 	}
 }

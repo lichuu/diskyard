@@ -545,7 +545,7 @@ func (m *MockHost) VerifyBackup(_ context.Context, repo string, creds domain.Rep
 // WatchExternalBackup returns snapshot listings shaped exactly like the
 // real host's: Diskyard's own for restic, each other tool's JSON output,
 // with a recent newest snapshot.
-func (m *MockHost) WatchExternalBackup(_ context.Context, tool, repo string, creds domain.RepoCredentials, namespace string) (string, error) {
+func (m *MockHost) WatchExternalBackup(_ context.Context, tool, repo string, creds domain.RepoCredentials, namespace, engine string) (string, error) {
 	if strings.TrimSpace(repo) == "" || strings.HasPrefix(repo, "-") {
 		return "", errors.New("repository must be non-empty and cannot start with '-'")
 	}
@@ -554,6 +554,9 @@ func (m *MockHost) WatchExternalBackup(_ context.Context, tool, repo string, cre
 	}
 	if err := domain.ValidateRepoCredentials(tool, repo, creds.Env); err != nil {
 		return "", err
+	}
+	if err := domain.ValidateBackupEngine(engine); err != nil || engine != "" && tool != "restic" {
+		return "", errors.Join(err, fmt.Errorf("a %s repository is read with %s only", tool, tool))
 	}
 	now := time.Now().UTC()
 	newest, older := now.Add(-6*time.Hour), now.Add(-30*time.Hour)

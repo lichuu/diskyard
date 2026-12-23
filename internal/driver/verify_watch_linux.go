@@ -78,16 +78,16 @@ func (h *LinuxHost) VerifyBackup(ctx context.Context, repo string, creds domain.
 	if maxSampleMB == 0 {
 		maxSampleMB = defaultVerifySampleMB
 	}
-	engine, err := engineNamed(engineName)
-	if err != nil {
-		return "", err
-	}
-	r, err := engine.Open(repo, creds)
+	r, _, instead, err := openToRead(engineName, repo, creds)
 	if err != nil {
 		return "", err
 	}
 	defer r.Close()
 	mask := r.Mask
+	if instead != "" {
+		_, _ = fmt.Fprintln(logOut, instead)
+		instead = ". " + instead
+	}
 
 	if err := r.Check(ctx, subset, logOut); err != nil {
 		return "", err
@@ -95,9 +95,9 @@ func (h *LinuxHost) VerifyBackup(ctx context.Context, repo string, creds domain.
 
 	if !verifyRandomFile {
 		if subset != "" {
-			return fmt.Sprintf("Verified repo integrity (subset %s)", subset), nil
+			return fmt.Sprintf("Verified repo integrity (subset %s)", subset) + instead, nil
 		}
-		return "Verified repo integrity", nil
+		return "Verified repo integrity" + instead, nil
 	}
 
 	picked, ok, err := pickVerifySample(ctx, r, int64(maxSampleMB)*1024*1024)
@@ -105,7 +105,7 @@ func (h *LinuxHost) VerifyBackup(ctx context.Context, repo string, creds domain.
 		return "", err
 	}
 	if !ok {
-		return fmt.Sprintf("Verified repo integrity (no sample file <= %d MB in latest snapshot)", maxSampleMB), nil
+		return fmt.Sprintf("Verified repo integrity (no sample file <= %d MB in latest snapshot)", maxSampleMB) + instead, nil
 	}
 
 	tmpDir, err := os.MkdirTemp("", "diskyard-verify-*")
@@ -127,22 +127,26 @@ func (h *LinuxHost) VerifyBackup(ctx context.Context, repo string, creds domain.
 	if n != picked.size {
 		return "", fmt.Errorf("test-restored file %s size mismatch: got %d bytes, expected %d", mask(picked.path), n, picked.size)
 	}
-	return fmt.Sprintf("Verified repo integrity + test-restored %s (%d bytes, sha256:%s)", mask(picked.path), n, digest[:12]), nil
+	return fmt.Sprintf("Verified repo integrity + test-restored %s (%d bytes, sha256:%s)", mask(picked.path), n, digest[:12]) + instead, nil
 }
 
 // WatchExternalBackup returns the raw JSON snapshot listing of an external
 // backup repository; parsing and freshness rules stay with the caller.
-func (h *LinuxHost) WatchExternalBackup(ctx context.Context, tool, repo string, creds domain.RepoCredentials, namespace string) (string, error) {
+// engineName is the program that reads a restic repository.
+func (h *LinuxHost) WatchExternalBackup(ctx context.Context, tool, repo string, creds domain.RepoCredentials, namespace, engineName string) (string, error) {
 	if err := validateBackupRepo(repo); err != nil {
 		return "", err
 	}
 	if namespace != "" && (tool != "pbs" || !domain.PBSNamespaceRe.MatchString(namespace)) {
 		return "", fmt.Errorf("invalid namespace %q", namespace)
 	}
+	if engineName != "" && tool != "restic" {
+		return "", fmt.Errorf("a %s repository is read with %s only", tool, tool)
+	}
 	if tool == "restic" {
 		// A restic repository, whoever wrote it, is read as Diskyard reads
 		// its own: the listing is Diskyard's.
-		r, err := resticEngine{}.Open(repo, creds)
+		r, _, _, err := openToRead(engineName, repo, creds)
 		if err != nil {
 			return "", err
 		}
@@ -281,11 +285,17 @@ type verifySample struct {
 // pickVerifySample chooses, with equal chances, a regular file of at most
 // maxBytes from the latest snapshot. It keeps one candidate at a time
 // (reservoir sampling), so a snapshot of millions of files costs no memory.
+//
+// Where Rustic's listing breaks off at a name that is not UTF-8, the file is
+// one of those listed before it or, when there is none, one of the first
+// folder that has any.
 func pickVerifySample(ctx context.Context, r engineRepo, maxBytes int64) (verifySample, bool, error) {
 	var picked verifySample
 	seen := 0
-	err := r.Walk(ctx, latestSnapshot, func(e snapshotEntry) bool {
-		if e.Kind != entryFile || e.Path == "" || strings.ContainsRune(e.Path, 0) || hasDotDot(e.Path) {
+	consider := func(e snapshotEntry) bool {
+		// U+FFFD stands for a byte that is not UTF-8: such a file cannot be
+		// asked for by name.
+		if e.Kind != entryFile || e.Path == "" || strings.ContainsAny(e.Path, "\x00\ufffd") || hasDotDot(e.Path) {
 			return true
 		}
 		if e.Size < 0 || (maxBytes > 0 && e.Size > maxBytes) {
@@ -296,12 +306,31 @@ func pickVerifySample(ctx context.Context, r engineRepo, maxBytes int64) (verify
 			picked = verifySample{path: e.Path, size: e.Size}
 		}
 		return true
-	})
+	}
+	err := r.Walk(ctx, latestSnapshot, consider)
+	if errors.Is(err, errNameNotUTF8) {
+		err = nil
+		for dirs := []string{"/"}; seen == 0 && len(dirs) > 0; dirs = dirs[1:] {
+			err = r.List(ctx, latestSnapshot, dirs[0], func(e snapshotEntry) bool {
+				if e.Kind == entryDir && e.Path != dirs[0] && !strings.ContainsRune(e.Path, '\ufffd') && len(dirs) < maxSampleFolders {
+					dirs = append(dirs, e.Path)
+				}
+				return consider(e)
+			})
+			if err != nil {
+				break
+			}
+		}
+	}
 	if err != nil {
 		return verifySample{}, false, err
 	}
 	return picked, seen > 0, nil
 }
+
+// maxSampleFolders bounds the folders waiting to be searched for a sample:
+// each takes a run of Rustic.
+const maxSampleFolders = 200
 
 func hasDotDot(p string) bool {
 	for _, seg := range strings.Split(strings.ReplaceAll(p, "\\", "/"), "/") {

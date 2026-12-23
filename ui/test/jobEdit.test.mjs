@@ -100,10 +100,11 @@ test('the schedule is always sent: kept, changed, or "" when cleared', () => {
   assert.equal(JSON.parse(JSON.stringify(res.body)).schedule, '');
 });
 
-test('the program of a backup or verify job is kept, and written only when it changes', () => {
+test('the program of a backup, verify or watch job is kept, and written only when it changes', () => {
   for (const [kind, rest] of [
     ['backup.restic', { paths: ['/srv/a'], keepDaily: 7, keepWeekly: 4 }],
     ['backup.verify', { verifyRandomFile: false }],
+    ['backup.watch', { tool: 'restic', maxAgeHours: 48 }],
   ]) {
     const edit = (engine, pick) => {
       const spec = { repo: '/mnt/repo', ...rest, ...(engine ? { engine } : {}) };
@@ -333,6 +334,9 @@ test('backup.watch keeps, changes and drops the folders it covers', () => {
   assert.equal(save().runChange, false);
   assert.deepEqual(save('/srv/photos\n\n /srv/docs ').body.spec.paths, ['/srv/photos', '/srv/docs']);
   assert.equal('paths' in save('').body.spec, false);
+  const other = jobToEditorState({ ...job, spec: { ...job.spec, engine: 'rustic' } }, sampleShares, samplePools);
+  other.watchTool = 'borg';
+  assert.equal('engine' in buildJobUpdatePayload(other, sampleShares, samplePools).body.spec, false);
   assert.equal(save('photos').ok, false);
 });
 

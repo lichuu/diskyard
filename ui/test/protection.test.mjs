@@ -201,6 +201,10 @@ test('an opened job says what it works on', () => {
     { label: 'Repository', values: ['/r'], code: true },
     { label: 'Program', values: ['Rustic'] },
   ]);
+  assert.deepEqual(jobFacts('backup.watch', { tool: 'restic', repo: '/r', engine: 'rustic' }), [
+    { label: 'Repository', values: ['/r'], code: true },
+    { label: 'Program', values: ['Rustic'] },
+  ]);
   assert.deepEqual(jobFacts('backup.watch', { tool: 'borg', repo: 'nas@h:r' }), [{ label: 'Repository', values: ['nas@h:r'], code: true }]);
   assert.deepEqual(jobFacts('maint.scrub', { pool: 'tank' }), []);
   assert.deepEqual(jobFacts('backup.restic', null), [{ label: 'Program', values: ['restic'] }]);

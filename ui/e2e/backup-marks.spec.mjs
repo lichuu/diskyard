@@ -108,7 +108,7 @@ for (const width of [390, 1366]) {
     await page.getByRole('button', { name: 'New job' }).click();
     const form = page.getByRole('dialog', { name: 'New job' });
     await form.getByRole('button', { name: /^Backup$/ }).click();
-    await form.getByRole('button', { name: /^Back up a share \(restic, Rustic\)/ }).click();
+    await form.getByRole('button', { name: /^Back up a share \(Rustic, restic\)/ }).click();
     const program = form.getByRole('radiogroup', { name: 'Program' });
     const restic = program.getByRole('radio', { name: 'restic', exact: true });
     const rustic = program.getByRole('radio', { name: 'Rustic', exact: true });
@@ -150,7 +150,7 @@ for (const width of [390, 1366]) {
     // An exclude pattern Rustic cannot apply: the form shows restic, and
     // the job is saved with it.
     await page.getByRole('button', { name: 'New job' }).click();
-    await form.getByRole('button', { name: /^Back up a share \(restic, Rustic\)/ }).click();
+    await form.getByRole('button', { name: /^Back up a share \(Rustic, restic\)/ }).click();
     await where.fill(`/mnt/program-repo-${width}`);
     await expect(rustic).toBeChecked();
     await form.locator('summary', { hasText: /^Keep / }).click();
@@ -176,6 +176,33 @@ for (const width of [390, 1366]) {
     await rustic.check();
     await form.getByLabel('Backup to check').fill('/mnt/another');
     await expect(rustic).toBeChecked();
+
+    // So has a job that watches a restic repository, and only that.
+    const made = await page.request.post('/api/v1/jobs', {
+      data: {
+        name: `Watch ${width}`,
+        kind: 'backup.watch',
+        schedule: '',
+        enabled: false,
+        spec: { tool: 'restic', repo: `/mnt/program-repo-${width}`, maxAgeHours: 26 },
+      },
+    });
+    expect(made.ok()).toBe(true);
+    const watch = await made.json();
+    await page.reload();
+    const row = page.locator(`li[data-job="${watch.id}"]`);
+    await row.locator('.row-toggle').click();
+    const watchProgram = row.locator('dl.kv dt', { hasText: /^Program$/ }).locator('xpath=following-sibling::dd[1]');
+    await expect(watchProgram).toHaveText('restic');
+    await row.locator('summary', { hasText: 'More' }).click();
+    await row.getByRole('button', { name: 'Edit', exact: true }).click();
+    const watchPanel = row.getByRole('region', { name: `Edit Watch ${width}` });
+    await watchPanel.getByRole('radio', { name: 'Rustic', exact: true }).check();
+    await noOverflow(page, width, 'edit a monitoring job');
+    await watchPanel.getByRole('button', { name: 'Save changes' }).click();
+    await expect(watchPanel).toHaveCount(0);
+    await expect(watchProgram).toHaveText('Rustic');
+    await page.request.delete(`/api/v1/jobs/${watch.id}`);
 
     await page.request.delete(`/api/v1/jobs/${id}`);
     expect(errors).toEqual([]);

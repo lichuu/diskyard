@@ -220,6 +220,9 @@ func (e *Engine) UpdateJob(ctx context.Context, id string, ch JobChange) (domain
 	if err := e.ValidateJob(next); err != nil {
 		return domain.Job{}, &InvalidJobError{Msg: err.Error()}
 	}
+	if err := e.checkProgramChange(ctx, cur.Kind, cur.Spec, next.Spec, ch.RepoCredentials, ch.ClearRepoCredentials); err != nil {
+		return domain.Job{}, err
+	}
 	runChange := canonicalJSON(cur.Spec) != canonicalJSON(next.Spec) || ch.Secret != "" || ch.ClearSecret || ch.ReportToken != "" ||
 		len(ch.RepoCredentials) > 0 || len(ch.ClearRepoCredentials) > 0
 	save := func() error {

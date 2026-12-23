@@ -407,7 +407,7 @@ type watchHostSpy struct {
 	wait                bool // until the listing's context ends
 }
 
-func (h *watchHostSpy) WatchExternalBackup(ctx context.Context, tool, repo string, creds domain.RepoCredentials, _ string) (string, error) {
+func (h *watchHostSpy) WatchExternalBackup(ctx context.Context, tool, repo string, creds domain.RepoCredentials, _, _ string) (string, error) {
 	password := creds.Password
 	h.mu.Lock()
 	defer h.mu.Unlock()

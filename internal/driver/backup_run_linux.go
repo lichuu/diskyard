@@ -64,27 +64,20 @@ func (h *LinuxHost) RunBackup(ctx context.Context, req domain.BackupRequest, log
 		}
 		return fail(backupKept(err, what))
 	}
-	with, note := "", ""
+	with := ""
 	if name := engine.SummaryName(); name != "" {
 		with = " with " + name
 	}
-	if f.Note != "" {
-		note = ". " + f.Note
-	}
 	return domain.BackupResult{
 		Engine: domain.BackupEngineName(req.Engine), Pruned: f.Pruned, PruneChecked: f.Checked, AddedBytes: added,
-		Summary: fmt.Sprintf("Backed up %d path(s) to %s%s (tag %s)%s", len(req.Paths), r.Mask(req.Repo), with, tag, note),
+		Summary: fmt.Sprintf("Backed up %d path(s) to %s%s (tag %s)", len(req.Paths), r.Mask(req.Repo), with, tag),
 	}, nil
 }
 
 func (h *LinuxHost) ListBackupSnapshots(ctx context.Context, repo string, creds domain.RepoCredentials, engineName string) ([]domain.BackupSnapshot, error) {
-	engine, err := engineNamed(engineName)
-	if err != nil {
-		return nil, err
-	}
-	r, err := engine.Open(repo, creds)
+	r, _, _, err := openToRead(engineName, repo, creds)
 	if errors.Is(err, errNotInstalled) && engineName == "" {
-		// No restic: no backups yet. Rustic is asked for by name.
+		// Neither program: no backups yet. Rustic is asked for by name.
 		return []domain.BackupSnapshot{}, nil
 	}
 	if err != nil {

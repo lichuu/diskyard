@@ -1341,7 +1341,19 @@ func runDoctorLocal(ctx context.Context, dbPath, sockPath string) DoctorReport {
 		Message: fmt.Sprintf("diskyardd responding on %s (%s)", sockPath, hs.Hostname),
 	})
 	appendHostStatusChecks(&report, hs)
+	if found, err := agent.NewClient(sockPath).BackupEngines(checkCtx); err == nil {
+		report.Checks = append(report.Checks, backupProgramCheck(found))
+	}
 	return report
+}
+
+// backupProgramCheck says which of Rustic and restic the agent found. One
+// is enough.
+func backupProgramCheck(found []string) DoctorCheck {
+	if len(found) == 0 {
+		return DoctorCheck{Name: "backup", Status: "warn", Message: "neither rustic nor restic is installed; backups need one of them"}
+	}
+	return DoctorCheck{Name: "backup", Status: "ok", Message: strings.Join(found, " and ") + " installed"}
 }
 
 func appendHostStatusChecks(report *DoctorReport, hs domain.HostStatus) {

@@ -3,6 +3,7 @@ package driver
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"path"
 	"path/filepath"
@@ -32,6 +33,20 @@ type backupEngine interface {
 	// the repository's address, an exclude pattern or a folder. paths are
 	// the folders the job backs up, as far as they are known.
 	CanWrite(repo string, paths, exclude []string) error
+	// CanOpen reports why the engine cannot open the repository with the
+	// storage credentials env. It looks at both and asks nobody.
+	CanOpen(repo string, env map[string]string) error
+}
+
+// CanOpen reports why the engine with a domain.BackupEngine* name ("" for
+// restic) cannot open repo with the storage credentials env; nil says that
+// they are not known.
+func CanOpen(engine, repo string, env map[string]string) error {
+	e, err := engineNamed(engine)
+	if err != nil {
+		return err
+	}
+	return e.CanOpen(repo, env)
 }
 
 // CanWrite reports why the engine with a domain.BackupEngine* name ("" for
@@ -104,7 +119,8 @@ type engineRepo interface {
 	Size(ctx context.Context) (domain.RepoSize, error)
 }
 
-// errNotInstalled is the error of an engine whose program is missing.
+// errNotInstalled is the error of an engine whose program is missing, or
+// was built without the kind of storage the repository is on.
 var errNotInstalled = errors.New("not installed")
 
 // forgotten is what engineRepo.Forget did.
@@ -114,9 +130,6 @@ type forgotten struct {
 	// Checked: the repository has been checked before a prune of this
 	// job, and need not be checked before the next.
 	Checked bool
-	// Note, when set, is said in the run's summary: why a prune that was
-	// asked for did not happen.
-	Note string
 }
 
 // nothingForgotten is a Forget that failed before it removed anything.
@@ -184,6 +197,26 @@ func engineNamed(engine string) (backupEngine, error) {
 	return nil, domain.ValidateBackupEngine(engine)
 }
 
+// openToRead opens a repository with the engine named, to list, restore or
+// check it. Where restic is asked for and not installed, Rustic reads the
+// repository instead, if it can; instead then says so, for the run's log
+// and summary. A backup never falls back like this: which program writes a
+// repository is its owner's choice.
+func openToRead(engineName, repo string, creds domain.RepoCredentials) (r engineRepo, engine backupEngine, instead string, err error) {
+	if engine, err = engineNamed(engineName); err != nil {
+		return nil, nil, "", err
+	}
+	r, err = engine.Open(repo, creds)
+	if engine != (resticEngine{}) || !errors.Is(err, errNotInstalled) || findTool("rustic") == "" {
+		return r, engine, "", err
+	}
+	missing := err.Error()
+	if r, err = (rusticEngine{}).Open(repo, creds); err != nil {
+		return nil, nil, "", fmt.Errorf("%s, and Rustic cannot read this repository: %w", missing, err)
+	}
+	return r, rusticEngine{}, missing + ", so Rustic read the repository", nil
+}
+
 // lowPriority makes a command yield the CPU and the disks to everything else,
 // where nice and ionice are installed.
 func lowPriority(prog string, args []string) (string, []string) {
@@ -198,8 +231,8 @@ func lowPriority(prog string, args []string) (string, []string) {
 
 // RepositoryKey is the same text for every way to write the address of one
 // restic repository that Diskyard can tell: with or without local: and
-// https://, through a symbolic link, with a slash at the end. Runs that
-// share it must not overlap.
+// https://, through a symbolic link, with a slash at the end, with a login
+// in it. Runs that share it must not overlap: Rustic takes no locks.
 func RepositoryKey(repo string) string {
 	repo = strings.TrimSpace(repo)
 	scheme, rest, _ := strings.Cut(repo, ":")
@@ -216,7 +249,7 @@ func RepositoryKey(repo string) string {
 		remote, p, _ := strings.Cut(rest, ":")
 		return "rclone:" + remote + ":" + strings.TrimSuffix(path.Clean(p+"/."), "/")
 	case "azure", "gs", "swift", "rest", "sftp":
-		return strings.TrimRight(repo, "/")
+		return remoteKey(repo)
 	}
 	p := filepath.Clean(strings.TrimPrefix(repo, "local:"))
 	if real, err := filepath.EvalSymlinks(p); err == nil {

@@ -95,6 +95,22 @@ func TestJobEditAPI(t *testing.T) {
 		t.Fatal("stale save changed password")
 	}
 
+	// The program alone, and one there is no such thing as.
+	for _, program := range []string{"restic", "rustic"} {
+		rec = doJSON(h, "POST", "/api/v1/jobs/"+job.ID+"/program", map[string]any{"program": program}, c, "")
+		var j domain.Job
+		_ = json.Unmarshal(rec.Body.Bytes(), &j)
+		if rec.Code != http.StatusOK || !strings.Contains(string(j.Spec), `"engine":"`+program+`"`) || !strings.Contains(string(j.Spec), `"keepWeekly":4`) {
+			t.Fatalf("program %s: %d %s", program, rec.Code, rec.Body.String())
+		}
+	}
+	if rec = doJSON(h, "POST", "/api/v1/jobs/"+job.ID+"/program", map[string]any{"program": "borg"}, c, ""); rec.Code < 400 {
+		t.Fatalf("borg was accepted: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec = doJSON(h, "POST", "/api/v1/jobs/"+job.ID+"/program", map[string]any{"program": "restic"}, nil, ""); rec.Code != http.StatusUnauthorized && rec.Code != http.StatusForbidden {
+		t.Fatalf("changed without a login: %d", rec.Code)
+	}
+
 	for _, path := range []string{"/pause", "/resume"} {
 		rec = doJSON(h, "POST", "/api/v1/jobs/"+job.ID+path, nil, c, "")
 		var j domain.Job

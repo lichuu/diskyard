@@ -19,9 +19,11 @@ import (
 
 // DefaultBackupEngine is the program a new backup of paths to repo uses
 // when nobody names one: Rustic where it is installed and can write the
-// repository with the job's exclude patterns, restic otherwise.
-func (e *Engine) DefaultBackupEngine(ctx context.Context, repo string, paths, exclude []string) string {
-	if e.host == nil || driver.CanWrite(domain.BackupEngineRustic, repo, paths, exclude) != nil {
+// repository with the job's exclude patterns and the repository's stored
+// credentials, typed ones on top; restic otherwise.
+func (e *Engine) DefaultBackupEngine(ctx context.Context, repo string, paths, exclude []string, typed map[string]string) string {
+	if e.host == nil || driver.CanWrite(domain.BackupEngineRustic, repo, paths, exclude) != nil ||
+		driver.CanOpen(domain.BackupEngineRustic, repo, e.repoEnv(ctx, repo, typed, nil)) != nil {
 		return domain.BackupEngineRestic
 	}
 	found, err := e.host.BackupEngines(ctx)
@@ -37,7 +39,9 @@ func (e *Engine) DefaultBackupEngine(ctx context.Context, repo string, paths, ex
 // writes it. Call it only for a job that is being created: a stored job, or
 // one in a declarative file or an imported configuration, keeps what it
 // says.
-func (e *Engine) ChooseBackupEngine(ctx context.Context, kind string, spec json.RawMessage) (json.RawMessage, error) {
+//
+// typed are the storage credentials given with the job, not stored yet.
+func (e *Engine) ChooseBackupEngine(ctx context.Context, kind string, spec json.RawMessage, typed map[string]string) (json.RawMessage, error) {
 	if _, named := namedEngine(spec); kind != "backup.restic" && kind != "backup.verify" || named {
 		return spec, nil
 	}
@@ -48,12 +52,86 @@ func (e *Engine) ChooseBackupEngine(ctx context.Context, kind string, spec json.
 	}
 	engine := ""
 	if kind == "backup.restic" {
-		engine = e.DefaultBackupEngine(ctx, s.Repo, sourcePaths(ctx, e.store, s), s.Exclude)
+		engine = e.DefaultBackupEngine(ctx, s.Repo, sourcePaths(ctx, e.store, s), s.Exclude, typed)
 	} else if engine = RepoBackupEngine(ctx, e.store, s.Repo); engine == "" {
 		return spec, nil
 	}
 	m["engine"] = engine
 	return json.Marshal(m)
+}
+
+// repoEnv is the storage credentials of a restic repository: the stored
+// ones with typed on top, without those in clear. It is nil, not known,
+// when there are none; an SFTP repository without an SSH key is known to
+// have none, and uses root's own SSH setup.
+func (e *Engine) repoEnv(ctx context.Context, repo string, typed map[string]string, clear []string) map[string]string {
+	env := map[string]string{}
+	if e.store != nil {
+		for k, v := range RepoCredentials(ctx, e.store, "restic", repo, "").Env {
+			env[k] = v
+		}
+	}
+	for _, k := range clear {
+		delete(env, k)
+	}
+	for k, v := range typed {
+		if v != "" {
+			env[k] = v
+		}
+	}
+	if len(env) == 0 && domain.RepoBackend("restic", repo) != "sftp" {
+		return nil
+	}
+	return env
+}
+
+// checkProgramChange reports why the program that an edit gives a job
+// cannot do it. Only a change is checked: a job that keeps its program can
+// be edited while the agent is away.
+func (e *Engine) checkProgramChange(ctx context.Context, kind string, cur, next json.RawMessage, typed map[string]string, clear []string) error {
+	tool, repo := JobRepo(kind, next)
+	engine := jobEngine(next)
+	if tool != "restic" || engine == jobEngine(cur) {
+		return nil
+	}
+	if err := driver.CanOpen(engine, repo, e.repoEnv(ctx, repo, typed, clear)); err != nil {
+		return invalidf("%v", err)
+	}
+	if e.host == nil {
+		return nil
+	}
+	if found, err := e.host.BackupEngines(ctx); err == nil && !slices.Contains(found, engine) {
+		return invalidf("%s is not installed", engine)
+	}
+	return nil
+}
+
+// SetProgram has the job id use another program, restic or rustic, for its
+// repository. The repository and its snapshots stay as they are.
+func (e *Engine) SetProgram(ctx context.Context, id, program string, admin bool, actor string) (domain.Job, error) {
+	if program == "" || domain.ValidateBackupEngine(program) != nil {
+		return domain.Job{}, invalidf("the program is restic or rustic")
+	}
+	cur, err := e.store.GetJob(ctx, id)
+	if err != nil {
+		return domain.Job{}, err
+	}
+	if tool, _ := JobRepo(cur.Kind, cur.Spec); tool != "restic" {
+		return domain.Job{}, invalidf("%s has no program to choose: only a job on a restic repository has one", cur.Name)
+	}
+	if jobEngine(cur.Spec) == program {
+		return cur, nil
+	}
+	var m map[string]any
+	if err := decodeSpec(cur.Spec, &m); err != nil {
+		return domain.Job{}, err
+	}
+	m["engine"] = program
+	spec, err := json.Marshal(m)
+	if err != nil {
+		return domain.Job{}, err
+	}
+	return e.UpdateJob(ctx, id, JobChange{ExpectedUpdatedAt: cur.UpdatedAt, Spec: spec, Admin: admin, Actor: actor})
 }
 
 // sourcePaths are the folders a backup job names, its share's included.
@@ -119,12 +197,12 @@ func forgetPruneChecked(ctx context.Context, st *store.Store, jobID string) erro
 	return st.SetMetaFlag(ctx, pruneCheckedKeyPrefix+jobID, "")
 }
 
-// keepBackupEngine carries a backup job's program into an edit that does
+// keepBackupEngine carries a job's program into an edit that does
 // not name one, as keepSecretName does: an edit of something else, by a
 // client that does not know the field, must not switch it.
 func keepBackupEngine(kind string, cur, next json.RawMessage) (json.RawMessage, error) {
 	old, _ := namedEngine(cur)
-	if kind != "backup.restic" || old == "" {
+	if tool, _ := JobRepo(kind, next); tool != "restic" || old == "" {
 		return next, nil
 	}
 	var m map[string]any
@@ -138,7 +216,7 @@ func keepBackupEngine(kind string, cur, next json.RawMessage) (json.RawMessage, 
 	return json.Marshal(m)
 }
 
-// namedEngine is the program a backup or verify job's spec names. A spec
+// namedEngine is the program a backup, verify or watch job's spec names. A spec
 // that leaves "engine" out, or gives null or "", names none. A value that
 // is not a string counts as named, so that validation refuses it.
 func namedEngine(spec json.RawMessage) (engine string, named bool) {

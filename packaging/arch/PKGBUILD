@@ -9,7 +9,8 @@ depends=('samba')
 optdepends=(
   'nfs-utils: NFS exports'
   'smartmontools: SMART disk health'
-  'restic: encrypted backups and restore'
+  'rustic: encrypted backups and restore'
+  'restic: encrypted backups and restore, in place of rustic'
   'rclone: cloud mirrors'
 )
 install=diskyard.install

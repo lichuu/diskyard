@@ -36,12 +36,12 @@ func (h *backupSpyHost) VerifyBackup(ctx context.Context, repo string, creds dom
 	return h.MockHost.VerifyBackup(ctx, repo, creds, engine, subset, random, maxMB, logOut)
 }
 
-func (h *backupSpyHost) WatchExternalBackup(ctx context.Context, tool, repo string, creds domain.RepoCredentials, namespace string) (string, error) {
+func (h *backupSpyHost) WatchExternalBackup(ctx context.Context, tool, repo string, creds domain.RepoCredentials, namespace, engine string) (string, error) {
 	h.mu.Lock()
 	h.watch = append(h.watch, tool+" "+repo)
 	h.lastPW = creds.Password
 	h.mu.Unlock()
-	return h.MockHost.WatchExternalBackup(ctx, tool, repo, creds, namespace)
+	return h.MockHost.WatchExternalBackup(ctx, tool, repo, creds, namespace, engine)
 }
 
 func (h *backupSpyHost) snapshot() (verify, watch []string, pw string, maxMB int) {
@@ -112,7 +112,7 @@ func TestVerifyAndWatchOverPeerCredSocket(t *testing.T) {
 		if tool == "pbs" {
 			repo = "backup@pbs@pbs.local:8007:nas"
 		}
-		out, err := cli.WatchExternalBackup(ctx, tool, repo, domain.RepoCredentials{Password: "pw-2"}, "")
+		out, err := cli.WatchExternalBackup(ctx, tool, repo, domain.RepoCredentials{Password: "pw-2"}, "", "")
 		if err != nil || !json.Valid([]byte(out)) {
 			t.Fatalf("watch %s over socket: %q, %v", tool, out, err)
 		}
@@ -158,7 +158,7 @@ func TestVerifyAndWatchRejectLocalReposOutsideShareRoots(t *testing.T) {
 	}
 	for tool, repos := range watchDenied {
 		for _, repo := range repos {
-			if _, err := cli.WatchExternalBackup(ctx, tool, repo, domain.RepoCredentials{Password: "pw"}, ""); err == nil {
+			if _, err := cli.WatchExternalBackup(ctx, tool, repo, domain.RepoCredentials{Password: "pw"}, "", ""); err == nil {
 				t.Fatalf("watch %s of %q must be rejected", tool, repo)
 			}
 		}
@@ -189,10 +189,12 @@ func TestCheckBackupRepoPolicyAllowsRemoteRepos(t *testing.T) {
 		}
 	}
 	denied := map[string][]string{
-		"restic": {"", "-o=x", "/srv\n/x", "/etc", "local:/etc", "foo:bar", "/srvx/repo"},
-		"borg":   {"/etc", "file:///etc", "./repo"},
-		"kopia":  {"/etc/kopia.config", "relative.config"},
-		"pbs":    {"host:/etc"},
+		"restic": {"", "-o=x", "/srv\n/x", "/etc", "local:/etc", "foo:bar", "/srvx/repo",
+			// Rustic's own address forms, and rclone reaching this machine.
+			"opendal:fs", "opendal:fs:/etc", "opendal:sftp", "rclone:/etc", "rclone:local:/etc", "rclone:LOCAL:/etc", "rclone::local:/etc", "rclone::sftp,host=x:/etc", "rclone:nas,type=local:/etc"},
+		"borg":  {"/etc", "file:///etc", "./repo"},
+		"kopia": {"/etc/kopia.config", "relative.config"},
+		"pbs":   {"host:/etc"},
 	}
 	for tool, repos := range denied {
 		for _, repo := range repos {

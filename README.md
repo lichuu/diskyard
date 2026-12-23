@@ -39,7 +39,7 @@ Before changing anything, Diskyard checks the disks again and shows you the exac
 
 ### Backups
 
-Back up with restic or Rustic to anything restic supports, copy to cloud storage with rclone, or pull from other machines over SSH. ZFS and Btrfs shares can also be snapshotted and replicated.
+Back up with Rustic or restic to a disk, a server or cloud storage, copy to cloud storage with rclone, or pull from other machines over SSH. ZFS and Btrfs shares can also be snapshotted and replicated.
 
 Every job checks that its source is really there before it runs, so a disk that failed to mount doesn't get backed up as an empty folder. A verify job checks the repository, then restores a random file and reads it back.
 

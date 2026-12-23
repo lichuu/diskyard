@@ -164,8 +164,9 @@ func localLocks(repo string) lockLister {
 	}
 }
 
-// rcloneLocks lists the locks of target, <remote>:<path>.
-func rcloneLocks(target string) lockLister {
+// rcloneLocks lists the locks of target, <remote>:<path>, a remote of the
+// config file conf that may need the variables env.
+func rcloneLocks(target, conf string, env []string) lockLister {
 	dir := target + "/locks"
 	if strings.HasSuffix(target, ":") || strings.HasSuffix(target, "/") {
 		dir = target + "locks"
@@ -175,8 +176,8 @@ func rcloneLocks(target string) lockLister {
 		if p == "" {
 			return nil, errors.New("rclone is not installed")
 		}
-		cmd := stopGently(exec.CommandContext(ctx, p, "lsjson", "--config", rcloneConfigPath, "--files-only", "--no-mimetype", "--", dir))
-		cmd.Env = backupToolBaseEnv()
+		cmd := stopGently(exec.CommandContext(ctx, p, "lsjson", "--config", conf, "--files-only", "--no-mimetype", "--", dir))
+		cmd.Env = append(backupToolBaseEnv(), env...)
 		stdout := &cappedBuffer{max: maxBackupToolOutput}
 		var stderr tailBuffer
 		cmd.Stdout, cmd.Stderr = stdout, &stderr

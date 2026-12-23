@@ -610,6 +610,18 @@ func newJobCmd(op cliOpener) *cobra.Command {
 			return printRunLog(cmd, opts, args[0])
 		},
 	})
+	cmd.AddCommand(&cobra.Command{
+		Use:   "program <job-id> rustic|restic",
+		Short: "Choose the program a job uses for its restic repository",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			var j domain.Job
+			if err := opts.call(cmd, http.MethodPost, "/api/v1/jobs/"+esc(args[0])+"/program", map[string]string{"program": args[1]}, &j); err != nil {
+				return err
+			}
+			return opts.emit(cmd, j)
+		},
+	})
 	addJobEditCommands(cmd, op)
 	return cmd
 }

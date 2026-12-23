@@ -44,10 +44,7 @@ var rusticPruneArgs = []string{
 // patterns, or back up a folder reached through a symbolic link. A folder
 // that does not exist yet, or cannot be looked at here, is no reason.
 func (rusticEngine) CanWrite(repo string, paths, exclude []string) error {
-	if err := validateBackupRepo(repo); err != nil {
-		return err
-	}
-	if _, err := rusticAddress(repo, nil); err != nil {
+	if err := (rusticEngine{}).CanOpen(repo, nil); err != nil {
 		return err
 	}
 	for _, p := range paths {
@@ -59,6 +56,14 @@ func (rusticEngine) CanWrite(repo string, paths, exclude []string) error {
 		}
 	}
 	return domain.ValidateRusticExcludes(exclude, paths)
+}
+
+func (rusticEngine) CanOpen(repo string, env map[string]string) error {
+	if err := validateBackupRepo(repo); err != nil {
+		return err
+	}
+	_, err := rusticAddress(repo, env)
+	return err
 }
 
 // rusticThroughLink refuses a folder p that leads through a symbolic link
@@ -78,6 +83,7 @@ type rusticLog struct {
 	// unread counts items whose extended attributes could not be read;
 	// Rustic stores them without and says nothing in its exit status.
 	unread int
+	errors int // lines logged as errors
 }
 
 func newRusticLog(w io.Writer) *rusticLog {
@@ -119,6 +125,8 @@ func (l *rusticLog) line(b []byte) {
 	switch {
 	case strings.Contains(s, "Ctrl-C received, shutting down"):
 		l.stopped = true
+	case strings.HasPrefix(strings.TrimSpace(s), "[ERROR]"):
+		l.errors++
 	case strings.Contains(s, "ignoring error obtaining xargs"):
 		if strings.Contains(s, "code: 95,") || strings.Contains(s, "(os error 95)") {
 			return // a file system without extended attributes: one line a file
@@ -145,7 +153,7 @@ func (r *rusticRepo) write(ctx context.Context, what string, logOut io.Writer, a
 	case ctx.Err() != nil:
 		return nil, log, fmt.Errorf("rustic %s: %w", what, ctx.Err())
 	case err != nil:
-		return stdout.Bytes(), log, &rusticError{err, r.sess.mask(rusticFailure("rustic "+what, err, string(log.keep.Bytes())).Error())}
+		return stdout.Bytes(), log, &rusticError{err, r.failure(ctx, "rustic "+what, err, string(log.keep.Bytes()))}
 	}
 	return stdout.Bytes(), log, nil
 }
@@ -263,26 +271,18 @@ func (s rusticSaved) describe() string {
 // maxForgetIDs is how many snapshots one `rustic forget` names.
 const maxForgetIDs = 500
 
-// Forget, before the job's first prune with Rustic, has restic check the
-// repository (checkBeforePrune). Where restic is not installed it forgets
-// and leaves the prune out.
+// Forget, before the job's first prune with Rustic, has the repository
+// checked (checkBeforePrune).
 func (r *rusticRepo) Forget(ctx context.Context, tag string, keep retention, prune, checked bool, logOut io.Writer) (forgotten, error) {
 	done := forgotten{Checked: checked}
 	if !keep.any() {
 		return done, nil
 	}
 	if prune && !checked {
-		err := r.checkBeforePrune(ctx, logOut)
-		switch {
-		case errors.Is(err, errNotInstalled):
-			prune = false
-			done.Note = "Nothing was pruned: restic is not installed, and it must check the repository before this job's first prune with Rustic"
-			_, _ = fmt.Fprintln(logOut, "Not pruning: restic is not installed, and it must check the repository before this job's first prune with Rustic")
-		case err != nil:
+		if err := r.checkBeforePrune(ctx, logOut); err != nil {
 			return done, nothingForgotten{err}
-		default:
-			done.Checked = true
 		}
+		done.Checked = true
 	}
 	if err := r.ReadyToWrite(ctx, logOut); err != nil {
 		return done, nothingForgotten{err}
@@ -329,21 +329,34 @@ func (r *rusticRepo) Forget(ctx context.Context, tag string, keep retention, pru
 	return done, nil
 }
 
-// checkBeforePrune has restic check the repository. Pruning rewrites and
-// deletes data, so before Rustic does it for the first time, restic must
-// find the repository, with what Rustic has written to it, sound. The
-// error is errNotInstalled where there is no restic.
+// firstPruneSubset is what Rustic reads of the packs in its check before a
+// first prune: all of a small repository, and of a large one a sample that
+// costs little to fetch from a provider. restic's check reads none.
+const firstPruneSubset = "1G"
+
+// checkBeforePrune checks the repository. Pruning rewrites and deletes
+// data, so before Rustic does it for the first time, the repository, with
+// what Rustic has written to it, must be found sound: by restic, the
+// program that did not write it, where it is installed, and by Rustic's own
+// check otherwise.
 func (r *rusticRepo) checkBeforePrune(ctx context.Context, logOut io.Writer) error {
+	var checker engineRepo = r
+	subset, with := firstPruneSubset, "Rustic"
 	restic, err := resticEngine{}.Open(r.repo, r.creds)
-	if err != nil {
+	switch {
+	case err == nil:
+		defer restic.Close()
+		checker, subset, with = restic, "", "restic"
+	case errors.Is(err, errNotInstalled):
+		with += ", since " + err.Error() + ","
+	default:
 		return err
 	}
-	defer restic.Close()
 	if err := r.ReadyToWrite(ctx, logOut); err != nil {
 		return err
 	}
-	_, _ = fmt.Fprintln(logOut, "Checking the repository with restic before this job's first prune with Rustic")
-	if err := restic.Check(ctx, "", logOut); err != nil {
+	_, _ = fmt.Fprintf(logOut, "Checking the repository with %s before this job's first prune with Rustic\n", with)
+	if err := checker.Check(ctx, subset, logOut); err != nil {
 		return fmt.Errorf("the check before this job's first prune with Rustic: %w", err)
 	}
 	return nil

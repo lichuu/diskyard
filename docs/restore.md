@@ -26,12 +26,12 @@ On Windows, a share with [Previous versions](shares.md#previous-versions) shows 
 
 ## From a restic backup
 
-**Restore** on a restic job's card lists the job's backups, newest first. Choose one, browse it, and pick a file or folder, or **Restore everything…**:
+**Restore** on a backup job's card lists the job's backups, newest first. Choose one, browse it, and pick a file or folder, or **Restore everything…**:
 
 - **Into a new folder** (the default) restores beside the original. Nothing is overwritten.
 - **Over the original** replaces the current files. The current version is kept beside it; files added since the backup stay only in that kept copy.
 
-Diskyard restores only into the share roots. It reads the backup with the program of the job; `--engine restic` or `--engine rustic` on the commands below chooses the other. Both read every backup, whichever made it. A backup made with Rustic does not hold the owner and permissions of the backed-up folder itself: a whole share gets those of the folder that is there now, or is open to `root` only when there is none.
+Diskyard restores only into the share roots. It reads the backup with the program of the job, or with Rustic where restic is not installed; `--engine rustic` or `--engine restic` on the commands below chooses one. Both read every backup, whichever made it. A backup made with Rustic does not hold the owner and permissions of the backed-up folder itself: a whole share gets those of the folder that is there now, or is open to `root` only when there is none.
 
 A restore is listed in the job's history but does not count as a run of the job.
 
@@ -44,11 +44,18 @@ sudo -u _diskyard diskyard backup restore nightly 1a2b3c4d /srv/media/photos/202
 sudo -u _diskyard diskyard backup restore nightly 1a2b3c4d /srv/media --in-place --yes-overwrite
 ```
 
-`--to DIR` creates the restore folder in another folder. A snapshot ID is restic's short (8) or full (64) hexadecimal ID.
+`--to DIR` creates the restore folder in another folder. A snapshot ID is the short (8) or full (64) hexadecimal ID.
 
 ## Without Diskyard
 
-A backup needs only restic and the repository's password, also when Rustic made it. If the server is lost, restore from any machine:
+A backup needs only Rustic or restic and the repository's password, whichever of the two made it. If the server is lost, restore from any machine:
+
+```bash
+rustic -r /mnt/usb/nas snapshots
+rustic -r /mnt/usb/nas restore latest /tmp/restore
+```
+
+or with restic, which has one form of address for every kind of storage:
 
 ```bash
 restic -r sftp:backup@192.0.2.20:/srv/restic snapshots

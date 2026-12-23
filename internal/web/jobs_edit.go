@@ -98,7 +98,7 @@ func (s *Server) repoCredentialsView(ctx context.Context, tool, repo, shareID st
 				v.ShareMonthlyCost = price.Monthly(v.ShareBytes)
 			}
 		}
-		v.BackupEngine = s.Jobs.DefaultBackupEngine(ctx, repo, paths, exclude)
+		v.BackupEngine = s.Jobs.DefaultBackupEngine(ctx, repo, paths, exclude, nil)
 		v.VerifyEngine = domain.BackupEngineName(jobs.RepoBackupEngine(ctx, s.Store, repo))
 	}
 	return v, nil
@@ -190,6 +190,36 @@ func (s *Server) registerJobEditOps(api huma.API) {
 			return &struct{ Body domain.Job }{Body: j}, nil
 		})
 	}
+
+	huma.Register(api, huma.Operation{
+		OperationID: "setJobProgram",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/jobs/{id}/program",
+		Summary:     "Choose the program a job uses for its restic repository",
+		Description: "For backup.restic, backup.verify and backup.watch jobs on a restic repository, which stays as it is. Refused when the program is not installed or cannot do the job, and with 409 while the job runs.",
+		Tags:        []string{"Jobs"},
+	}, func(ctx context.Context, in *struct {
+		ID   string `path:"id"`
+		Body struct {
+			Program string `json:"program" enum:"rustic,restic"`
+		}
+	}) (*struct{ Body domain.Job }, error) {
+		p, err := requireScope(ctx, "jobs:run")
+		if err != nil {
+			return nil, err
+		}
+		if err := jobs.CheckJobScope(ctx, s.Store, in.ID, p.Can); err != nil {
+			return nil, jobErr(err)
+		}
+		j, err := s.Jobs.SetProgram(ctx, in.ID, in.Body.Program, p.Can("admin"), p.Actor)
+		if err != nil {
+			s.audit(ctx, p, "job.program", in.ID, "error", err.Error())
+			return nil, jobErr(err)
+		}
+		s.audit(ctx, p, "job.program", j.Name, "ok", in.Body.Program)
+		s.Events.Publish("jobs")
+		return &struct{ Body domain.Job }{Body: j}, nil
+	})
 
 	huma.Register(api, huma.Operation{
 		OperationID: "listJobRuns",

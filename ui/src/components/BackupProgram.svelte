@@ -10,8 +10,8 @@
   }: { value: BackupProgram | ''; name: string; onpick?: () => void } = $props();
 
   const programs: [BackupProgram, string][] = [
-    ['restic', 'restic'],
     ['rustic', 'Rustic'],
+    ['restic', 'restic'],
   ];
 </script>
 

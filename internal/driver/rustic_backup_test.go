@@ -44,7 +44,8 @@ snapshots)
    {"id":"` + rusticOldID + `","time":"2026-12-01T03:00:00+01:00","hostname":"nas","tags":["diskyard-job:j1"]},
    {"id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","time":"2026-12-01T04:00:00+01:00","hostname":"nas","tags":["diskyard-job:j2"]},
    {"id":"` + rusticTestID + `","time":"2026-12-02T03:00:00+01:00","hostname":"nas","tags":["diskyard-job:j1"]}]}]' ;;
-forget|prune) exit ${code:-0} ;;
+forget|prune|check) exit ${code:-0} ;;
+list) echo "Data PackId(0100000000000000000000000000000000000000000000000000000000000000) 1048576 " ;;
 *) echo "error: unexpected $1" >&2; exit 2 ;;
 esac
 `
@@ -129,18 +130,44 @@ func TestRusticBackupRun(t *testing.T) {
 	}
 }
 
-func TestRusticDoesNotPruneWithoutResticsCheck(t *testing.T) {
+func TestRusticChecksBeforeTheFirstPrune(t *testing.T) {
 	ran := func(t *testing.T, dir, cmd string) bool {
 		return strings.Contains(strings.Join(readLines(t, filepath.Join(dir, "runs")), "\n"), "rustic ["+cmd+"]")
 	}
 	t.Run("restic missing", func(t *testing.T) {
 		dir, req := writerTest(t, false)
-		res, err := NewLinux().RunBackup(context.Background(), req, nil)
-		if err != nil || res.Pruned || res.PruneChecked || !strings.Contains(res.Summary, "Nothing was pruned: restic is not installed") {
-			t.Fatalf("%+v, %v", res, err)
+		var log bytes.Buffer
+		res, err := NewLinux().RunBackup(context.Background(), req, &log)
+		if err != nil || !res.Pruned || !res.PruneChecked || !strings.Contains(log.String(), "with Rustic, since restic is not installed, before this job's first prune") {
+			t.Fatalf("%+v, %v\n%s", res, err, log.String())
 		}
-		if !ran(t, dir, "forget") || ran(t, dir, "prune") {
-			t.Fatal("old snapshots must go, and nothing be pruned")
+		all := strings.Join(readLines(t, filepath.Join(dir, "runs")), "\n")
+		check, prune := strings.Index(all, "rustic [check]"), strings.Index(all, "rustic [prune]")
+		if check < 0 || prune < check || !strings.Contains(all, "[--read-data") {
+			t.Fatalf("no check with a read of the data before the prune:\n%s", all)
+		}
+	})
+	// Rustic's own check failing, or ending without a result, removes
+	// nothing either.
+	for name, hook := range map[string]string{
+		"fails":       "echo '[ERROR] pack is missing' >&2; exit 1",
+		"is stopped":  "echo '[INFO] Ctrl-C received, shutting down...' >&2; exit 0",
+		"finds error": "echo '[ERROR] pack 01: size mismatch' >&2; exit 0",
+	} {
+		t.Run("restic missing, check "+name, func(t *testing.T) {
+			dir, req := writerTest(t, false)
+			writeHook(t, dir, "check", hook)
+			res, err := NewLinux().RunBackup(context.Background(), req, nil)
+			if !errors.Is(err, errBackupKept) || !errors.As(err, new(nothingForgotten)) || res.PruneChecked || ran(t, dir, "forget") || ran(t, dir, "prune") {
+				t.Fatalf("%+v, %v", res, err)
+			}
+		})
+	}
+	t.Run("restic missing, packs cannot be listed", func(t *testing.T) {
+		dir, req := writerTest(t, false)
+		writeHook(t, dir, "list", "exit 1")
+		if _, err := NewLinux().RunBackup(context.Background(), req, nil); !errors.As(err, new(nothingForgotten)) || ran(t, dir, "forget") || ran(t, dir, "prune") {
+			t.Fatalf("%v", err)
 		}
 	})
 	t.Run("check fails", func(t *testing.T) {
@@ -467,7 +494,7 @@ func TestB2AndRcloneLocks(t *testing.T) {
 
 	dir := fakeTools(t, map[string]string{"rclone": `echo "$*" > "@DIR@/args"
 echo '[{"Name":"` + testLockName + `","ModTime":"2000-01-01T00:00:00.000000000Z"}]'`})
-	locks, err := rcloneLocks("offsite:nas/r")(context.Background())
+	locks, err := rcloneLocks("offsite:nas/r", rcloneConfigPath, nil)(context.Background())
 	if err != nil || len(locks) != 1 || !locks[0].at.IsZero() {
 		t.Fatalf("%v, %v", locks, err)
 	}
@@ -475,16 +502,16 @@ echo '[{"Name":"` + testLockName + `","ModTime":"2000-01-01T00:00:00.000000000Z"
 		t.Fatal(got)
 	}
 	fakeTools(t, map[string]string{"rclone": "exit 3"})
-	if locks, err := rcloneLocks("offsite:")(context.Background()); err != nil || locks != nil {
+	if locks, err := rcloneLocks("offsite:", rcloneConfigPath, nil)(context.Background()); err != nil || locks != nil {
 		t.Fatalf("a missing folder: %v, %v", locks, err)
 	}
 	fakeTools(t, map[string]string{"rclone": "exit 1"})
-	if _, err := rcloneLocks("offsite:")(context.Background()); err == nil {
+	if _, err := rcloneLocks("offsite:", rcloneConfigPath, nil)(context.Background()); err == nil {
 		t.Fatal("a failed listing passed for no locks")
 	}
 	for _, body := range []string{"null", "[{}]"} {
 		fakeTools(t, map[string]string{"rclone": "echo '" + body + "'"})
-		if _, err := rcloneLocks("offsite:")(context.Background()); err == nil {
+		if _, err := rcloneLocks("offsite:", rcloneConfigPath, nil)(context.Background()); err == nil {
 			t.Errorf("rclone response %s passed for no locks", body)
 		}
 	}
@@ -592,12 +619,12 @@ func TestSnapshotsToForget(t *testing.T) {
 }
 
 func TestRusticCanWrite(t *testing.T) {
-	for _, ok := range []string{"/srv/repo", "rclone:b2:nas", "s3:https://s3.example.com/b/r", "b2:nas-backups:r"} {
+	for _, ok := range []string{"/srv/repo", "rclone:b2:nas", "s3:https://s3.example.com/b/r", "b2:nas-backups:r", "sftp:u@h:/r", "rest:https://h/", "azure:backups:/", "gs:nas-backups:/r", "swift:c:/"} {
 		if err := (rusticEngine{}).CanWrite(ok, []string{"/srv/a"}, []string{"*.tmp"}); err != nil {
 			t.Errorf("%s: %v", ok, err)
 		}
 	}
-	for _, bad := range []string{"", "repo", "sftp:u@h:/r", "rest:https://h/", "azure:c:/", "gs:b:/", "swift:c:/", "-x"} {
+	for _, bad := range []string{"", "repo", "sftp:u@h:", "rest:h", "azure:c:/", "gs:b:/", "swift:c", "-x"} {
 		if err := (rusticEngine{}).CanWrite(bad, nil, nil); err == nil {
 			t.Errorf("%q was accepted", bad)
 		}

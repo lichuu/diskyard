@@ -29,8 +29,11 @@ const (
 
 // backupWatchSpec configures a read-only external backup freshness check.
 type backupWatchSpec struct {
-	Tool        string `json:"tool"` // "restic" | "borg" | "kopia" | "pbs"
-	Repo        string `json:"repo"`
+	Tool string `json:"tool"` // "restic" | "borg" | "kopia" | "pbs"
+	Repo string `json:"repo"`
+	// Engine is the program that lists a restic repository: "restic" (the
+	// default) or "rustic".
+	Engine      string `json:"engine,omitempty"`
 	MaxAgeHours int    `json:"maxAgeHours,omitempty"`
 	SecretName  string `json:"secretName,omitempty"`
 	// Host counts only snapshots made on this host (restic, Kopia), for a
@@ -77,6 +80,12 @@ func (d *backupWatchDriver) Validate(spec json.RawMessage) error {
 	case "restic", "borg", "kopia", "pbs":
 	default:
 		return fmt.Errorf("backup.watch unsupported tool %q (want restic, borg, kopia, or pbs)", s.Tool)
+	}
+	if err := domain.ValidateBackupEngine(s.Engine); err != nil {
+		return fmt.Errorf("backup.watch: %w", err)
+	}
+	if s.Engine != "" && s.Tool != "restic" {
+		return errors.New("backup.watch engine applies to restic repositories")
 	}
 	for _, r := range s.Repo {
 		if r < 0x20 || r == 0x7f {
@@ -171,7 +180,7 @@ func (d *backupWatchDriver) Run(ctx context.Context, jobID string, spec json.Raw
 	timeout := cmp.Or(d.timeout, watchTimeout)
 	listCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	out, err := d.host.WatchExternalBackup(listCtx, s.Tool, repo, creds, s.Namespace)
+	out, err := d.host.WatchExternalBackup(listCtx, s.Tool, repo, creds, s.Namespace, s.Engine)
 	raw := []byte(out)
 	if err != nil && ctx.Err() == nil && listCtx.Err() != nil {
 		err = fmt.Errorf("the repository did not answer within %s", timeout)

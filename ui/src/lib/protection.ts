@@ -31,7 +31,7 @@ export const JOB_GOALS: ReadonlyArray<{ goal: JobGoal; label: string }> = [
 
 /** Step two: the ways to do it, the usual one first. */
 export const JOB_CHOICES: ReadonlyArray<{ goal: JobGoal; kind: string; label: string }> = [
-  { goal: 'backup', kind: 'backup.restic', label: 'Back up a share (restic, Rustic)' },
+  { goal: 'backup', kind: 'backup.restic', label: 'Back up a share (Rustic, restic)' },
   { goal: 'backup', kind: 'mirror.rclone', label: 'Copy a share to cloud storage (rclone)' },
   { goal: 'backup', kind: 'backup.pull.ssh', label: 'Pull from another machine over SSH' },
   { goal: 'versions', kind: 'snap.create', label: 'Snapshot a share' },
@@ -263,7 +263,7 @@ export function jobFacts(kind: string, rawSpec: unknown, shares: readonly ShareL
   }
   const repo = str(spec, 'repo');
   facts.push({ label: 'Repository', values: repo ? [withoutPassword(repo)] : [], code: true });
-  if (kind !== 'backup.watch') facts.push({ label: 'Program', values: [spec.engine === 'rustic' ? 'Rustic' : 'restic'] });
+  if (kind !== 'backup.watch' || spec.tool === 'restic') facts.push({ label: 'Program', values: [spec.engine === 'rustic' ? 'Rustic' : 'restic'] });
   if (kind === 'backup.restic' && Array.isArray(spec.exclude) && spec.exclude.length > 0) {
     const n = spec.exclude.length;
     facts.push({ label: 'Excluded', values: [n === 1 ? '1 pattern' : `${n} patterns`] });

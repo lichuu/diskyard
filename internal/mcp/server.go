@@ -796,7 +796,7 @@ func (s *Server) baseTools() []toolDef {
 				}
 				if s.Jobs != nil {
 					var cerr error
-					if j.Spec, cerr = s.Jobs.ChooseBackupEngine(ctx, j.Kind, j.Spec); cerr != nil {
+					if j.Spec, cerr = s.Jobs.ChooseBackupEngine(ctx, j.Kind, j.Spec, p.RepoCredentials); cerr != nil {
 						return nil, cerr
 					}
 				}
@@ -927,7 +927,7 @@ func (s *Server) baseTools() []toolDef {
 			},
 		},
 		{
-			Name: "update_job", Description: "Edit a job by ID: name, schedule, enabled and every spec field; the job keeps its ID. Send only what changes: an omitted name, schedule, enabled or spec keeps the job's current value, and a spec that is sent replaces the stored spec as a whole. Omit secret to keep the stored one; a backup.restic job whose spec omits engine keeps its program (restic or rustic). Refused while the job runs if the spec, secret or credentials change.", Scope: "jobs:run",
+			Name: "update_job", Description: "Edit a job by ID: name, schedule, enabled and every spec field; the job keeps its ID. Send only what changes: an omitted name, schedule, enabled or spec keeps the job's current value, and a spec that is sent replaces the stored spec as a whole. Omit secret to keep the stored one; a job on a restic repository whose spec omits engine keeps its program (restic or rustic). Refused while the job runs if the spec, secret or credentials change.", Scope: "jobs:run",
 			InputSchema: map[string]any{"type": "object", "required": []string{"id"}, "properties": map[string]any{
 				"id":                   map[string]any{"type": "string"},
 				"name":                 map[string]any{"type": "string", "description": "Omit to keep the job's name"},
@@ -981,6 +981,27 @@ func (s *Server) baseTools() []toolDef {
 					s.recordAudit(ctx, caller, "job.move_consent", j.Name, "ok", after)
 				}
 				return j, nil
+			},
+		},
+		{
+			Name: "set_job_program", Description: "Choose the program, rustic or restic, that a backup.restic, backup.verify or backup.watch job uses for its restic repository. The repository and its snapshots stay. Refused, with the reason, when the program cannot do that job.", Scope: "jobs:run",
+			InputSchema: map[string]any{"type": "object", "required": []string{"id", "program"}, "properties": map[string]any{
+				"id":      map[string]any{"type": "string"},
+				"program": map[string]any{"type": "string", "enum": []string{"rustic", "restic"}},
+			}},
+			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
+				var p struct{ ID, Program string }
+				if err := json.Unmarshal(args, &p); err != nil {
+					return nil, err
+				}
+				if s.Jobs == nil {
+					return nil, errors.New("job engine not configured")
+				}
+				if err := s.checkJobScope(ctx, p.ID); err != nil {
+					return nil, err
+				}
+				caller, _ := principalFrom(ctx)
+				return s.Jobs.SetProgram(ctx, p.ID, p.Program, caller.Can("admin"), caller.Actor)
 			},
 		},
 		{

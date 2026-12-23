@@ -169,7 +169,7 @@ type Host interface {
 	// WatchExternalBackup lists snapshots of an external restic, borg, kopia
 	// or pbs repository and returns the tool's raw JSON output. namespace is
 	// a Proxmox Backup Server namespace ("" for the root namespace).
-	WatchExternalBackup(ctx context.Context, tool, repo string, creds domain.RepoCredentials, namespace string) (string, error)
+	WatchExternalBackup(ctx context.Context, tool, repo string, creds domain.RepoCredentials, namespace, engine string) (string, error)
 
 	// Phase 2: Snapshot Replication (ZFS / Btrfs send|recv)
 	// jobID names the job's own repl-<jobID>-<time> snapshots, the only ones it removes.

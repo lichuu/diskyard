@@ -1351,7 +1351,7 @@ func (s *Server) registerJobOps(api huma.API) {
 		if j.Name == "" {
 			return nil, huma.Error400BadRequest("job name required")
 		}
-		if j.Spec, err = s.Jobs.ChooseBackupEngine(ctx, j.Kind, j.Spec); err != nil {
+		if j.Spec, err = s.Jobs.ChooseBackupEngine(ctx, j.Kind, j.Spec, in.Body.RepoCredentials); err != nil {
 			return nil, jobErr(err)
 		}
 		if err := jobs.CheckRootFields(j.Kind, nil, j.Spec, p.Can("admin")); err != nil {

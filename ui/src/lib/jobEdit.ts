@@ -639,6 +639,8 @@ export function buildJobUpdatePayload(
     const namespace = state.watchNamespace.trim();
     const backupId = state.watchBackupId.trim();
 
+    if (tool === 'restic') setProgram(spec, state.backupProgram);
+    else delete spec.engine;
     if (tool === 'restic' || tool === 'kopia') {
       if (host) spec.host = host;
       else delete spec.host;

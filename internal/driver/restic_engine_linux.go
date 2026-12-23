@@ -71,16 +71,33 @@ func (resticEngine) SummaryName() string { return "" }
 // exclude pattern it takes.
 func (resticEngine) CanWrite(string, []string, []string) error { return nil }
 
+func (resticEngine) CanOpen(string, map[string]string) error { return nil }
+
 func (resticEngine) Open(repo string, creds domain.RepoCredentials) (engineRepo, error) {
 	bin := findTool("restic")
 	if bin == "" {
 		return nil, fmt.Errorf("restic is %w", errNotInstalled)
+	}
+	if strings.HasPrefix(repo, "azure:") && resticLacksAzure(bin) {
+		return nil, fmt.Errorf("restic is %w with support for Azure", errNotInstalled)
 	}
 	sess, err := newToolSession("restic", repo, creds)
 	if err != nil {
 		return nil, err
 	}
 	return &resticRepo{bin: bin, sess: sess}, nil
+}
+
+// resticLacksAzure: Debian builds restic without Azure, and such a restic
+// calls the address an invalid backend. `restic options` lists the options
+// of each kind of storage it was built with.
+func resticLacksAzure(bin string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "options")
+	cmd.Env = backupToolBaseEnv()
+	out, err := cmd.Output()
+	return err == nil && strings.Contains(string(out), " s3.") && !strings.Contains(string(out), " azure.")
 }
 
 type resticRepo struct {

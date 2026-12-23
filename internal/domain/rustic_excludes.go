@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -14,10 +15,16 @@ import (
 // the same characters differently: to Rustic `build/*.o` means only the
 // folder at the top, `{a,b}` is a choice, and `?` is one byte, not one
 // character. RusticExcludeGlobs writes a restic pattern as the Rustic
-// pattern that leaves out the same files, and refuses one it cannot.
+// patterns that together leave out the same files, and refuses one it
+// cannot.
 
-// maxExcludeClass is the most characters a [class] may stand for.
-const maxExcludeClass = 256
+const (
+	// maxExcludeClass is the most characters a [class] may stand for.
+	maxExcludeClass = 256
+	// maxExcludeStars is the most **s in a pattern: each one more makes it
+	// more Rustic patterns.
+	maxExcludeStars = 4
+)
 
 // RusticExcludeGlobs translates restic exclude patterns to the values of
 // Rustic's --glob.
@@ -27,61 +34,152 @@ func RusticExcludeGlobs(patterns []string) ([]string, error) {
 	}
 	globs := make([]string, 0, len(patterns))
 	for _, p := range patterns {
-		g, err := rusticExcludeGlob(p)
+		g, err := rusticExcludeGlobs(p)
 		if err != nil {
 			return nil, fmt.Errorf("exclude pattern %q cannot be used with Rustic: %w", p, err)
 		}
-		globs = append(globs, g)
+		globs = append(globs, g...)
 	}
 	return globs, nil
 }
 
-func rusticExcludeGlob(pattern string) (string, error) {
+func rusticExcludeGlobs(pattern string) ([]string, error) {
 	if !utf8.ValidString(pattern) {
-		return "", errors.New("it is not valid UTF-8")
+		return nil, errors.New("it is not valid UTF-8")
 	}
 	parts := resticPatternParts(pattern)
-	// restic needs a path as long as all parts but one, also where a second
-	// ** stands for nothing: /a/**/x/** leaves out what is in /a/x, but
-	// keeps /a/x itself, even when it is a file. No Rustic pattern does that.
-	if n := doubleStars(parts); n > 2 || n == 2 && parts[0] == "/" {
-		return "", errors.New("restic treats more than one ** in a pattern in its own way; leave out a /** at the end, or use one ** only")
+	stars := doubleStars(parts)
+	anchored := parts[0] == "/"
+	if anchored {
+		parts = parts[1:]
 	}
 	// What a pattern matches is left out with everything below it, so
 	// folder/** is folder, in restic as here.
 	for len(parts) > 0 && parts[len(parts)-1] == "**" {
 		parts = parts[:len(parts)-1]
 	}
-	// Anchored at the root, or matching at any depth: said outright, since
-	// .gitignore decides by whether there is a slash in the middle.
-	prefix := "!**/"
-	if len(parts) > 0 && parts[0] == "/" {
-		prefix, parts = "!/", parts[1:]
-	}
-	if len(parts) == 0 {
-		return "", errors.New("it would leave out everything")
+	if len(parts) == doubleStars(parts) {
+		return nil, errors.New("it would leave out everything")
 	}
 	out := make([]string, 0, len(parts))
+	nothing := false
 	for _, part := range parts {
-		if part == "." || part == ".." {
-			return "", errors.New("it holds . or .. and matches nothing")
-		}
+		// restic cleans a pattern as a path; a . or .. that is left is the
+		// name of no file, and the pattern matches nothing.
+		nothing = nothing || part == "." || part == ".."
 		g, err := rusticExcludePart(part)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		out = append(out, g)
 	}
-	glob := prefix + strings.Join(out, "/")
-	// .gitignore drops white space at the end of a pattern.
-	if r, n := utf8.DecodeLastRuneInString(glob); unicode.IsSpace(r) {
-		glob = strings.TrimSuffix(glob[:len(glob)-n], `\`) + "{" + escapeRusticGlob(r) + "}"
+	if nothing {
+		return nil, nil
 	}
-	return glob, nil
+	if stars > maxExcludeStars {
+		return nil, fmt.Errorf("it holds more than %d **", maxExcludeStars)
+	}
+	return spreadFolders(out, stars, anchored), nil
 }
+
+// spreadFolders is the patterns that together match what restic matches
+// with a pattern of parts, without the **s it ends in; stars counts those
+// too.
+//
+// restic tries for a ** only as many folders as leave one for each ** after
+// it: /a/**/b/**/c leaves out /a/b/x/c and what is in /a/b/c, but neither
+// /a/b/c itself nor /a/x/b/c. So behind each ** there must be as many more
+// folders than the pattern names, in place of a later ** or below the
+// match, as there are later **s; in a pattern that is not anchored, those
+// above the match and the / count too. Each way to have just enough of them
+// is one pattern here.
+func spreadFolders(parts []string, stars int, anchored bool) []string {
+	var at []int // where the **s are
+	for i, p := range parts {
+		if p == "**" {
+			at = append(at, i)
+		}
+	}
+	// need holds how many folders are wanted for each ** and, last two, below
+	// and above the match.
+	below, above := len(at), len(at)+1
+	enough := func(need []int) bool {
+		behind := need[below]
+		if !anchored {
+			behind += need[above] + 1
+		}
+		if behind < stars-len(at)-1 {
+			return false
+		}
+		for j := len(at) - 1; j >= 0; j-- {
+			if behind < stars-1-j {
+				return false
+			}
+			behind += need[j]
+		}
+		return true
+	}
+	var globs []string
+	var try func(need []int, i int)
+	try = func(need []int, i int) {
+		if i < len(need) {
+			for need[i] = 0; need[i] < max(stars, 1) && (need[i] == 0 || i != above || !anchored); need[i]++ {
+				try(need, i+1)
+			}
+			need[i] = 0
+			return
+		}
+		if !enough(need) {
+			return
+		}
+		for k := range need { // one that asks for less covers this one
+			if need[k] > 0 {
+				need[k]--
+				less := enough(need)
+				need[k]++
+				if less {
+					return
+				}
+			}
+		}
+		var all []string
+		if !anchored {
+			// Matching at any depth: said outright, since .gitignore decides
+			// by whether there is a slash in the middle.
+			all = append(slices.Repeat([]string{"*"}, need[above]), "**")
+		}
+		for i, p := range parts {
+			if k := slices.Index(at, i); k >= 0 {
+				all = append(all, slices.Repeat([]string{"*"}, need[k])...)
+			}
+			all = append(all, p)
+		}
+		glob := strings.Join(append(all, slices.Repeat([]string{"*"}, need[below])...), "/")
+		// .gitignore drops white space at the end of a pattern.
+		if r, n := utf8.DecodeLastRuneInString(glob); unicode.IsSpace(r) {
+			glob = strings.TrimSuffix(glob[:len(glob)-n], `\`) + "{" + escapeRusticGlob(r) + "}"
+		}
+		if !strings.HasPrefix(glob, "**/") {
+			glob = "/" + glob
+		}
+		if glob = "!" + glob; !slices.Contains(globs, glob) {
+			globs = append(globs, glob)
+		}
+	}
+	try(make([]int, len(at)+2), 0)
+	return globs
+}
+
+// errOneCharacter: a ? or [^...] that is not next to a *.
+var errOneCharacter = errors.New("Rustic reads ? and [^...] as one byte, not one character, unless there is a * next to it; use * or an exact name")
 
 // rusticExcludePart translates one path component, read as Go's
 // path/filepath.Match reads it: restic matches components with that.
+//
+// A ? or a [^...] is one character to restic and one byte to Rustic. With a
+// * next to it that is the same: the * takes the rest of the character. It
+// is not the same with a second one that only a * is between: é is two
+// bytes, and ?*? wants two characters.
 func rusticExcludePart(part string) (string, error) {
 	if part == "**" {
 		return part, nil
@@ -91,18 +189,36 @@ func rusticExcludePart(part string) (string, error) {
 	}
 	var b strings.Builder
 	rs := []rune(part)
-	star := false
+	// Of the wildcards since the last literal or [class]: how many stand
+	// for one character, and whether there is a *.
+	single, star := 0, false
+	literal := func() error {
+		if single > 1 || single == 1 && !star {
+			return errOneCharacter
+		}
+		single, star = 0, false
+		return nil
+	}
+	wasStar := false
 	for i := 0; i < len(rs); i++ {
-		wasStar := star
-		star = rs[i] == '*'
+		again := wasStar
+		wasStar = rs[i] == '*'
+		negated := rs[i] == '[' && i+1 < len(rs) && rs[i+1] == '^'
+		if !wasStar && rs[i] != '?' && !negated {
+			if err := literal(); err != nil {
+				return "", err
+			}
+		}
 		switch r := rs[i]; r {
 		case '*':
+			star = true
 			// ** next to other characters is a plain * to restic.
-			if !wasStar {
+			if !again {
 				b.WriteByte('*')
 			}
 		case '?':
-			return "", errors.New("Rustic reads ? as one byte, not one character; use * or an exact name")
+			single++
+			b.WriteByte('?')
 		case '\\':
 			i++
 			if i == len(rs) {
@@ -110,9 +226,29 @@ func rusticExcludePart(part string) (string, error) {
 			}
 			b.WriteString(escapeRusticGlob(rs[i]))
 		case '[':
+			if negated {
+				set, next, err := excludeClass(rs, i+2)
+				if err != nil {
+					return "", err
+				}
+				class, err := notInClass(set)
+				if err != nil {
+					return "", err
+				}
+				i = next
+				single++
+				b.WriteString(class)
+				continue
+			}
 			set, next, err := excludeClass(rs, i+1)
 			if err != nil {
 				return "", err
+			}
+			if len(set) == 0 {
+				return "", errors.New("a [...] in it matches nothing")
+			}
+			if slices.Contains(set, utf8.RuneError) {
+				return "", errors.New("a [...] in it holds the character that stands for a broken one")
 			}
 			i = next
 			b.WriteByte('{')
@@ -127,16 +263,37 @@ func rusticExcludePart(part string) (string, error) {
 			b.WriteString(escapeRusticGlob(r))
 		}
 	}
+	if err := literal(); err != nil {
+		return "", err
+	}
 	return b.String(), nil
 }
 
+// notInClass is Rustic's [!...] for one byte that is none of set. Rustic
+// would let it stand for a slash too, and compares single bytes, so set may
+// hold ASCII only. Nothing is escaped in a class: ] comes first, - last.
+func notInClass(set []rune) (string, error) {
+	first, last := "", ""
+	var b strings.Builder
+	for _, c := range set {
+		switch {
+		case c >= utf8.RuneSelf:
+			return "", errors.New("Rustic compares the characters in [^...] byte by byte, so they must be ASCII")
+		case c == ']':
+			first = "]"
+		case c == '-':
+			last = "-"
+		default:
+			b.WriteRune(c)
+		}
+	}
+	return "[!" + first + "/" + b.String() + last + "]", nil
+}
+
 // excludeClass lists the characters of the [class] whose inside starts at
-// rs[i], and where its ] is.
+// rs[i], without the slash, which is in no name, and where its ] is.
 func excludeClass(rs []rune, i int) (set []rune, end int, err error) {
 	malformed := errors.New("it is malformed")
-	if i < len(rs) && rs[i] == '^' {
-		return nil, 0, errors.New("Rustic reads [^...] as one byte, not one character; use * or an exact name")
-	}
 	char := func() (rune, bool) {
 		if i < len(rs) && rs[i] == '\\' {
 			i++
@@ -170,9 +327,6 @@ func excludeClass(rs []rune, i int) (set []rune, end int, err error) {
 			seen[c] = true
 			set = append(set, c)
 		}
-	}
-	if len(set) == 0 {
-		return nil, 0, errors.New("a [...] in it matches nothing")
 	}
 	return set, i, nil
 }
@@ -209,39 +363,41 @@ func doubleStars(parts []string) (n int) {
 
 // ResticExcludeMatches reports whether restic leaves out the absolute path
 // p for pattern: because the pattern matches p itself or a folder above it.
-// It is exact for the patterns RusticExcludeGlobs accepts.
 func ResticExcludeMatches(pattern, p string) bool {
-	parts, names := resticPatternParts(pattern), resticPatternParts(p)
-	if parts[0] == "/" {
-		return matchParts(parts[1:], names[1:])
+	return resticMatch(resticPatternParts(pattern), resticPatternParts(p))
+}
+
+// resticMatch is the match of restic's internal/filter (0.18).
+func resticMatch(parts, names []string) bool {
+	if pos := slices.Index(parts, "**"); pos >= 0 {
+		for i := 0; i <= len(names)-len(parts)+1; i++ {
+			if resticMatch(slices.Concat(parts[:pos], slices.Repeat([]string{"*"}, i), parts[pos+1:]), names) {
+				return true
+			}
+		}
+		return false
 	}
-	for i := 1; i <= len(names); i++ {
-		if matchParts(parts, names[i:]) {
+	if len(parts) == 0 || len(parts) > len(names) {
+		return false
+	}
+	first, last := 1, len(names)-len(parts)
+	if parts[0] == "/" {
+		first, last = 0, 0
+	}
+	for off := first; off <= last; off++ {
+		differs := func(i int) bool {
+			ok, err := filepath.Match(parts[i], names[off+i])
+			return err != nil || !ok
+		}
+		i := 0
+		for i < len(parts) && !differs(i) {
+			i++
+		}
+		if i == len(parts) {
 			return true
 		}
 	}
 	return false
-}
-
-// matchParts matches all parts against the first names.
-func matchParts(parts, names []string) bool {
-	for i, part := range parts {
-		if part == "**" {
-			for k := i; k <= len(names); k++ {
-				if matchParts(parts[i+1:], names[k:]) {
-					return true
-				}
-			}
-			return false
-		}
-		if i >= len(names) {
-			return false
-		}
-		if ok, err := filepath.Match(part, names[i]); err != nil || !ok {
-			return false
-		}
-	}
-	return true
 }
 
 // ValidateRusticExcludes checks a Rustic backup's exclude patterns against

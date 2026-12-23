@@ -37,10 +37,12 @@
 | "commands before and after a backup are turned off on this server" | Set `"allowBackupHooks": true` in `agent.json`. |
 | "LVM snapshots for backups are turned off on this server" | Set `"allowLVMSnapshots": true` in `agent.json`. |
 | "Nothing was backed up and the repository was not changed." | The [source check](jobs.md#the-source-check) found the source missing, unmounted or empty. Mount the disk, then run the job again. |
-| restic: "Is there a repository at the following location?" | The repository does not exist or the address is wrong. Diskyard never creates a repository: run `restic init` or `rustic init` yourself. |
+| Rustic: "No repository config file found", restic: "Is there a repository at the following location?" | The repository does not exist or the address is wrong. Diskyard never creates a repository: [create it](jobs.md#create-a-repository) yourself. |
 | "a restic process outside this run has held the repository for …" | Something other than this job uses the repository. Wait until it is done. If no restic runs anywhere, run `restic unlock` on the repository. |
-| "Nothing was pruned: restic is not installed, …" | Install restic. It checks the repository before the job's [first prune with Rustic](jobs.md#rustic). |
-| "rustic cannot list this backup: it holds a file name that is not UTF-8" | Browse, restore or check it with restic: `--engine restic`, or **Program** on the check. |
+| "the check before this job's first prune with Rustic: …" | The repository did not pass its [check](jobs.md#rustic). The backup was made; nothing was removed. Repair the repository, then run the job again. |
+| "restic is not installed, and Rustic cannot read this repository: …" | Follow the reason given, or install restic. |
+| "rustic needs an SSH key stored with the SFTP repository" | Store a key under **Storage login and price** when you edit the job, and trust the server's host key; or use restic with root's own SSH setup. |
+| "knownhosts: key is unknown" or "key mismatch" | The SFTP server's host key is not the one Diskyard trusts. Compare its fingerprint on the server before you trust the new one. With rclone before 1.63, trust the server's ECDSA key too. |
 | "Waiting until it is free" in a job's log | Another operation uses the same pool or array. The job checks again every 30 seconds. |
 | "Time Machine requires private access" and similar | The share's settings conflict; see [Shares](shares.md). |
 

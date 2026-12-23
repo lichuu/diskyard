@@ -210,7 +210,7 @@ for (const width of [390, 1366]) {
     await backUp.click();
     const form = page.getByRole('dialog', { name: 'New job' });
     await expect(form.getByRole('img', { name: 'Step 3 of 3' })).toBeVisible();
-    await expect(form.getByRole('heading', { name: 'Back up a share (restic, Rustic)' })).toBeVisible();
+    await expect(form.getByRole('heading', { name: 'Back up a share (Rustic, restic)' })).toBeVisible();
     await expect(form.getByRole('combobox').first()).toHaveValue(name);
     await expect(form.getByLabel('Where the backup goes')).toHaveValue(repo);
     await expect(form.getByLabel(/^Backup password/)).toHaveAttribute('placeholder', 'Saved');

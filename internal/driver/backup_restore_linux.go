@@ -40,11 +40,7 @@ func (h *LinuxHost) ListBackupFiles(ctx context.Context, repo string, creds doma
 	if err := domain.ValidateBackupPath(dir); err != nil {
 		return res, err
 	}
-	engine, err := engineNamed(engineName)
-	if err != nil {
-		return res, err
-	}
-	r, err := engine.Open(repo, creds)
+	r, _, _, err := openToRead(engineName, repo, creds)
 	if err != nil {
 		return res, err
 	}
@@ -111,7 +107,7 @@ func checkRestoreDest(dir string) (os.FileInfo, error) {
 	return fi, nil
 }
 
-func (h *LinuxHost) RestoreBackup(ctx context.Context, req domain.BackupRestoreRequest, creds domain.RepoCredentials, logOut io.Writer) (string, error) {
+func (h *LinuxHost) RestoreBackup(ctx context.Context, req domain.BackupRestoreRequest, creds domain.RepoCredentials, logOut io.Writer) (summary string, err error) {
 	if err := req.Validate(); err != nil {
 		return "", err
 	}
@@ -119,11 +115,7 @@ func (h *LinuxHost) RestoreBackup(ctx context.Context, req domain.BackupRestoreR
 	if err != nil {
 		return "", err
 	}
-	engine, err := engineNamed(req.Engine)
-	if err != nil {
-		return "", err
-	}
-	r, err := engine.Open(req.Repo, creds)
+	r, engine, instead, err := openToRead(req.Engine, req.Repo, creds)
 	if err != nil {
 		return "", err
 	}
@@ -132,6 +124,14 @@ func (h *LinuxHost) RestoreBackup(ctx context.Context, req domain.BackupRestoreR
 		logOut = io.Discard
 	}
 	logOut = &maskingWriter{w: logOut, mask: r.Mask}
+	if instead != "" {
+		_, _ = fmt.Fprintln(logOut, instead)
+		defer func() {
+			if err == nil {
+				summary += ". " + instead
+			}
+		}()
+	}
 
 	if req.Path != "" {
 		ok, err := backupNodeExists(ctx, r, req.SnapshotID, req.Path)

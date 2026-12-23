@@ -158,7 +158,7 @@ func TestRusticVerifyChecksRestoresAndCompares(t *testing.T) {
 	target := strings.TrimSpace(readLines(t, filepath.Join(dir, "target"))[0])
 	wantCmds := []string{
 		"list indexpacks",
-		"check --read-data --read-data-subset=1/10",
+		"check --no-cache --read-data --read-data-subset=1/10",
 		"ls --json --long --recursive -- latest",
 		"snapshots --json",
 		"ls --json --long -- " + rusticTestID + ":/srv",
@@ -371,7 +371,6 @@ func TestRusticAddress(t *testing.T) {
 	}
 	for _, repo := range []string{
 		"relative/repo", "opendal:s3", "local:relative", "/srv/../etc", "/srv/repo/",
-		"sftp:user@host:/srv/repo", "rest:https://host/", "azure:c:/p", "gs:b:/p", "swift:c:/p",
 		"rclone::local:/etc", "rclone:local:/etc", "rclone:LOCAL:/etc",
 		"s3:https://user:pw@host/bucket", "s3:host/bucket?x=1", "s3:host/bucket#f", "s3:host/", "s3:host/bucket/../x", "s3:host/bucket/a//b",
 		"s3:ho st/bucket", "s3:-host/bucket", "s3:host/bu cket", "b2:bkt", "b2:my-bucket:../x", "b2:my_bucket:x",

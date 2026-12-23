@@ -59,8 +59,7 @@ func inRepository(name string) bool {
 
 func (h *LinuxHost) MeasureRepository(ctx context.Context, repo string, creds domain.RepoCredentials, engineName string) (domain.RepoSize, error) {
 	none := domain.RepoSize{}
-	engine, err := engineNamed(engineName)
-	if err != nil {
+	if _, err := engineNamed(engineName); err != nil {
 		return none, err
 	}
 	if err := validateBackupRepo(repo); err != nil {
@@ -93,7 +92,7 @@ func (h *LinuxHost) MeasureRepository(ctx context.Context, repo string, creds do
 	if !errors.Is(err, errNoOwnListing) {
 		return none, errors.New(oneLine(mask.mask(err.Error())))
 	}
-	r, err := engine.Open(repo, creds)
+	r, _, _, err := openToRead(engineName, repo, creds)
 	if err != nil {
 		return none, err
 	}
