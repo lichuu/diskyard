@@ -242,11 +242,13 @@ for (const width of [390, 1366]) {
     await noOverflow(page, width, 'the closed row');
     await row.locator('.row-toggle').click();
     const facts = row.locator('dl.kv');
-    await expect(facts.locator('dt')).toHaveText(['Folders', 'Repository', 'Program', 'Excluded', 'Type', 'ID', 'Schedule']);
+    // The size is read after the row opens, and adds its line.
+    await expect(facts.locator('dt')).toHaveText(['Folders', 'Repository', 'Measured', 'Program', 'Excluded', 'Type', 'ID', 'Schedule']);
     await expect(facts.locator('dd').nth(0).locator('div')).toHaveText(['documents', 'media', ...others]);
     await expect(facts.locator('dd').nth(1)).toHaveText(repo);
-    await expect(facts.locator('dd').nth(2)).toHaveText('Rustic');
-    await expect(facts.locator('dd').nth(3)).toHaveText('2 patterns');
+    await expect(facts.locator('dd').nth(2)).toHaveText('never');
+    await expect(facts.locator('dd').nth(3)).toHaveText('Rustic');
+    await expect(facts.locator('dd').nth(4)).toHaveText('2 patterns');
     await noOverflow(page, width, 'the opened row');
     // Nothing is cut off or scrolls inside the row either.
     expect(await row.evaluate((el) => [el, ...el.querySelectorAll('.row-detail, dl, dd')].every((e) => e.scrollWidth <= e.clientWidth))).toBe(true);
