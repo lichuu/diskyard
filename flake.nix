@@ -3,10 +3,16 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
+    # Only for Rustic: Diskyard needs 0.12, and NixOS 26.11 has 0.11.
+    nixpkgs-rustic.url = "github:NixOS/nixpkgs/nixos-unstable";
   };
 
   outputs =
-    { self, nixpkgs }:
+    {
+      self,
+      nixpkgs,
+      nixpkgs-rustic,
+    }:
     let
       system = "x86_64-linux";
       pkgs = import nixpkgs { inherit system; };
@@ -27,16 +33,25 @@
         nixosModule = diskyardModule;
       };
 
-      vmTest = import ./packaging/nix/vm-test.nix {
-        inherit pkgs;
-        diskyard = pkgSet.diskyard;
-        nixosModule = diskyardModule;
-      };
+      rustic = nixpkgs-rustic.legacyPackages.${system}.rustic;
+
+      # Booted VMs: built on their own, never by `nix flake check`.
+      vmTest =
+        file: extra:
+        import file (
+          {
+            inherit pkgs;
+            diskyard = pkgSet.diskyard;
+            nixosModule = diskyardModule;
+          }
+          // extra
+        );
     in
     {
       packages.${system} = {
         inherit (pkgSet) diskyard diskyard-ui;
-        nixos-vm-test = vmTest;
+        inherit rustic;
+        nixos-vm-test = vmTest ./packaging/nix/vm-test.nix { };
         default = pkgSet.diskyard;
       };
 

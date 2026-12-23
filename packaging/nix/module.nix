@@ -231,7 +231,15 @@ in
       Once Diskyard writes a [share] section into "${cfg.policy.sambaInclude}", subsequent [global] parameters (such as "invalid users", "map to guest", "passwd program", and "security") attach to that share instead of [global].
       Move the include into a separate trailing [GLOBAL] section instead:
         services.samba.settings.GLOBAL.include = "${cfg.policy.sambaInclude}";
-    '';
+    ''
+    ++ lib.optional
+      (lib.any (
+        p: lib.isDerivation p && lib.getName p == "rustic" && lib.versionOlder (lib.getVersion p) "0.12"
+      ) config.environment.systemPackages)
+      ''
+        environment.systemPackages has Rustic older than 0.12. Diskyard makes backups with it but cannot browse, restore, check or prune them.
+        Use the rustic package of Diskyard's flake instead: inputs.diskyard.packages.''${pkgs.stdenv.hostPlatform.system}.rustic
+      '';
 
     users.groups = lib.mkIf (cfg.group == "_diskyard") {
       _diskyard = { };

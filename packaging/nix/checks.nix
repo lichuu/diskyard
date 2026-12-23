@@ -85,6 +85,14 @@ let
     };
   };
 
+  oldRusticEval = evalConfig (
+    { pkgs, ... }:
+    {
+      services.diskyard.enable = true;
+      environment.systemPackages = [ (pkgs.writeShellScriptBin "rustic" "" // { name = "rustic-0.11.4"; }) ];
+    }
+  );
+
   sambaGoodConf = sambaGoodIncludeEval.config.environment.etc."samba/smb.conf".source;
 
   defaultAgentUnit = defaultEnabledEval.config.systemd.units."diskyardd.service".text;
@@ -129,6 +137,9 @@ in
     assert lib.assertMsg (
       builtins.any (w: lib.hasInfix "services.samba.settings.GLOBAL.include" w) sambaBadIncludeEval.config.warnings
     ) "services.samba.settings.global.include targeting sambaInclude must emit a warning";
+    assert lib.assertMsg (builtins.any (
+      w: lib.hasInfix "Rustic older than 0.12" w
+    ) oldRusticEval.config.warnings) "a Rustic that Diskyard cannot restore with must emit a warning";
     pkgs.runCommand "diskyard-nixos-module-eval"
       {
         nativeBuildInputs = [ pkgs.jq ];
