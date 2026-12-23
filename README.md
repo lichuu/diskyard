@@ -77,7 +77,7 @@ The console can be installed as an app on your phone, with alerts as push notifi
 
 ## Try it
 
-The demo runs the real console against a simulated server, so it doesn't need root and changes nothing on your machine. You need Docker, Make, Node.js and npm. In a clone of this repository, run:
+The demo runs the real console against a simulated server, so it doesn't need root and changes nothing on your machine. You need Docker and Make. In a clone of this repository, run:
 
 ```bash
 make ui build
@@ -172,7 +172,7 @@ The [documentation](docs/README.md) is also built into the console, under **Docs
 
 ## Development
 
-`make check` runs all the checks: Go tests, `go vet`, `gofmt`, vulnerability checks, UI checks and unit tests, integration tests in a throwaway Debian container, and browser tests. `make test`, `make ui` and `make browser` run parts of it. Go runs in the `golang` Docker image.
+`make check` runs all the checks: Go tests, `go vet`, `gofmt`, vulnerability checks, UI checks and unit tests, integration tests in a throwaway Debian container, and browser tests. `make test`, `make ui` and `make browser` run parts of it. Go and the UI build run in Docker; the browser tests need Node.js 22 and npm.
 
 The pages in `docs/` are built into the console, and the build fails on a link to a page or heading that does not exist. `make screenshots` retakes the screenshots above from the demo.
 

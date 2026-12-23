@@ -6,6 +6,10 @@ DOCKER := docker run --rm --user "$(UID):$(GID)" -e HOME=/tmp \
 	-e GOFLAGS=-buildvcs=false \
 	-v "$(CURDIR)":/src -w /src
 GO     := $(DOCKER) $(IMAGE) go
+NODE_IMAGE ?= node:22-bookworm-slim
+NODE   := docker run --rm --user "$(UID):$(GID)" -e HOME=/tmp \
+	-e npm_config_cache=/src/.dev/npm-cache -e npm_config_update_notifier=false \
+	-v "$(CURDIR)":/src -w /src/ui $(NODE_IMAGE)
 # packaging/version.sh: VERSION-dev, or the release a v* tag on HEAD names.
 # RELEASE_TAG=vX.Y.Z[-PRE] builds that release.
 VERSION ?= $(shell RELEASE_TAG='$(RELEASE_TAG)' packaging/version.sh)
@@ -39,7 +43,7 @@ openapi: .dev/gocache
 	$(GO) run ./cmd/diskyard openapi > ui/openapi.json
 
 ui: openapi
-	cd ui && npm ci --no-audit --no-fund && npm run gen && npm run check && npm test && npm run build
+	$(NODE) sh -c 'npm ci --no-audit --no-fund && npm run gen && npm run check && npm test && npm run build'
 
 dev: .dev/gocache
 	mkdir -p .dev/v2
@@ -69,7 +73,7 @@ package-arch: ui build
 # and in the UI's npm dependencies. Fails when either finds one.
 vuln: .dev/gocache
 	$(GO) run golang.org/x/vuln/cmd/govulncheck@latest ./...
-	cd ui && npm audit --audit-level=moderate
+	$(NODE) npm audit --audit-level=moderate
 
 # Retakes the README's pictures from the demo server.
 .PHONY: screenshots

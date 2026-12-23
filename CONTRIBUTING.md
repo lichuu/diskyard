@@ -2,8 +2,9 @@
 
 ## Build
 
-You need Docker, Make, Node.js 22 and npm. Go runs in Docker
-(`golang:1.27-bookworm`), so it need not be installed.
+You need Docker and Make. Go (`golang:1.27-bookworm`) and the UI build
+(`node:22-bookworm-slim`) run in Docker. The browser tests and
+`make screenshots` also need Node.js 22 and npm.
 
 ```bash
 make ui build            # the console, then bin/diskyard and bin/diskyardd

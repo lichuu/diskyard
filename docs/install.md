@@ -39,14 +39,14 @@ Run the `diskyard` command as `_diskyard` (`sudo -u _diskyard diskyard …`). It
 
 ## Build from source
 
-With Docker, Make, Node.js and npm installed, from the repository root:
+With Docker and Make installed, from the repository root:
 
 ```bash
 make package
 sudo apt install ./dist/diskyard_<version>_amd64.deb
 ```
 
-`make package ARCH=arm64` builds for 64-bit ARM. Go runs in the `golang` Docker image; the console is built with npm. Then continue with `systemctl enable --now diskyardd` as above.
+`make package ARCH=arm64` builds for 64-bit ARM. Go and npm run in Docker. Then continue with `systemctl enable --now diskyardd` as above.
 
 On Arch Linux, `make package-arch` builds a package with `makepkg` from `packaging/arch/PKGBUILD`. On NixOS, the flake in the repository provides a package and an experimental module; see `packaging/nix/README.md`.
 
