@@ -555,3 +555,17 @@ func TestRusticListingItCannotRead(t *testing.T) {
 		t.Fatalf("unreadable output: %v after %v", err, time.Since(start))
 	}
 }
+
+func TestRusticFailureNamesAnOldRustic(t *testing.T) {
+	for _, stderr := range []string{
+		"error: the argument '--json' cannot be used with '--long'\n\nUsage: rustic ls --json\n",
+		"error: unexpected argument '--keep-marked-data' found\n",
+	} {
+		if err := rusticFailure("rustic ls", errors.New("exit status 2"), stderr); !strings.Contains(err.Error(), "needs Rustic 0.12.0 or later") {
+			t.Errorf("%q: %v", stderr, err)
+		}
+	}
+	if err := rusticFailure("rustic ls", errors.New("exit status 1"), "[ERROR] no such snapshot\n"); strings.Contains(err.Error(), "0.12") {
+		t.Errorf("another error blames the version: %v", err)
+	}
+}

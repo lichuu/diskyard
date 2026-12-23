@@ -96,7 +96,7 @@ A backup job can back up thin LVM volumes through a read-only snapshot, taken ju
 - If the program of a backup job is not installed, the job fails. Diskyard does not write with the other one instead.
 - Where restic is not installed, checks, monitoring, browsing and restoring read the repository with Rustic. So do they for an Azure repository with Debian's restic, which is built without Azure. A check says so in its log and its result.
 
-**Install Rustic.** Debian and Ubuntu do not package it; Arch Linux (`rustic`) and NixOS (`pkgs.rustic`) do. Download the archive for your processor from [its releases](https://github.com/rustic-rs/rustic/releases), compare its SHA-256 checksum with the one GitHub lists beside the file, and put the program in `/usr/bin`:
+**Install Rustic.** Debian and Ubuntu do not package it; Arch Linux (`rustic`) does, and [Diskyard for NixOS](https://github.com/lichuu/diskyard/tree/main/packaging/nix) provides it: `pkgs.rustic` of NixOS 26.11 is too old. Download the archive for your processor from [its releases](https://github.com/rustic-rs/rustic/releases), compare its SHA-256 checksum with the one GitHub lists beside the file, and put the program in `/usr/bin`:
 
 ```bash
 sha256sum rustic-v0.12.0-x86_64-unknown-linux-musl.tar.gz
@@ -104,7 +104,7 @@ tar -xzf rustic-v0.12.0-x86_64-unknown-linux-musl.tar.gz rustic
 sudo install -o root -g root -m 755 rustic /usr/bin/rustic
 ```
 
-Diskyard is tested with Rustic 0.12.0. `diskyard doctor` says which of the two programs it finds.
+Diskyard needs Rustic 0.12.0 or later: with 0.11 a backup is made, but browsing, restoring and pruning fail. `diskyard doctor` says which of the two programs it finds.
 
 #### Create a repository
 

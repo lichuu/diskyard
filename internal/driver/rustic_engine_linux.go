@@ -374,8 +374,15 @@ func rusticFailure(what string, err error, stderr string) error {
 	if msg == "" {
 		return fmt.Errorf("%s failed: %w", what, err)
 	}
+	if rusticTooOldRe.MatchString(msg) {
+		return fmt.Errorf("%s failed: the installed Rustic is too old: Diskyard needs Rustic 0.12.0 or later (%s)", what, msg)
+	}
 	return fmt.Errorf("%s failed: %w: %s", what, err, msg)
 }
+
+// rusticTooOldRe is what Rustic 0.11 says to the options Diskyard needs of
+// 0.12: ls with both --json and --long, and prune's --keep-marked.
+var rusticTooOldRe = regexp.MustCompile(`the argument '--json' cannot be used with '--long'|unexpected argument '--keep-marked`)
 
 // run runs rustic and returns what it printed on standard output, at most
 // maxBackupToolOutput bytes. Errors are masked.
