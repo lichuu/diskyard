@@ -128,7 +128,11 @@ for (const width of [390, 1366]) {
 
     // Switched to restic in the edit form; nothing else changes.
     const card = page.locator('li[data-job]').filter({ hasText: `Program ${width}` });
-    await expect(card).toContainText(`to /mnt/program-repo-${width} with Rustic`);
+    await expect(card.locator('.job-what')).toContainText(`to /mnt/program-repo-${width}`);
+    await expect(card.locator('.job-what')).not.toContainText('Rustic');
+    await card.locator('.row-toggle').click();
+    const usedProgram = card.locator('dl.kv dt', { hasText: /^Program$/ }).locator('xpath=following-sibling::dd[1]');
+    await expect(usedProgram).toHaveText('Rustic');
     const id = await card.getAttribute('data-job');
     const before = (await (await page.request.get('/api/v1/jobs')).json()).jobs.find((j) => j.id === id);
     await card.locator('summary', { hasText: 'More' }).click();
@@ -141,7 +145,7 @@ for (const width of [390, 1366]) {
     await expect(panel).toHaveCount(0);
     const after = (await (await page.request.get('/api/v1/jobs')).json()).jobs.find((j) => j.id === id);
     expect(after.spec).toEqual({ ...before.spec, engine: 'restic' });
-    await expect(card).not.toContainText('with Rustic');
+    await expect(usedProgram).toHaveText('restic');
 
     // An exclude pattern Rustic cannot apply: the form shows restic, and
     // the job is saved with it.
@@ -175,6 +179,52 @@ for (const width of [390, 1366]) {
 
     await page.request.delete(`/api/v1/jobs/${id}`);
     expect(errors).toEqual([]);
+  });
+
+  test(`a job with many folders has a short line and lists them when opened at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await signIn(page);
+    const others = [
+      '/mnt/user/pc_backup/laptop',
+      '/mnt/user/pc_backup/desktop',
+      '/mnt/user/backups/desktop',
+      '/mnt/user/backups/ab_20260102_030405',
+      '/etc',
+      '/root/notes.git',
+      '/usr/local/sbin',
+      '/var/lib/a-folder-with-a-very-long-name-that-has-no-place-to-break-on-a-phone-screen',
+      '/opt/one',
+      '/opt/two',
+    ];
+    const repo = 's3:https://s3.us-east-005.backblazeb2.com/example-backup/homelab';
+    const made = await page.request.post('/api/v1/jobs', {
+      data: {
+        name: `Offsite ${width}`,
+        kind: 'backup.restic',
+        schedule: '',
+        enabled: false,
+        spec: { repo, engine: 'rustic', paths: ['/srv/documents', '/srv/media', ...others], exclude: ['*.tmp', '*.bak'] },
+      },
+    });
+    expect(made.ok()).toBe(true);
+    const job = await made.json();
+
+    await page.goto('/#/protection');
+    const row = page.locator(`li[data-job="${job.id}"]`);
+    await expect(row.locator('.job-what > .small')).toHaveText('Backs up documents, media, /mnt/user/pc_backup/laptop and 9 more to Backblaze B2');
+    await noOverflow(page, width, 'the closed row');
+    await row.locator('.row-toggle').click();
+    const facts = row.locator('dl.kv');
+    await expect(facts.locator('dt')).toHaveText(['Folders', 'Repository', 'Program', 'Excluded', 'Type', 'ID', 'Schedule']);
+    await expect(facts.locator('dd').nth(0).locator('div')).toHaveText(['documents', 'media', ...others]);
+    await expect(facts.locator('dd').nth(1)).toHaveText(repo);
+    await expect(facts.locator('dd').nth(2)).toHaveText('Rustic');
+    await expect(facts.locator('dd').nth(3)).toHaveText('2 patterns');
+    await noOverflow(page, width, 'the opened row');
+    // Nothing is cut off or scrolls inside the row either.
+    expect(await row.evaluate((el) => [el, ...el.querySelectorAll('.row-detail, dl, dd')].every((e) => e.scrollWidth <= e.clientWidth))).toBe(true);
+
+    await page.request.delete(`/api/v1/jobs/${job.id}`);
   });
 
   test(`marking a share as needing no backup takes it off the notice at ${width}px`, async ({ page }) => {

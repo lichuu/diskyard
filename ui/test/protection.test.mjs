@@ -11,18 +11,21 @@ import {
   onlyRepo,
   pathCovers,
   protectionPill,
+  jobFacts,
   jobGroup,
   jobWhat,
   jobsPill,
   lastRunPill,
   newestFirst,
   providerWords,
+  repoName,
   scheduleChoice,
   defaultScheduleChoice,
   scheduleFor,
   scheduleWords,
   tookWords,
   triggerWords,
+  withoutPassword,
 } from '../src/lib/protection.ts';
 
 const now = Date.parse('2026-12-14T12:00:00Z');
@@ -79,10 +82,10 @@ test('jobs sit under what they protect against', () => {
 });
 
 test('a job says what it does without its kind', () => {
-  assert.equal(jobWhat('backup.restic', { repo: 's3:b/nas', paths: ['/srv/documents'] }, shares), 'Backs up documents to s3:b/nas');
+  assert.equal(jobWhat('backup.restic', { repo: 's3:b/nas', paths: ['/srv/documents'] }, shares), 'Backs up documents to b');
   assert.equal(jobWhat('backup.restic', { repo: 'r', shareId: 's2' }, shares), 'Backs up media to r');
-  assert.equal(jobWhat('backup.restic', { repo: 'r', shareId: 's2', engine: 'rustic' }, shares), 'Backs up media to r with Rustic');
-  assert.equal(jobWhat('backup.verify', { repo: 'r', engine: 'rustic' }, shares), 'Checks the backup in r with Rustic');
+  assert.equal(jobWhat('backup.restic', { repo: 'r', shareId: 's2', engine: 'rustic' }, shares), 'Backs up media to r');
+  assert.equal(jobWhat('backup.verify', { repo: 'r', engine: 'rustic' }, shares), 'Checks the backup in r');
   assert.equal(jobWhat('backup.restic', { repo: 'r', shareId: 'gone' }, shares), 'Backs up a share that is gone to r');
   assert.equal(jobWhat('backup.restic', { repo: 'r', paths: ['/opt/x'] }, shares), 'Backs up /opt/x to r');
   assert.equal(jobWhat('snap.create', { shareName: 'media', keepCount: 14 }), 'Keeps 14 snapshots of media');
@@ -92,8 +95,115 @@ test('a job says what it does without its kind', () => {
   assert.equal(jobWhat('repl.send', { shareName: 'media', target: 'bk/media', sshHost: 'root@b' }), 'Sends snapshots of media to bk/media on root@b');
   assert.equal(jobWhat('maint.scrub', { kind: 'zfs', pool: 'tank' }), 'Checks tank for damaged data');
   assert.equal(jobWhat('recycle.prune', { shareName: 'media', olderThanDays: 30 }), 'Empties the recycle bin of media after 30 days');
-  assert.equal(jobWhat('backup.watch', { repo: 'r', maxAgeHours: 48 }), 'Warns when r is over 48 hours old');
+  assert.equal(jobWhat('backup.watch', { repo: 'r', maxAgeHours: 48 }), 'Warns when the backup in r is over 48 hours old');
+  assert.equal(jobWhat('backup.watch', { tool: 'restic', repo: 'b2:bucket:nas' }), 'Watches the backup in Backblaze B2');
+  assert.equal(jobWhat('backup.watch', { tool: 'borg', repo: 'ssh://nas:pw@h/repo' }), 'Watches the backup in ssh://nas@h/repo');
   assert.equal(jobWhat('odd.kind', null), 'odd.kind');
+});
+
+test('a job with many folders names three and counts the rest', () => {
+  const paths = ['/srv/documents', '/srv/media', '/a', '/b'];
+  const repo = 's3:https://s3.us-east-005.backblazeb2.com/bucket/nas';
+  assert.equal(jobWhat('backup.restic', { repo, paths }, shares), 'Backs up documents, media, /a, /b to Backblaze B2');
+  assert.equal(
+    jobWhat('backup.restic', { repo, engine: 'rustic', paths: [...paths, '/c', '/d'] }, shares),
+    'Backs up documents, media, /a and 3 more to Backblaze B2',
+  );
+  assert.equal(jobWhat('backup.restic', { repo, lvmSnapshots: [{ volume: 'vg0/vm-1' }] }), 'Backs up vg0/vm-1 to Backblaze B2');
+  assert.equal(jobWhat('backup.restic', { repo, settings: true }), "Backs up Diskyard's settings to Backblaze B2");
+});
+
+test('a repository has a short name', () => {
+  for (const [repo, name] of [
+    ['/mnt/backup/nas', '/mnt/backup/nas'],
+    ['/mnt/a:b@c/nas', '/mnt/a:b@c/nas'],
+    ['local:/mnt/backup', '/mnt/backup'],
+    ['b2:bucket:path', 'Backblaze B2'],
+    ['s3:https://s3.us-east-005.backblazeb2.com/bucket/nas', 'Backblaze B2'],
+    ['s3:s3.us-east-005.backblazeb2.com/bucket', 'Backblaze B2'],
+    ['s3:https://S3.EU-central-003.BackblazeB2.com:443/bucket', 'Backblaze B2'],
+    ['s3:s3.amazonaws.com/bucket', 'Amazon S3'],
+    ['s3:https://s3.eu-west-1.amazonaws.com/bucket', 'Amazon S3'],
+    ['s3:https://bucket.s3-us-west-2.amazonaws.com', 'Amazon S3'],
+    ['s3:https://s3.eu-central-1.wasabisys.com/bucket', 'Wasabi'],
+    ['s3:https://abc123.r2.cloudflarestorage.com/bucket', 'Cloudflare R2'],
+    // Hosts that only look like a provider's.
+    ['s3:https://backblazeb2.com.example.org/bucket', 'backblazeb2.com.example.org'],
+    ['s3:https://notbackblazeb2.com/bucket', 'notbackblazeb2.com'],
+    ['s3:https://example.org/s3.amazonaws.com', 'example.org'],
+    ['s3:https://ec2-1-2-3-4.compute-1.amazonaws.com/b', 'ec2-1-2-3-4.compute-1.amazonaws.com'],
+    ['s3:https://wasabisys.com@example.org/b', 'example.org'],
+    ['s3:http://minio.lan:9000/bucket', 'minio.lan'],
+    ['s3:minio.lan:9000/bucket', 'minio.lan'],
+    ['s3:https://key:secret@minio.lan/bucket', 'minio.lan'],
+    ['s3:key:secret@minio.lan/bucket', 'minio.lan'],
+    ['sftp:nas@backup.example:/repo', 'backup.example'],
+    ['sftp:backup.example:/repo', 'backup.example'],
+    ['sftp:nas:pw@backup.example:/repo', 'backup.example'],
+    ['sftp://nas@backup.example:2222//repo', 'backup.example'],
+    ['sftp:nas@[fd00::1]:/repo', '[fd00::1]'],
+    ['rest:https://nas:p@ss@backup.example:8000/nas', 'backup.example'],
+    ['rest:https://nas:p/w@backup.example:8000/nas', 'backup.example'],
+    ['rest:http://[fd00::1]:8000/', '[fd00::1]'],
+    ['azure:container:/nas', 'Azure Blob Storage'],
+    ['gs:bucket:/nas', 'Google Cloud Storage'],
+    ['rclone:offsite:nas', 'offsite'],
+    ['swift:container:/nas', 'swift:container:/nas'],
+    ['', ''],
+  ]) assert.equal(repoName(repo), name, repo);
+  // Another tool's address stays whole, without a password.
+  assert.equal(repoName('ssh://nas:pw@h:22/./repo', 'borg'), 'ssh://nas@h:22/./repo');
+  assert.equal(repoName('nas@h:repo', 'borg'), 'nas@h:repo');
+  assert.equal(repoName('nas:pw@h:repo', 'borg'), 'nas@h:repo');
+  assert.equal(repoName('root@pam!diskyard@pbs.lan:8007:store', 'pbs'), 'root@pam!diskyard@pbs.lan:8007:store');
+  assert.equal(repoName('default', 'kopia'), 'default');
+});
+
+test('an address loses its password and nothing else', () => {
+  for (const [repo, shown] of [
+    ['rest:https://nas:pw@h:8000/nas', 'rest:https://nas@h:8000/nas'],
+    ['rest:https://:pw@h/nas', 'rest:https://h/nas'],
+    ['rest:https://nas:p@ss@h/a@b', 'rest:https://nas@h/a@b'],
+    ['rest:https://nas:p/w#x@h/nas', 'rest:https://nas@h/nas'],
+    ['rest:https://h:8000/a@b', 'rest:https://h:8000/a@b'],
+    ['rest:http://[fd00::1]:8000/a@b', 'rest:http://[fd00::1]:8000/a@b'],
+    ['sftp:nas:pw@h:/repo', 'sftp:nas@h:/repo'],
+    ['sftp:nas@h:/repo', 'sftp:nas@h:/repo'],
+    ['rclone:offsite:me@home:x', 'rclone:offsite:me@home:x'],
+    ['b2:bucket:me@home', 'b2:bucket:me@home'],
+  ]) assert.equal(withoutPassword(repo), shown, repo);
+});
+
+test('an opened job says what it works on', () => {
+  assert.deepEqual(
+    jobFacts('backup.restic', {
+      repo: 'rest:https://nas:pw@h/nas',
+      engine: 'rustic',
+      paths: ['/srv/documents', '/etc'],
+      lvmSnapshots: [{ volume: 'vg0/vm-1' }, { volume: 'vg0/vm-2', mount: '/x' }],
+      exclude: ['*.tmp', '*.bak'],
+    }, shares),
+    [
+      { label: 'Folders', values: ['documents', '/etc'] },
+      { label: 'LVM volumes', values: ['vg0/vm-1', 'vg0/vm-2'], code: true },
+      { label: 'Repository', values: ['rest:https://nas@h/nas'], code: true },
+      { label: 'Program', values: ['Rustic'] },
+      { label: 'Excluded', values: ['2 patterns'] },
+    ],
+  );
+  assert.deepEqual(jobFacts('backup.restic', { repo: '/r', shareId: 's2', exclude: ['x'] }, shares), [
+    { label: 'Folders', values: ['media'] },
+    { label: 'Repository', values: ['/r'], code: true },
+    { label: 'Program', values: ['restic'] },
+    { label: 'Excluded', values: ['1 pattern'] },
+  ]);
+  assert.deepEqual(jobFacts('backup.verify', { repo: '/r', engine: 'rustic' }), [
+    { label: 'Repository', values: ['/r'], code: true },
+    { label: 'Program', values: ['Rustic'] },
+  ]);
+  assert.deepEqual(jobFacts('backup.watch', { tool: 'borg', repo: 'nas@h:r' }), [{ label: 'Repository', values: ['nas@h:r'], code: true }]);
+  assert.deepEqual(jobFacts('maint.scrub', { pool: 'tank' }), []);
+  assert.deepEqual(jobFacts('backup.restic', null), [{ label: 'Program', values: ['restic'] }]);
 });
 
 test('the last-run pill says how it went and when', () => {

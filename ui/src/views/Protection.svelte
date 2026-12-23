@@ -17,6 +17,7 @@
     choicesFor,
     defaultScheduleChoice,
     type JobGoal,
+    jobFacts,
     jobGroup,
     jobWhat,
     onlyRepo,
@@ -1668,6 +1669,10 @@
                   <div class="row-detail">
                     {#if factsOpen}
                       <dl class="kv" id="job-{j.id}-facts">
+                        {#each jobFacts(j.kind, j.spec, shares) as fact (fact.label)}
+                          <dt>{fact.label}</dt>
+                          <dd>{#each fact.values as value, i (i)}<div>{#if fact.code}<code>{value}</code>{:else}{value}{/if}</div>{/each}</dd>
+                        {/each}
                         <dt>Type</dt><dd><code>{j.kind}</code></dd>
                         <dt>ID</dt><dd><code>{j.id}</code></dd>
                         <dt>Schedule</dt><dd><code>{j.schedule || 'none'}</code></dd>

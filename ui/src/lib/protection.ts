@@ -1,7 +1,8 @@
 // Words for the Protection page: what a job does, when it runs and how its
 // last run went, in the person's words, and which jobs look after a share.
-// Only type imports, so unit tests can load it.
-import type { ShareGroup, ShareGroupId } from './overview';
+// Node runs the unit tests on it as it is, so a value import names the file
+// with its extension.
+import { namesLine, type ShareGroup, type ShareGroupId } from './overview.ts';
 
 export type Tone = 'on' | 'hold' | 'broken' | '';
 
@@ -165,6 +166,111 @@ function folderName(path: string, shares: readonly ShareLike[]): string {
   return share ? share.name : path;
 }
 
+/** The address of a repository, without the password it may hold. */
+export function withoutPassword(address: string): string {
+  const url = /^([^/]*:\/\/)(.*)$/.exec(address);
+  if (url) {
+    const [, scheme, rest] = url;
+    // The user part ends at the last @ before the path. A password with a
+    // bare / or # in it makes what follows its colon no port.
+    const user = /^([^/?#]*)@/.exec(rest) ?? /^([^/?#@:[]*:(?!\d*(?:[/?#]|$)).*)@/.exec(rest);
+    if (!user || !user[1].includes(':')) return address;
+    const name = user[1].slice(0, user[1].indexOf(':'));
+    return scheme + (name && `${name}@`) + rest.slice(user[0].length);
+  }
+  return address
+    .replace(/^((?:rest|s3):)([^/@:]*):[^/]*@/, (_, scheme, name) => scheme + (name && `${name}@`))
+    .replace(
+      /^(sftp:|(?!(?:sftp|rest|s3|b2|azure|gs|swift|rclone|local):))([^/@:]*):[^/]*@(?=(?:\[[^\]]*\]|[^/@:]+):)/,
+      (_, scheme, name) => scheme + (name && `${name}@`),
+    );
+}
+
+/** The host in what follows "s3:", "sftp:" or "rest:", without user and port. */
+function hostOf(rest: string): string {
+  const m = /^(?:(?:[a-z][a-z0-9+.-]*:)?\/\/)?(?:[^/@:]*@)?(\[[^\]/]*\]|[^/:@?#]+)/i.exec(rest);
+  return m ? m[1].toLowerCase().replace(/\.$/, '') : '';
+}
+
+const S3_PROVIDERS: ReadonlyArray<[RegExp, string]> = [
+  [/(^|\.)backblazeb2\.com$/, 'Backblaze B2'],
+  // Amazon's S3 hosts have a label that starts with s3; its other hosts are
+  // somebody's own machine.
+  [/(^|\.)s3[a-z0-9-]*\.([a-z0-9-]+\.)*amazonaws\.(com|com\.cn|eu)$/, 'Amazon S3'],
+  [/(^|\.)wasabisys\.com$/, 'Wasabi'],
+  [/(^|\.)r2\.cloudflarestorage\.com$/, 'Cloudflare R2'],
+];
+
+/** A short name for where a repository is: the provider or host of a restic
+ * address, else the address. It never holds a password. */
+export function repoName(repo: string, tool = 'restic'): string {
+  const address = withoutPassword(repo.trim());
+  const m = tool === 'restic' ? /^([a-z0-9]+):(.*)$/.exec(address) : null;
+  if (!m) return address;
+  const [, scheme, rest] = m;
+  switch (scheme) {
+    case 'b2':
+      return 'Backblaze B2';
+    case 'azure':
+      return 'Azure Blob Storage';
+    case 'gs':
+      return 'Google Cloud Storage';
+    case 'rclone':
+      return rest.split(':')[0] || address;
+    case 'local':
+      return rest || address;
+    case 's3': {
+      const host = hostOf(rest);
+      return S3_PROVIDERS.find(([re]) => re.test(host))?.[1] ?? (host || address);
+    }
+    case 'sftp':
+    case 'rest':
+      return hostOf(rest) || address;
+    default:
+      return address;
+  }
+}
+
+/** The folders of a backup job: a share by its name, else the path. */
+function backupFolders(spec: Record<string, unknown>, shares: readonly ShareLike[]): string[] {
+  const id = str(spec, 'shareId');
+  if (id) return [shares.find((s) => s.id === id)?.name ?? 'a share that is gone'];
+  return Array.isArray(spec.paths) ? spec.paths.map((p) => folderName(String(p), shares)) : [];
+}
+
+/** The LVM volumes a backup job reads through a snapshot. */
+function backupVolumes(spec: Record<string, unknown>): string[] {
+  const list: unknown[] = Array.isArray(spec.lvmSnapshots) ? spec.lvmSnapshots : [];
+  return list.map((v) => (v as { volume?: unknown } | null)?.volume).filter((v): v is string => typeof v === 'string' && v !== '');
+}
+
+export interface JobFact {
+  label: string;
+  /** One per line. */
+  values: string[];
+  /** Shown as typed: an address or a device. */
+  code?: boolean;
+}
+
+/** What a backup, verify or watch job works on, for its opened row. */
+export function jobFacts(kind: string, rawSpec: unknown, shares: readonly ShareLike[] = []): JobFact[] {
+  if (kind !== 'backup.restic' && kind !== 'backup.verify' && kind !== 'backup.watch') return [];
+  const spec = (rawSpec && typeof rawSpec === 'object' ? rawSpec : {}) as Record<string, unknown>;
+  const facts: JobFact[] = [];
+  if (kind === 'backup.restic') {
+    facts.push({ label: 'Folders', values: backupFolders(spec, shares) });
+    facts.push({ label: 'LVM volumes', values: backupVolumes(spec), code: true });
+  }
+  const repo = str(spec, 'repo');
+  facts.push({ label: 'Repository', values: repo ? [withoutPassword(repo)] : [], code: true });
+  if (kind !== 'backup.watch') facts.push({ label: 'Program', values: [spec.engine === 'rustic' ? 'Rustic' : 'restic'] });
+  if (kind === 'backup.restic' && Array.isArray(spec.exclude) && spec.exclude.length > 0) {
+    const n = spec.exclude.length;
+    facts.push({ label: 'Excluded', values: [n === 1 ? '1 pattern' : `${n} patterns`] });
+  }
+  return facts.filter((f) => f.values.length > 0);
+}
+
 /** What a job does, in one short line. */
 export function jobWhat(
   kind: string,
@@ -180,15 +286,11 @@ export function jobWhat(
       return keep ? `Keeps ${keep} snapshots of ${share || 'a share'}` : `Snapshots of ${share || 'a share'}`;
     }
     case 'backup.restic': {
-      let source = 'a share';
-      const id = str(spec, 'shareId');
-      if (id) source = shares.find((s) => s.id === id)?.name ?? 'a share that is gone';
-      else if (Array.isArray(spec.paths) && spec.paths.length > 0) {
-        source = spec.paths.map((p) => folderName(String(p), shares)).join(', ');
-      }
-      const repo = str(spec, 'repo');
-      const by = spec.engine === 'rustic' ? ' with Rustic' : '';
-      return repo ? `Backs up ${source} to ${repo}${by}` : `Backs up ${source}${by}`;
+      const folders = backupFolders(spec, shares);
+      const source =
+        namesLine(folders.length > 0 ? folders : backupVolumes(spec)) || (spec.settings === true ? "Diskyard's settings" : 'a share');
+      const repo = repoName(str(spec, 'repo'));
+      return repo ? `Backs up ${source} to ${repo}` : `Backs up ${source}`;
     }
     case 'mirror.rclone': {
       const remote = str(spec, 'remoteName') || 'the cloud';
@@ -206,11 +308,11 @@ export function jobWhat(
       return `Sends snapshots of ${share || 'a share'} to ${target}${host ? ` on ${host}` : ''}`;
     }
     case 'backup.verify':
-      return `Checks the backup in ${str(spec, 'repo') || 'a repository'}${spec.engine === 'rustic' ? ' with Rustic' : ''}`;
+      return `Checks the backup in ${repoName(str(spec, 'repo')) || 'a repository'}`;
     case 'backup.watch': {
       const hours = num(spec, 'maxAgeHours');
-      const repo = str(spec, 'repo') || 'a repository';
-      return hours ? `Warns when ${repo} is over ${hours} hours old` : `Watches ${repo}`;
+      const repo = repoName(str(spec, 'repo'), str(spec, 'tool').toLowerCase()) || 'a repository';
+      return hours ? `Warns when the backup in ${repo} is over ${hours} hours old` : `Watches the backup in ${repo}`;
     }
     case 'maint.scrub':
       return `Checks ${str(spec, 'pool') || 'a pool'} for damaged data`;

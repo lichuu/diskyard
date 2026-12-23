@@ -18,6 +18,9 @@ of the version it builds as the release notes.
   been checked.
 - A new backup job for a repository whose password is saved no longer needs
   the password typed again.
+- The line under a backup job's name is short: a few folders, how many more,
+  and the provider or host they go to. The opened row lists every folder, the
+  repository's address and the program.
 - The diskyard name and icon at the top of the sidebar lead to the Overview.
 
 ## 2.2.0

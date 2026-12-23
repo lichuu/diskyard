@@ -36,7 +36,7 @@ for (const width of [390, 1366]) {
     await expect(page.getByRole('region', { name: 'Snapshots', exact: true }).locator('li[data-job="job-snap-media"]')).toHaveCount(1);
     for (const id of ['job-scrub-tank', 'job-recycle-media']) await expect(upkeep.locator(`li[data-job="${id}"]`)).toHaveCount(1);
     const card = page.locator('li[data-job="job-backup-docs"]');
-    await expect(card).toContainText('Backs up documents to s3:backups.example.com/nas');
+    await expect(card).toContainText('Backs up documents to backups.example.com');
     await expect(card).toContainText('Every night at 2:30');
     await expect(page.locator('li[data-job="job-scrub-tank"] .pills .badge')).toHaveText('Never run');
     await expect(card.locator('.pills .badge')).toHaveText(/^(Never run|Successful, .+)$/);
