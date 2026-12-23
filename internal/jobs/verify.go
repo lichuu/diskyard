@@ -25,7 +25,6 @@ var (
 	readDataSubsetPctRe   = regexp.MustCompile(`^([0-9]+(\.[0-9]+)?)%$`)
 	readDataSubsetGroupRe = regexp.MustCompile(`^([0-9]+)/([0-9]+)$`)
 	readDataSubsetSizeRe  = regexp.MustCompile(`^[1-9][0-9]*[kKmMgGtT]$`)
-	repoUserinfoRe        = regexp.MustCompile(`(://)[^/@\s]+@`)
 )
 
 // validReadDataSubset accepts the forms restic understands: "n/t" with
@@ -45,7 +44,7 @@ func validReadDataSubset(v string) bool {
 
 // redactRepo hides URL credentials (rest:https://user:pass@host/) in repository strings.
 func redactRepo(repo string) string {
-	return repoUserinfoRe.ReplaceAllString(repo, "${1}***@")
+	return domain.RedactURLUserinfo(repo)
 }
 
 // redactAddress keeps only the server of a ping or report address: the rest

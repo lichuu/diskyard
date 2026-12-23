@@ -194,8 +194,12 @@ func (e *Engine) pingHeartbeat(ctx context.Context, r domain.AlertRoute, secret 
 	if endpoint == "" {
 		return errors.New("heartbeat endpoint required")
 	}
+	gatus := isGatusHeartbeat(r)
 	if !ok {
 		failURL := strings.TrimSpace(r.Config["failEndpoint"])
+		if failURL == "" && gatus && isGatusExternal(endpoint) {
+			failURL = endpoint
+		}
 		if failURL == "" && supportsHealthchecksFail(r) {
 			var err error
 			failURL, err = appendFailPath(endpoint)
@@ -205,6 +209,13 @@ func (e *Engine) pingHeartbeat(ctx context.Context, r domain.AlertRoute, secret 
 		}
 		if failURL == "" {
 			return nil
+		}
+		if gatus {
+			var err error
+			failURL, err = gatusFailURL(failURL, message, failURL == endpoint)
+			if err != nil {
+				return err
+			}
 		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, failURL, strings.NewReader(message))
 		if err != nil {
@@ -216,9 +227,16 @@ func (e *Engine) pingHeartbeat(ctx context.Context, r domain.AlertRoute, secret 
 		return e.doHTTP(req)
 	}
 
+	if gatus && isGatusExternal(endpoint) {
+		var err error
+		endpoint, err = gatusHealthyURL(endpoint)
+		if err != nil {
+			return err
+		}
+	}
 	method := strings.ToUpper(strings.TrimSpace(r.Config["method"]))
 	if method == "" {
-		if strings.EqualFold(r.Config["provider"], "gatus") || strings.Contains(endpoint, "/external") {
+		if gatus || strings.Contains(endpoint, "/external") {
 			method = http.MethodPost
 		} else {
 			method = http.MethodGet
@@ -240,6 +258,54 @@ func (e *Engine) pingHeartbeat(ctx context.Context, r domain.AlertRoute, secret 
 		req.Header.Set("Authorization", "Bearer "+secret)
 	}
 	return e.doHTTP(req)
+}
+
+// isGatusHeartbeat goes by the provider when one is set, otherwise by the
+// address. A Healthchecks check may be named "external" too.
+func isGatusHeartbeat(r domain.AlertRoute) bool {
+	if p := strings.TrimSpace(r.Config["provider"]); p != "" {
+		return strings.EqualFold(p, "gatus")
+	}
+	return strings.Contains(r.Endpoint, "/external") && !supportsHealthchecksFail(r)
+}
+
+// isGatusExternal says whether the address is that of a Gatus external
+// endpoint: /api/v1/endpoints/{key}/external.
+func isGatusExternal(endpoint string) bool {
+	u, err := url.Parse(endpoint)
+	return err == nil && strings.HasSuffix(strings.TrimRight(u.Path, "/"), "/external")
+}
+
+// gatusFailURL puts the reason where Gatus reads it, the query. Gatus refuses
+// a report without success, so it is added where it is missing; in the
+// address of the healthy ping (derived) it is replaced.
+func gatusFailURL(endpoint, reason string, derived bool) (string, error) {
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return "", errors.New("heartbeat failure address is not a valid URL")
+	}
+	q := u.Query()
+	if derived || (q.Get("success") == "" && isGatusExternal(endpoint)) {
+		q.Set("success", "false")
+	}
+	q.Set("error", domain.MonitorError(reason))
+	u.RawQuery = q.Encode()
+	return u.String(), nil
+}
+
+// gatusHealthyURL adds success=true to an address that does not say.
+func gatusHealthyURL(endpoint string) (string, error) {
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return "", errors.New("heartbeat endpoint is not a valid URL")
+	}
+	q := u.Query()
+	if q.Get("success") != "" {
+		return endpoint, nil
+	}
+	q.Set("success", "true")
+	u.RawQuery = q.Encode()
+	return u.String(), nil
 }
 
 func supportsHealthchecksFail(r domain.AlertRoute) bool {

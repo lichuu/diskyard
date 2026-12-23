@@ -23,7 +23,6 @@ const (
 	reportGatus        = "gatus"
 	reportHealthchecks = "healthchecks"
 	reportTimeout      = 20 * time.Second
-	maxReportError     = 300
 )
 
 type jobReport struct {
@@ -143,7 +142,7 @@ func postReport(ctx context.Context, r jobReport, token string, ok bool, summary
 		q.Set("success", fmt.Sprint(ok))
 		q.Set("duration", fmt.Sprintf("%ds", int(took.Seconds())))
 		if !ok {
-			q.Set("error", cutText(summary, maxReportError))
+			q.Set("error", domain.MonitorError(summary))
 		}
 		u.RawQuery = q.Encode()
 	default:
@@ -173,12 +172,4 @@ func postReport(ctx context.Context, r jobReport, token string, ok bool, summary
 		return fmt.Errorf("%s answered HTTP %d", u.Host, resp.StatusCode)
 	}
 	return nil
-}
-
-func cutText(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
-		return s
-	}
-	return string(r[:n])
 }

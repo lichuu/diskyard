@@ -112,3 +112,120 @@ func TestIsPublicAddrSpecialRanges(t *testing.T) {
 		}
 	}
 }
+
+// recordingTransport answers every request with status and keeps them.
+type recordingTransport struct {
+	status int
+	reqs   []*http.Request
+}
+
+func (r *recordingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	r.reqs = append(r.reqs, req)
+	return &http.Response{StatusCode: r.status, Header: http.Header{"Location": {"https://elsewhere.example/"}}, Body: http.NoBody, Request: req}, nil
+}
+
+func TestHeartbeatPingAddresses(t *testing.T) {
+	const (
+		gatus  = "https://status.example/api/v1/endpoints/nas_diskyard/external"
+		reason = "Pool tank & co is 95% full; see a=b #1 + ü"
+		inURL  = "Pool+tank+%26+co+is+95%25+full%3B+see+a%3Db+%231+%2B+%C3%BC"
+	)
+	for _, c := range []struct {
+		name, endpoint string
+		config         map[string]string
+		ok             bool
+		reason, want   string // want "" means no ping
+	}{
+		{name: "derived", endpoint: gatus, reason: reason, want: "POST " + gatus + "?error=" + inURL + "&success=false"},
+		{name: "derived keeps parameters", endpoint: gatus + "?success=true&duration=1s", reason: "x", want: "POST " + gatus + "?duration=1s&error=x&success=false"},
+		{name: "long reason", endpoint: gatus, reason: strings.Repeat("x", 400), want: "POST " + gatus + "?error=" + strings.Repeat("x", 300) + "&success=false"},
+		{name: "credentials", endpoint: gatus, reason: "https://alice:hunter2@backup.example", want: "POST " + gatus + "?error=https%3A%2F%2F%2A%2A%2A%40backup.example&success=false"},
+		{name: "explicit wins", endpoint: gatus, config: map[string]string{"failEndpoint": "https://other.example/x/external?success=false&a=b"}, reason: "x", want: "POST https://other.example/x/external?a=b&error=x&success=false"},
+		{name: "explicit without success", endpoint: gatus, config: map[string]string{"failEndpoint": gatus}, reason: "x", want: "POST " + gatus + "?error=x&success=false"},
+		{name: "explicit elsewhere", endpoint: "https://status.example/nas", config: map[string]string{"provider": "gatus", "failEndpoint": "https://status.example/nas-down"}, reason: "x", want: "POST https://status.example/nas-down?error=x"},
+		{name: "provider without an external address", endpoint: "https://status.example/nas", config: map[string]string{"provider": "gatus"}, reason: "x"},
+		{name: "healthy", endpoint: gatus, ok: true, reason: "ok", want: "POST " + gatus + "?success=true"},
+		{name: "healthy keeps address", endpoint: gatus + "?success=true&duration=1s", ok: true, reason: "ok", want: "POST " + gatus + "?success=true&duration=1s"},
+
+		{name: "kuma", endpoint: "https://kuma.example/api/push/tok?status=up", reason: "x"},
+		{name: "kuma healthy", endpoint: "https://kuma.example/api/push/tok?status=up", ok: true, reason: "ok", want: "GET https://kuma.example/api/push/tok?status=up"},
+		{name: "kuma explicit", endpoint: "https://kuma.example/api/push/tok?status=up", config: map[string]string{"failEndpoint": "https://kuma.example/api/push/tok?status=down"}, reason: "x", want: "POST https://kuma.example/api/push/tok?status=down"},
+		{name: "healthchecks", endpoint: "https://hc-ping.com/uuid", reason: "x", want: "POST https://hc-ping.com/uuid/fail"},
+		{name: "healthchecks healthy", endpoint: "https://hc-ping.com/uuid", ok: true, reason: "ok", want: "GET https://hc-ping.com/uuid"},
+		{name: "healthchecks named external", endpoint: "https://hc-ping.com/key/external", reason: "x", want: "POST https://hc-ping.com/key/external/fail"},
+		{name: "healthchecks named external, healthy", endpoint: "https://hc-ping.com/key/external", ok: true, reason: "ok", want: "POST https://hc-ping.com/key/external"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rt := &recordingTransport{status: 200}
+			e := &Engine{client: &http.Client{Transport: rt}}
+			r := domain.AlertRoute{Kind: "heartbeat", Endpoint: c.endpoint, Config: c.config}
+			if err := e.pingHeartbeat(t.Context(), r, "tok", c.ok, c.reason); err != nil {
+				t.Fatal(err)
+			}
+			got := ""
+			for _, req := range rt.reqs {
+				got += req.Method + " " + req.URL.String()
+				if req.Header.Get("Authorization") != "Bearer tok" {
+					t.Errorf("token not sent: %v", req.Header)
+				}
+			}
+			if got != c.want {
+				t.Fatalf("got  %q\nwant %q", got, c.want)
+			}
+		})
+	}
+}
+
+// A test must not make Gatus report the server as down.
+func TestGatusTestIsHealthyPing(t *testing.T) {
+	rt := &recordingTransport{status: 200}
+	e := &Engine{client: &http.Client{Transport: rt}}
+	r := domain.AlertRoute{Kind: "heartbeat", Endpoint: "https://status.example/api/v1/endpoints/x/external"}
+	if err := e.SendTest(t.Context(), r); err != nil {
+		t.Fatal(err)
+	}
+	if len(rt.reqs) != 1 || rt.reqs[0].URL.RawQuery != "success=true" {
+		t.Fatalf("test ping: %+v", rt.reqs)
+	}
+}
+
+// The failure address holds the reason: errors must not repeat it, and a
+// redirect must not carry it or the token elsewhere.
+func TestGatusFailureStaysPrivate(t *testing.T) {
+	r := domain.AlertRoute{Kind: "heartbeat", Endpoint: "https://status.example/api/v1/endpoints/x/external"}
+	e := NewEngine(nil, nil, nil)
+	e.client.Transport = failingTransport{}
+	err := e.pingHeartbeat(t.Context(), r, "tok", false, "private-reason")
+	if err == nil || strings.Contains(err.Error(), "private-reason") || strings.Contains(err.Error(), "endpoints") {
+		t.Fatalf("connection error: %v", err)
+	}
+	rt := &recordingTransport{status: http.StatusTemporaryRedirect}
+	e.client.Transport = rt
+	err = e.pingHeartbeat(t.Context(), r, "tok", false, "private-reason")
+	if err == nil || strings.Contains(err.Error(), "private-reason") || len(rt.reqs) != 1 {
+		t.Fatalf("redirect: %v, %d requests", err, len(rt.reqs))
+	}
+}
+
+func TestHeartbeatStateReasons(t *testing.T) {
+	now := time.Now()
+	e := NewEngine(nil, nil, nil)
+	strict := map[string]string{"failOnWarning": "true"}
+	for _, c := range []struct {
+		critical, warning []string
+		config            map[string]string
+		ok                bool
+		msg               string
+	}{
+		{[]string{"c1", "c2"}, []string{"w"}, strict, false, "c1; c2; w"},
+		{[]string{"c1", "c2"}, []string{"w"}, nil, false, "c1; c2"},
+		{nil, []string{"w"}, strict, false, "w"},
+		{nil, []string{"w"}, nil, true, "w"},
+		{nil, nil, strict, true, "ok"},
+	} {
+		e.health = healthSnapshot{at: now, critical: c.critical, warning: c.warning}
+		if ok, msg, ready := e.heartbeatState(domain.AlertRoute{Config: c.config}, now); ok != c.ok || msg != c.msg || !ready {
+			t.Errorf("%+v: got %v %q %v", c, ok, msg, ready)
+		}
+	}
+}

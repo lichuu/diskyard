@@ -551,7 +551,8 @@ func TestPushoverAppriseAndHeartbeatDelivery(t *testing.T) {
 		}
 
 		// 2. Critical alert present -> Healthchecks receives POST /ping/abc-123/fail;
-		// Uptime Kuma and Gatus receive NO healthy ping so dead-man's switch triggers!
+		// Gatus is told the reason; Uptime Kuma receives NO healthy ping so
+		// dead-man's switch triggers!
 		hcSrv.reset()
 		kumaSrv.reset()
 		gatusSrv.reset()
@@ -568,8 +569,10 @@ func TestPushoverAppriseAndHeartbeatDelivery(t *testing.T) {
 		if reqs := kumaSrv.snapshot(); len(reqs) != 0 {
 			t.Fatalf("Uptime Kuma should skip healthy ping when critical alerts exist, got %+v", reqs)
 		}
-		if reqs := gatusSrv.snapshot(); len(reqs) != 0 {
-			t.Fatalf("Gatus should skip healthy ping when critical alerts exist, got %+v", reqs)
+		if reqs := gatusSrv.snapshot(); len(reqs) != 1 || reqs[0].Method != http.MethodPost || reqs[0].Path != "/api/v1/endpoints/nas_diskyard/external" ||
+			reqs[0].Query.Get("success") != "false" || !strings.Contains(reqs[0].Query.Get("error"), "Disk sda failed its SMART") ||
+			reqs[0].Headers.Get("Authorization") != "Bearer gatus-token" {
+			t.Fatalf("Gatus fail ping unexpected: %+v", reqs)
 		}
 
 		// 3. Direct PingHeartbeats + SendTest check

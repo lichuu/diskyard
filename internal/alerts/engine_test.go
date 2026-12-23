@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -22,6 +23,7 @@ import (
 type capturedReq struct {
 	Method  string
 	Path    string
+	Query   url.Values
 	Headers http.Header
 	Body    string
 }
@@ -41,6 +43,7 @@ func newCaptureServer(t *testing.T, statusCode int) *captureServer {
 		cs.reqs = append(cs.reqs, capturedReq{
 			Method:  r.Method,
 			Path:    r.URL.Path,
+			Query:   r.URL.Query(),
 			Headers: r.Header.Clone(),
 			Body:    string(b),
 		})

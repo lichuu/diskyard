@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -264,13 +265,14 @@ func (e *Engine) heartbeatState(r domain.AlertRoute, now time.Time) (ok bool, ms
 	if now.Sub(h.at) > healthStale {
 		return false, fmt.Sprintf("diskyard has not finished a health check since %s", h.at.Format(time.RFC3339)), true
 	}
-	if len(h.critical) > 0 {
-		return false, strings.Join(h.critical, "; "), true
+	reasons := h.critical
+	if r.Config["failOnWarning"] == "true" {
+		reasons = slices.Concat(h.critical, h.warning)
+	}
+	if len(reasons) > 0 {
+		return false, strings.Join(reasons, "; "), true
 	}
 	if len(h.warning) > 0 {
-		if r.Config["failOnWarning"] == "true" {
-			return false, strings.Join(h.warning, "; "), true
-		}
 		return true, strings.Join(h.warning, "; "), true
 	}
 	return true, "ok", true
@@ -347,8 +349,9 @@ func (e *Engine) HeartbeatNow(ctx context.Context) error {
 // PingHeartbeats sends outbound heartbeat pings (Gatus, Uptime Kuma,
 // Healthchecks.io) for every enabled heartbeat route with the given state,
 // concurrently, each bounded by the send timeout. When ok is false it pings
-// the fail endpoint when supported (Healthchecks /fail or an explicit
-// failEndpoint) or skips the ping so a dead-man's switch triggers.
+// the fail endpoint when supported (an explicit failEndpoint, Healthchecks
+// /fail or a Gatus external endpoint) or skips the ping so a dead-man's
+// switch triggers.
 func (e *Engine) PingHeartbeats(ctx context.Context, ok bool, message string) error {
 	routes, err := e.store.ListAlertRoutes(ctx)
 	if err != nil {

@@ -28,6 +28,8 @@ of the version it builds as the release notes.
   for Backblaze B2 and can be set for any other storage. Also in the API, MCP
   and `diskyard backup size`, `measure` and `price`.
 - The diskyard name and icon at the top of the sidebar lead to the Overview.
+- A Heartbeat destination tells Gatus what is wrong, and no longer needs a
+  failure address for it.
 
 ## 2.2.0
 

@@ -43,7 +43,7 @@ Add destinations under **System → Alerts → Where alerts go**. Each destinati
 | Gotify | server address and app token |
 | Apprise | notify address and optional tag |
 | Webhook | any `http(s)` address; receives JSON with `source`, `message`, `event` (`raised`, `resolved`, …), `level`, `key` and `timestamp` |
-| Heartbeat | a ping address, such as Healthchecks or Uptime Kuma |
+| Heartbeat | a ping address, such as Healthchecks, Uptime Kuma or Gatus |
 
 Tokens and passwords are stored encrypted and never shown again. Each destination is sent to on its own, with a time limit per attempt and retries with back-off, so one that hangs does not hold up the others. The destination's card shows the last success, the last error and how many messages wait.
 
@@ -52,6 +52,8 @@ Tokens and passwords are stored encrypted and never shown again. Each destinatio
 ### Heartbeat
 
 A heartbeat destination is pinged every *N* minutes (1 to 1440, default 1) while the server is healthy. Its monitor alerts you when the pings stop, so you learn of a server that is down or cannot reach the internet. With a critical alert, or a warning when you choose so, Diskyard pings the failure address instead.
+
+For [Gatus](https://github.com/TwiN/gatus), add an external endpoint there and enter its address, `https://status.example/api/v1/endpoints/<group>_<name>/external`, with its token. A failure address is not needed: Diskyard reports to the same address whether the server is healthy, and if not, why. The reason then appears in the Gatus alert. It is cut to 300 characters.
 
 ### Push on this device
 
