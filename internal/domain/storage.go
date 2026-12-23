@@ -31,9 +31,13 @@ type Disk struct {
 	Rotational bool   `json:"rotational"`
 	TempC      *int   `json:"tempC,omitempty"`
 	// MaxTempC is the hottest the drive has ever been, by its own record.
-	MaxTempC   *int   `json:"maxTempC,omitempty"`
-	PowerHours *int   `json:"powerHours,omitempty"`
-	Health     string `json:"health"` // ok | warning | failing | asleep | unknown
+	MaxTempC *int `json:"maxTempC,omitempty"`
+	// TempWarnC and TempCriticalC are the limits an NVMe drive states for
+	// itself. Nil when it states none.
+	TempWarnC     *int   `json:"tempWarnC,omitempty"`
+	TempCriticalC *int   `json:"tempCriticalC,omitempty"`
+	PowerHours    *int   `json:"powerHours,omitempty"`
+	Health        string `json:"health"` // ok | warning | failing | asleep | unknown
 	// HealthNote says in plain words why Health is not ok (or why it could
 	// not be read).
 	HealthNote string `json:"healthNote,omitempty"`

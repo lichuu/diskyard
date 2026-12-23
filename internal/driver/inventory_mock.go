@@ -66,7 +66,7 @@ func mockBlockTree() ([]blockDev, map[string]string, map[string]mockSMART) {
 			LastSelfTest: "Completed without error", LastSelfTestPassed: boolPtr(true)}
 	}
 	smart := map[string]mockSMART{
-		"nvme0n1": {verdict: domain.SMARTPassed, counters: domain.Disk{TempC: i(41), PowerHours: i(4120), PercentageUsed: i(3), AvailableSpare: i(100), AvailableSpareThreshold: i(10), MediaErrors: n(0)}},
+		"nvme0n1": {verdict: domain.SMARTPassed, counters: domain.Disk{TempC: i(41), TempWarnC: i(84), TempCriticalC: i(88), PowerHours: i(4120), PercentageUsed: i(3), AvailableSpare: i(100), AvailableSpareThreshold: i(10), MediaErrors: n(0)}},
 		"sda":     {verdict: domain.SMARTPassed, counters: ata(34, 12450, 0, 0)},
 		// Passes the drive's own check, but has started remapping sectors.
 		"sdb": {verdict: domain.SMARTPassed, counters: ata(37, 18210, 8, 2)},
@@ -93,6 +93,7 @@ func mockDisks(tree []blockDev, links map[string]string, smart map[string]mockSM
 		if s, ok := smart[d.Name]; ok {
 			c := s.counters
 			d.TempC, d.MaxTempC, d.PowerHours = c.TempC, c.MaxTempC, c.PowerHours
+			d.TempWarnC, d.TempCriticalC = c.TempWarnC, c.TempCriticalC
 			d.UncorrectableErrors, d.LinkErrors = c.UncorrectableErrors, c.LinkErrors
 			d.ReallocatedSectors, d.PendingSectors, d.OfflineUncorrectable = c.ReallocatedSectors, c.PendingSectors, c.OfflineUncorrectable
 			d.MediaErrors, d.PercentageUsed, d.AvailableSpare, d.AvailableSpareThreshold = c.MediaErrors, c.PercentageUsed, c.AvailableSpare, c.AvailableSpareThreshold

@@ -2,6 +2,7 @@ package alerts_test
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -61,6 +62,14 @@ func TestAlertLimitsAndGrowingDiskErrors(t *testing.T) {
 	}
 	check("lower limits", map[string]string{"disk:sda:temp": "critical", "disk:nvme0n1:temp": "warning"})
 
+	// An NVMe drive that states its limits is held to those, not to 56 °C.
+	host.disks[1].TempWarnC, host.disks[1].TempCriticalC = temp(84), temp(88)
+	check("the drive's own limits", map[string]string{"disk:sda:temp": "critical"})
+	host.disks[1].TempC = temp(84)
+	check("at its warning limit", map[string]string{"disk:sda:temp": "critical", "disk:nvme0n1:temp": "warning"})
+	host.disks[1].TempC = temp(88)
+	check("at its critical limit", map[string]string{"disk:sda:temp": "critical", "disk:nvme0n1:temp": "critical"})
+
 	l.HDDWarnC, l.HDDCriticalC, l.SSDWarnC, l.SSDCriticalC = 0, 0, 0, 0
 	if err := st.SaveAlertSettings(ctx, domain.AlertSettings{RemindHours: 24, Limits: &l}); err != nil {
 		t.Fatal(err)
@@ -72,6 +81,52 @@ func TestAlertLimitsAndGrowingDiskErrors(t *testing.T) {
 	host.disks[0].Health = "asleep"
 	host.disks[0].UncorrectableErrors = nil
 	check("asleep holds it", map[string]string{"disk:sda:uncorrectable-errors": "warning"})
+}
+
+func TestDiskTempLimits(t *testing.T) {
+	deg := func(v int) *int { return &v }
+	nvme := func(w, c int) domain.Disk { return domain.Disk{TempWarnC: deg(w), TempCriticalC: deg(c)} }
+	def := domain.DefaultAlertLimits()
+	shared, warnOff := def, def
+	shared.NVMeOwnLimits = false
+	warnOff.SSDWarnC = 0
+	for _, tc := range []struct {
+		name           string
+		l              domain.AlertLimits
+		d              domain.Disk
+		warn, critical int
+	}{
+		{"hard disk", def, domain.Disk{Rotational: true}, 55, 60},
+		{"SATA SSD", def, domain.Disk{}, 70, 80},
+		{"NVMe", def, nvme(84, 88), 84, 88},
+		{"NVMe with one limit for both", def, nvme(85, 85), 85, 85},
+		{"switched off", shared, nvme(84, 88), 70, 80},
+		{"warnings off", warnOff, nvme(84, 88), 0, 88},
+		{"no limits stated", def, nvme(0, 0), 70, 80},
+		{"in kelvin by mistake", def, nvme(357, 361), 70, 80},
+		{"the wrong way round", def, nvme(88, 84), 70, 80},
+	} {
+		if w, c := tc.l.DiskTemp(tc.d); w != tc.warn || c != tc.critical {
+			t.Errorf("%s: %d/%d, want %d/%d", tc.name, w, c, tc.warn, tc.critical)
+		}
+	}
+}
+
+// Settings saved before the switch existed: untouched SSD limits give way to
+// the drive's own, limits someone chose stay.
+func TestStoredLimitsWithoutNVMeOwnLimits(t *testing.T) {
+	for raw, want := range map[string]bool{
+		`{"ssdWarnC":70,"ssdCriticalC":80}`:                       true,
+		`{"ssdWarnC":60,"ssdCriticalC":80}`:                       false,
+		`{"ssdWarnC":0,"ssdCriticalC":0}`:                         false,
+		`{"ssdWarnC":60,"ssdCriticalC":75,"nvmeOwnLimits":true}`:  true,
+		`{"ssdWarnC":70,"ssdCriticalC":80,"nvmeOwnLimits":false}`: false,
+	} {
+		var l domain.AlertLimits
+		if err := json.Unmarshal([]byte(raw), &l); err != nil || l.NVMeOwnLimits != want {
+			t.Errorf("%s: %v (%v), want %v", raw, l.NVMeOwnLimits, err, want)
+		}
+	}
 }
 
 func TestAlertLimitsValidate(t *testing.T) {

@@ -31,6 +31,9 @@ type AlertLimits struct {
 	HDDCriticalC int `json:"hddCriticalC" doc:"Hard disk temperature that raises a critical alert, °C; 0 is off"`
 	SSDWarnC     int `json:"ssdWarnC" doc:"SSD temperature that raises a warning, °C; 0 is off"`
 	SSDCriticalC int `json:"ssdCriticalC" doc:"SSD temperature that raises a critical alert, °C; 0 is off"`
+	// NVMeOwnLimits holds an NVMe drive to the temperature limits it states
+	// for itself instead of the SSD limits, which suit SATA drives.
+	NVMeOwnLimits bool `json:"nvmeOwnLimits" required:"false" doc:"Use the temperature limits an NVMe drive states for itself instead of the SSD limits. An SSD limit that is off stays off"`
 	// Space used in a pool, percent.
 	PoolWarnPct     int `json:"poolWarnPct" doc:"Pool use that raises a warning, percent; 0 is off"`
 	PoolCriticalPct int `json:"poolCriticalPct" doc:"Pool use that raises a critical alert, percent; 0 is off"`
@@ -46,11 +49,13 @@ type AlertLimits struct {
 // DefaultAlertLimits suit most drives: hard disks are commonly rated to 60 °C
 // and SSDs slow themselves down from about 70-80 °C.
 func DefaultAlertLimits() AlertLimits {
-	return AlertLimits{HDDWarnC: 55, HDDCriticalC: 60, SSDWarnC: 70, SSDCriticalC: 80, PoolWarnPct: 90, PoolCriticalPct: 95, PoolFullDays: 14, ScrubDays: 35, DiskErrors: true}
+	return AlertLimits{HDDWarnC: 55, HDDCriticalC: 60, SSDWarnC: 70, SSDCriticalC: 80, NVMeOwnLimits: true, PoolWarnPct: 90, PoolCriticalPct: 95, PoolFullDays: 14, ScrubDays: 35, DiskErrors: true}
 }
 
 // UnmarshalJSON takes a limit added after a client or a stored setting was
-// written as its default when it is missing, not as off: poolFullDays.
+// written as its default when it is missing, not as off: poolFullDays and
+// nvmeOwnLimits. SSD limits someone chose before nvmeOwnLimits existed stay
+// in force for NVMe drives.
 func (l *AlertLimits) UnmarshalJSON(b []byte) error {
 	type plain AlertLimits
 	p := plain(*l)
@@ -63,6 +68,10 @@ func (l *AlertLimits) UnmarshalJSON(b []byte) error {
 	}
 	if _, ok := keys["poolFullDays"]; !ok {
 		p.PoolFullDays = DefaultAlertLimits().PoolFullDays
+	}
+	if _, ok := keys["nvmeOwnLimits"]; !ok {
+		def := DefaultAlertLimits()
+		p.NVMeOwnLimits = p.SSDWarnC == def.SSDWarnC && p.SSDCriticalC == def.SSDCriticalC
 	}
 	*l = AlertLimits(p)
 	return nil
@@ -96,6 +105,29 @@ func (l AlertLimits) Validate() error {
 		return errors.New("poolFullDays must be between 0 (off) and 365")
 	}
 	return nil
+}
+
+// DiskTemp is the warning and the critical temperature for d. 0 is off.
+func (l AlertLimits) DiskTemp(d Disk) (warn, critical int) {
+	if d.Rotational {
+		return l.HDDWarnC, l.HDDCriticalC
+	}
+	warn, critical = l.SSDWarnC, l.SSDCriticalC
+	if !l.NVMeOwnLimits || d.TempWarnC == nil || d.TempCriticalC == nil {
+		return warn, critical
+	}
+	// Firmware can state nonsense; such limits are not used.
+	w, c := *d.TempWarnC, *d.TempCriticalC
+	if w < 50 || c < w || c > 120 {
+		return warn, critical
+	}
+	if warn != 0 {
+		warn = w
+	}
+	if critical != 0 {
+		critical = c
+	}
+	return warn, critical
 }
 
 // LimitLevel is the alert level value reaches: "critical", "warning" or "".

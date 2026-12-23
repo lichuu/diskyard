@@ -4,7 +4,7 @@ import { DEFAULT_LIMITS, limitsToForm, parseLimitsForm } from '../src/lib/alertL
 
 const form = (over = {}, diskErrors = true) => {
   const f = limitsToForm(DEFAULT_LIMITS, 24);
-  return { values: { ...f.values, ...over }, diskErrors };
+  return { ...f, values: { ...f.values, ...over }, diskErrors };
 };
 
 test('a limit at 0 reads as an empty field, which the form shows as Off', () => {

@@ -105,10 +105,7 @@ func (e *Engine) storageProblems(ctx context.Context, now time.Time, g *gathered
 			g.heldPrefixes = append(g.heldPrefixes, prefix)
 		}
 		if d.TempC != nil {
-			warn, critical := limits.SSDWarnC, limits.SSDCriticalC
-			if d.Rotational {
-				warn, critical = limits.HDDWarnC, limits.HDDCriticalC
-			}
+			warn, critical := limits.DiskTemp(d)
 			if level := domain.LimitLevel(float64(*d.TempC), warn, critical); level != "" {
 				g.add(prefix+"temp", "storage", level, fmt.Sprintf("Disk %s temperature is %d°C", diskLabel(d), *d.TempC))
 			}

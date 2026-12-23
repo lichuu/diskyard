@@ -7,6 +7,11 @@ import { tempPoints, tempRangeWords, tempScale } from '../src/lib/diskTemp.ts';
 test('a disk gets the hard disk or the SSD limits, and its history goes by serial', () => {
   assert.deepEqual(diskTempLimits({ rotational: true }, DEFAULT_LIMITS), { warn: 55, critical: 60 });
   assert.deepEqual(diskTempLimits({ rotational: false }, { ...DEFAULT_LIMITS, ssdWarnC: 0 }), { warn: 0, critical: 80 });
+  const nvme = { rotational: false, tempWarnC: 84, tempCriticalC: 88 };
+  assert.deepEqual(diskTempLimits(nvme, DEFAULT_LIMITS), { warn: 84, critical: 88 });
+  assert.deepEqual(diskTempLimits(nvme, { ...DEFAULT_LIMITS, nvmeOwnLimits: false }), { warn: 70, critical: 80 });
+  assert.deepEqual(diskTempLimits(nvme, { ...DEFAULT_LIMITS, ssdWarnC: 0 }), { warn: 0, critical: 88 });
+  assert.deepEqual(diskTempLimits({ rotational: false, tempWarnC: 1, tempCriticalC: 2 }, DEFAULT_LIMITS), { warn: 70, critical: 80 });
   assert.equal(diskTempSeries({ name: 'sda', serial: 'WD-123' }), 'disk_temp_c:WD-123');
   assert.equal(diskTempSeries({ name: 'sda', serial: '' }), 'disk_temp_c:sda');
 });

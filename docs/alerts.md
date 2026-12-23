@@ -27,6 +27,8 @@ An alert is a **warning** or **critical**.
 | Last scrub | 35 days | |
 | Reminder | 24 hours | |
 
+With **NVMe drive's own limits** on, the default, an NVMe drive is held to the warning and critical temperature it states for itself, often 80 °C or more. The SSD limits apply to other SSDs, and to an NVMe drive that states none. An SSD limit that is off is off for both.
+
 **Reminder** is how long a problem stays raised before it is sent again. **New disk errors** is on by default.
 
 ## Where alerts go

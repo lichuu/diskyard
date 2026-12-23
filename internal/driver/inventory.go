@@ -458,8 +458,14 @@ func zfsRootPool(procMounts string) string {
 // smartctlArgs reads identity, the overall verdict, the attributes, the
 // self-test log and the lifetime temperatures. --nocheck=standby leaves a disk in standby alone; smartctl
 // then exits with bit 1 set and says so.
+//
+// For an NVMe drive, -c adds the temperature limits the drive states.
 func smartctlArgs(path string) []string {
-	return []string{"--nocheck=standby", "-j", "-i", "-H", "-A", "-l", "selftest", "-l", "scttempsts", path}
+	args := []string{"--nocheck=standby", "-j", "-i", "-H", "-A", "-l", "selftest", "-l", "scttempsts"}
+	if strings.HasPrefix(path, "/dev/nvme") {
+		args = append(args, "-c")
+	}
+	return append(args, path)
 }
 
 // smartctl's exit status is a bit mask (smartctl(8), "RETURN VALUES").
@@ -489,6 +495,8 @@ type smartDoc struct {
 	Temperature *struct {
 		Current     *int64 `json:"current"`
 		LifetimeMax *int64 `json:"lifetime_max"`
+		OpLimitMax  *int64 `json:"op_limit_max"`
+		CriticalMax *int64 `json:"critical_limit_max"`
 	} `json:"temperature"`
 	PowerOnTime *struct {
 		Hours *int64 `json:"hours"`
@@ -615,6 +623,9 @@ func parseSmartctl(d *domain.Disk, stdout, stderr string, code int) {
 		}
 		if d.PowerHours == nil && n.PowerOnHours != nil {
 			d.PowerHours = intPtr(*n.PowerOnHours)
+		}
+		if t := doc.Temperature; t != nil && t.OpLimitMax != nil && t.CriticalMax != nil {
+			d.TempWarnC, d.TempCriticalC = intPtr(*t.OpLimitMax), intPtr(*t.CriticalMax)
 		}
 	}
 	if st := doc.ATASelfTest; st != nil && len(st.Standard.Table) > 0 {

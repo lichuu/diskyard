@@ -297,6 +297,26 @@ func TestParseSmartctlEarlyWarnings(t *testing.T) {
 			},
 		},
 		{
+			name:       "an NVMe drive's own temperature limits, as smartctl 7.5 prints them with -c",
+			out:        `{"smart_status":{"passed":true},"temperature":{"op_limit_max":84,"critical_limit_max":88,"current":70},"nvme_smart_health_information_log":{"temperature":70}}`,
+			wantHealth: "ok",
+			check: func(t *testing.T, d domain.Disk) {
+				if *d.TempC != 70 || d.TempWarnC == nil || *d.TempWarnC != 84 || d.TempCriticalC == nil || *d.TempCriticalC != 88 {
+					t.Fatalf("temperature limits: %+v", d)
+				}
+			},
+		},
+		{
+			name:       "a SATA drive's operating limit is not an alert limit",
+			out:        `{"smart_status":{"passed":true},"temperature":{"current":44,"op_limit_max":70}}`,
+			wantHealth: "ok",
+			check: func(t *testing.T, d domain.Disk) {
+				if d.TempWarnC != nil || d.TempCriticalC != nil {
+					t.Fatalf("temperature limits: %+v", d)
+				}
+			},
+		},
+		{
 			name:       "NVMe media errors and worn flash are warnings",
 			out:        `{"smart_status":{"passed":true},"nvme_smart_health_information_log":{"available_spare":100,"available_spare_threshold":10,"percentage_used":95,"media_errors":3}}`,
 			wantHealth: "warning", wantNote: "3 media errors; 95% of its rated write endurance used",

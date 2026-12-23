@@ -52,6 +52,9 @@ of the version it builds as the release notes.
 - After restoring Diskyard's settings on another machine, the backup job they
   came from can run at once. It could be refused as already running for up to
   two minutes.
+- An NVMe drive is held to the temperature limits it states for itself, not to
+  the 70 °C for SSDs, which such drives reach in normal use. SSD limits you
+  chose yourself stay in force; the switch is under **Alert limits**.
 - The diskyard name and icon at the top of the sidebar lead to the Overview.
 - A Heartbeat destination tells Gatus what is wrong, and no longer needs a
   failure address for it.

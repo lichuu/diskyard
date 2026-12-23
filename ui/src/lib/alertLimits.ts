@@ -6,6 +6,8 @@ export interface AlertLimitsLike {
   hddCriticalC: number;
   ssdWarnC: number;
   ssdCriticalC: number;
+  /** Optional in the API: left out, the server decides. */
+  nvmeOwnLimits?: boolean;
   poolWarnPct: number;
   poolCriticalPct: number;
   /** Optional in the API: left out, the server takes its default. */
@@ -19,6 +21,7 @@ export const DEFAULT_LIMITS: AlertLimitsLike = {
   hddCriticalC: 60,
   ssdWarnC: 70,
   ssdCriticalC: 80,
+  nvmeOwnLimits: true,
   poolWarnPct: 90,
   poolCriticalPct: 95,
   poolFullDays: 14,
@@ -62,6 +65,7 @@ export const LIMIT_SINGLES: readonly { label: string; field: LimitField; unit: s
 
 export interface LimitsForm {
   values: Record<LimitField, string>;
+  nvmeOwnLimits: boolean;
   diskErrors: boolean;
 }
 
@@ -82,6 +86,7 @@ export function limitsToForm(limits: AlertLimitsLike | null | undefined, remindH
       scrubDays: off(l.scrubDays),
       remindHours: off(remindHours),
     },
+    nvmeOwnLimits: l.nvmeOwnLimits ?? false,
     diskErrors: l.diskErrors,
   };
 }
@@ -128,6 +133,7 @@ export function parseLimitsForm(form: LimitsForm): ParsedLimits {
       hddCriticalC: got.hddCriticalC,
       ssdWarnC: got.ssdWarnC,
       ssdCriticalC: got.ssdCriticalC,
+      nvmeOwnLimits: form.nvmeOwnLimits,
       poolWarnPct: got.poolWarnPct,
       poolCriticalPct: got.poolCriticalPct,
       poolFullDays: got.poolFullDays,
@@ -138,13 +144,17 @@ export function parseLimitsForm(form: LimitsForm): ParsedLimits {
   };
 }
 
-/** The temperature limits that apply to a disk: hard disk or SSD. 0 is off. */
+/** The temperature limits that apply to a disk, as AlertLimits.DiskTemp has
+ *  them on the server: hard disk, SSD or an NVMe drive's own. 0 is off. */
 export function diskTempLimits(
-  disk: { rotational: boolean },
+  disk: { rotational: boolean; tempWarnC?: number; tempCriticalC?: number },
   limits: AlertLimitsLike | null | undefined,
 ): { warn: number; critical: number } {
   const l = limits ?? DEFAULT_LIMITS;
-  return disk.rotational ? { warn: l.hddWarnC, critical: l.hddCriticalC } : { warn: l.ssdWarnC, critical: l.ssdCriticalC };
+  if (disk.rotational) return { warn: l.hddWarnC, critical: l.hddCriticalC };
+  const { tempWarnC: w = 0, tempCriticalC: c = 0 } = disk;
+  if (!l.nvmeOwnLimits || w < 50 || c < w || c > 120) return { warn: l.ssdWarnC, critical: l.ssdCriticalC };
+  return { warn: l.ssdWarnC && w, critical: l.ssdCriticalC && c };
 }
 
 /** The metrics series a disk's temperature is kept under. */

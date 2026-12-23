@@ -44,6 +44,7 @@ for (const width of [390, 1366]) {
     await expect(form.getByRole('textbox', { name: 'Reminder' })).toHaveValue('24');
     await expect(form.getByRole('textbox', { name: 'Pool full in' })).toHaveValue('14');
     await expect(form.getByRole('switch', { name: 'New disk errors' })).toBeChecked();
+    await expect(form.getByRole('switch', { name: "NVMe drive's own limits" })).toBeChecked();
 
     // Critical at or under warning is caught at its field, before anything is sent.
     let puts = 0;

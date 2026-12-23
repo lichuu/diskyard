@@ -118,6 +118,13 @@
         </tr>
       {/each}
       <tr>
+        <th scope="row"><label for="limit-nvme-own">NVMe drive's own limits</label></th>
+        <td>
+          <input id="limit-nvme-own" type="checkbox" role="switch" bind:checked={form.nvmeOwnLimits} disabled={saving} />
+        </td>
+        <td></td>
+      </tr>
+      <tr>
         <th scope="row"><label for="limit-disk-errors">New disk errors</label></th>
         <td>
           <input id="limit-disk-errors" type="checkbox" role="switch" bind:checked={form.diskErrors} disabled={saving} />
