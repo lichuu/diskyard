@@ -1050,14 +1050,37 @@ func sameContent(a, b io.Reader) (bool, error) {
 	}
 }
 
+// checkCacheRoot is where checks keep their cache. It can hold gigabytes,
+// and /tmp is often in memory.
+var checkCacheRoot = "/var/tmp"
+
+func newCheckCache() (string, error) {
+	dir, err := os.MkdirTemp(checkCacheRoot, "diskyard-check-")
+	if err != nil {
+		dir, err = os.MkdirTemp("", "diskyard-check-")
+	}
+	if err != nil {
+		return "", fmt.Errorf("create the check's cache: %w", err)
+	}
+	return dir, nil
+}
+
 // Check checks the repository's structure and, with subset, reads that
 // part of the data. Rustic's own sampling reads less than asked for (see
 // planRusticRead), so Diskyard lists the packs and passes Rustic either no
 // subset (it then reads every pack) or a group n/m it has counted.
+//
+// The check gets a new, empty cache of its own, as restic's does. In its
+// usual one Rustic would read the index and the snapshots, and pass over
+// damage to the repository's own files. With none at all it asks for every
+// folder record on its own, which takes hours on a remote repository.
 func (r *rusticRepo) Check(ctx context.Context, subset string, logOut io.Writer) error {
-	// Without its cache: Rustic would read the index and the snapshots there
-	// and pass over damage to the repository's own files.
-	args := []string{"check", "--no-cache"}
+	cache, err := newCheckCache()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(cache) }()
+	args := []string{"check", "--cache-dir", cache}
 	if subset != "" {
 		if !validVerifySubset(subset) {
 			return fmt.Errorf("invalid readDataSubset %q", subset)

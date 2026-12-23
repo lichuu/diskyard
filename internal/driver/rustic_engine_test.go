@@ -129,6 +129,9 @@ func TestRusticVerifyChecksRestoresAndCompares(t *testing.T) {
 	savedRand := verifyRandIntn
 	verifyRandIntn = func(int) int { return 0 }
 	t.Cleanup(func() { verifyRandIntn = savedRand })
+	savedRoot := checkCacheRoot
+	checkCacheRoot = t.TempDir()
+	t.Cleanup(func() { checkCacheRoot = savedRoot })
 
 	const pw = "s3cr3t-pw"
 	var logBuf bytes.Buffer
@@ -156,9 +159,21 @@ func TestRusticVerifyChecksRestoresAndCompares(t *testing.T) {
 	}
 	profile := all[0][1]
 	target := strings.TrimSpace(readLines(t, filepath.Join(dir, "target"))[0])
+	// The check has a cache of its own: neither Rustic's usual one, which
+	// hides damage, nor none, which reads every folder record on its own.
+	cache := ""
+	if len(all) > 1 && len(all[1]) > 6 && all[1][5] == "--cache-dir" {
+		cache = all[1][6]
+	}
+	if !strings.HasPrefix(cache, checkCacheRoot+"/diskyard-check-") {
+		t.Fatalf("the check's cache is %q: %q", cache, cmds)
+	}
+	if left := entries(t, checkCacheRoot); len(left) != 0 {
+		t.Fatalf("the check left its cache behind: %v", left)
+	}
 	wantCmds := []string{
 		"list indexpacks",
-		"check --no-cache --read-data --read-data-subset=1/10",
+		"check --cache-dir " + cache + " --read-data --read-data-subset=1/10",
 		"ls --json --long --recursive -- latest",
 		"snapshots --json",
 		"ls --json --long -- " + rusticTestID + ":/srv",

@@ -37,7 +37,8 @@ of the version it builds as the release notes.
 - **Program** can be changed for monitoring jobs too, and with
   `diskyard job program`, the API and MCP.
 - Rustic's check could pass over damage to the index and snapshot files of a
-  repository it had a good copy of in its cache. It now checks without it.
+  repository it had a good copy of in its cache. Each check now starts with an
+  empty cache of its own.
 - Rustic takes more exclude patterns: `?*`, `[^.]*`, `..` and several `**`.
 - A backup that holds file names that are not UTF-8 can be browsed and checked
   with Rustic.
