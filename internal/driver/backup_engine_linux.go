@@ -66,8 +66,9 @@ type engineRepo interface {
 	// an exclude pattern matches. It runs at low priority. Stopped midway,
 	// it leaves the repository usable by the next run. A source that could
 	// not be read in full is an error, and so is a folder that is not a
-	// repository yet: no engine makes one.
-	Backup(ctx context.Context, tag string, paths, exclude []string, logOut io.Writer) error
+	// repository yet: no engine makes one. added is what the snapshot added
+	// to the repository, as stored, nil when the program did not say.
+	Backup(ctx context.Context, tag string, paths, exclude []string, logOut io.Writer) (added *int64, err error)
 	// Forget removes the snapshots tagged tag that keep does not keep, and
 	// with prune the data that only they used. Snapshots without the tag
 	// are never removed, and with no retention none are. It runs at low
@@ -97,6 +98,10 @@ type engineRepo interface {
 	// reads that part of its data: "n/t" (group n of t), "x%" or a size
 	// such as "500M" (see validVerifySubset).
 	Check(ctx context.Context, subset string, logOut io.Writer) error
+	// Size is how much the repository holds, as far as the program can
+	// tell: never what the storage keeps of deleted files. It only reads
+	// and takes no lock.
+	Size(ctx context.Context) (domain.RepoSize, error)
 }
 
 // errNotInstalled is the error of an engine whose program is missing.

@@ -137,6 +137,29 @@ If another machine or your own scripts prune the repository, use restic for ever
 
 **Checks.** Rustic does not check what it restored. When a check restores a file, Diskyard compares it byte for byte with the backup. A check that reads a subset reads at least what restic would read: Rustic can only split the packs into numbered groups, so a percentage or a size becomes a group that holds at least that share of the packs, and at least one pack of file data. `100%`, `1/1` and a size of the whole repository read every pack, and so does any subset of a repository too small to split. The job log says which group was read and how many packs it holds.
 
+### Size and cost
+
+After each successful backup Diskyard measures the repository. The opened row of the job shows what is stored, what the last run added, about what it costs a month, when it was measured and how it grew. **Measure now** in the job's menu (admins) measures it at once. The size belongs to the repository: jobs that share one show the same size and cost, each with what its own last run added.
+
+How it is measured depends on the address:
+
+| Repository | Measured by | Old versions |
+| --- | --- | --- |
+| `s3:`, Backblaze B2's S3 endpoint included | listing every version of its files | counted; unknown when the server has no versions or refuses to list them to this key |
+| `b2:` | listing every version of its files | counted |
+| a folder on this machine | adding up its files | none |
+| anything else | asking restic (`stats --mode raw-data`) or Rustic (`repoinfo`) | unknown |
+
+**Old versions** are files that a prune deleted or replaced and that the provider still keeps, because the bucket has versioning, Object Lock or a lifecycle rule. The provider bills for them, and restic and Rustic cannot see them. On AWS, listing versions takes the permission `s3:ListBucketVersions`. Parts of unfinished uploads are not counted.
+
+Measuring only reads. It is done by `diskyardd`, with the credentials and the network access the backup has. A failure is a line in the run's log and never fails the backup; the end of a run waits for it at most 5 minutes. Listing takes one request for every 1000 files.
+
+**The cost** is an estimate: what is stored now and in old versions, less what is free, times the price. Set **Price per TB a month** and **Free (GB)** under **Storage login and price** when you edit the job. Sizes and prices count as providers do: 1 TB is 1000 GB, 1 GB is 1000³ bytes. For Backblaze B2 the list price of December 2026 is filled in ($6.95, 10 GB free); for other storage there is no cost until you set a price. The free allowance is taken off once per repository, while providers give it once per account: with several repositories in one account, leave it on one and set 0 on the others. Requests, downloads and minimum storage times are not counted.
+
+One size a day is kept, for two years; the chart shows the last one.
+
+When you add a backup job, the form shows the size of the share and its cost there, but only for a share that is a filesystem of its own (a ZFS dataset without others below it, or an ext4 or XFS disk). Other shares would have to be read in full to know.
+
 ### Cloud copy (rclone)
 
 **Copy a share to cloud storage (rclone)** copies a share to a remote set up under **Protection → Cloud storage** (S3, B2, SFTP, WebDAV and others).

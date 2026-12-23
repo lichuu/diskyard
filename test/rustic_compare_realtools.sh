@@ -12,7 +12,8 @@
 # what they name, as restic does), retention, pruning, stopped runs and
 # restic's locks, with restic checking and restoring after each. See
 # internal/driver/rustic_write_realtools_test.go. DISKYARD_TEST=<name> runs
-# one test.
+# one test, such as TestRealRepositorySize, which compares what a repository
+# is measured at with the files on the disk.
 #
 # Rustic and rclone are downloaded inside the container only, and checked
 # against the SHA-256 sums pinned here (Rustic's is the one its GitHub

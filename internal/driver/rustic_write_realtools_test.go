@@ -576,7 +576,7 @@ func sameExcludes(t *testing.T, rr realRepo, restic func(...string) string) {
 			r := openEngine(t, engine, rr)
 			tag := fmt.Sprintf("x%d-%s", i, engine)
 			var log bytes.Buffer
-			if err := r.Backup(ctx, tag, []string{src}, x, &log); err != nil {
+			if _, err := r.Backup(ctx, tag, []string{src}, x, &log); err != nil {
 				t.Fatalf("%q with %s: %v\n%s", x, engine, err, log.String())
 			}
 			snaps, err := r.Snapshots(ctx)
@@ -670,7 +670,7 @@ func ignoresNoGitRules(t *testing.T, rr realRepo) {
 		r := openEngine(t, engine, rr)
 		tag := "gitignore-" + engine
 		var log bytes.Buffer
-		if err := r.Backup(ctx, tag, []string{src}, nil, &log); err != nil {
+		if _, err := r.Backup(ctx, tag, []string{src}, nil, &log); err != nil {
 			t.Fatalf("%s: %v\n%s", engine, err, log.String())
 		}
 		snaps, err := r.Snapshots(ctx)

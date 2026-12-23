@@ -2,6 +2,7 @@ package driver
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -266,8 +267,15 @@ func (b *b2Bucket) locks(root string) lockLister {
 	}
 }
 
-// s3Bucket is a bucket and the key to it, for the one S3 request Diskyard
-// makes itself. The address has the bucket in its path, as Rustic uses it.
+// storageCallTimeout bounds one request to a storage provider, and
+// maxStorageAnswer what is read of the answer: a listing of a thousand
+// files is under a megabyte.
+var storageCallTimeout = 30 * time.Second
+
+const maxStorageAnswer = 8 << 20
+
+// s3Bucket is a bucket and the key to it, for the S3 requests Diskyard
+// makes itself: listings. The address has the bucket in its path, as Rustic uses it.
 type s3Bucket struct {
 	endpoint, bucket, region, keyID, key string
 }
@@ -315,7 +323,20 @@ func (b s3Bucket) locks(root string) lockLister {
 	}
 }
 
-// get sends a signed GET for the bucket with the query q.
+// s3Error is an answer other than 200.
+type s3Error struct {
+	bucket        string
+	status        int
+	code, message string
+	region        string // where the server says the bucket is
+}
+
+func (e *s3Error) Error() string {
+	return strings.TrimSpace(fmt.Sprintf("listing the S3 bucket %s: %d %s %s", e.bucket, e.status, e.code, e.message))
+}
+
+// get sends a signed GET for the bucket with the query q. It follows no
+// redirect: the server it leads to would get a signed request.
 func (b s3Bucket) get(ctx context.Context, q url.Values, now time.Time) ([]byte, error) {
 	// Signing wants a space as %20.
 	query := strings.ReplaceAll(q.Encode(), "+", "%20")
@@ -324,7 +345,7 @@ func (b s3Bucket) get(ctx context.Context, q url.Values, now time.Time) ([]byte,
 		return nil, err
 	}
 	b.sign(req, query, now)
-	client := &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+	client := &http.Client{Timeout: storageCallTimeout, CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
 	resp, err := client.Do(req)
@@ -336,14 +357,15 @@ func (b s3Bucket) get(ctx context.Context, q url.Values, now time.Time) ([]byte,
 		return nil, fmt.Errorf("listing the S3 bucket %s: %w", b.bucket, err)
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxStorageAnswer))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("listing the S3 bucket %s: %w", b.bucket, err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		var e struct{ Code, Message string }
+		var e struct{ Code, Message, Region string }
 		_ = xml.NewDecoder(bytes.NewReader(data)).Decode(&e)
-		return nil, fmt.Errorf("listing the S3 bucket %s: %d %s %s", b.bucket, resp.StatusCode, e.Code, strings.TrimSpace(e.Message))
+		return nil, &s3Error{bucket: b.bucket, status: resp.StatusCode, code: e.Code, message: strings.TrimSpace(e.Message),
+			region: cmp.Or(resp.Header.Get("X-Amz-Bucket-Region"), e.Region)}
 	}
 	return data, nil
 }

@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
-	"time"
 )
 
 // Rustic reads B2 through OpenDAL, which needs the bucket's ID besides
@@ -34,6 +33,16 @@ type b2Bucket struct {
 	name, keyID, key string
 }
 
+// b2Error is an answer other than 200.
+type b2Error struct {
+	status        int
+	code, message string
+}
+
+func (e *b2Error) Error() string {
+	return strings.TrimSpace(fmt.Sprintf("B2 answered %d %s %s", e.status, e.code, e.message))
+}
+
 func b2Call(ctx context.Context, method, u string, body any, auth func(*http.Request), out any) error {
 	var rd io.Reader
 	if body != nil {
@@ -48,7 +57,7 @@ func b2Call(ctx context.Context, method, u string, body any, auth func(*http.Req
 		return err
 	}
 	auth(req)
-	client := &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+	client := &http.Client{Timeout: storageCallTimeout, CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
 	resp, err := client.Do(req)
@@ -60,7 +69,7 @@ func b2Call(ctx context.Context, method, u string, body any, auth func(*http.Req
 		return err
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxStorageAnswer))
 	if err != nil {
 		return err
 	}
@@ -70,7 +79,7 @@ func b2Call(ctx context.Context, method, u string, body any, auth func(*http.Req
 			Message string `json:"message"`
 		}
 		_ = json.Unmarshal(data, &e)
-		return fmt.Errorf("B2 answered %d %s %s", resp.StatusCode, e.Code, strings.TrimSpace(e.Message))
+		return &b2Error{status: resp.StatusCode, code: e.Code, message: strings.TrimSpace(e.Message)}
 	}
 	return json.Unmarshal(data, out)
 }

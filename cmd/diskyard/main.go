@@ -655,6 +655,9 @@ func seedDevState(ctx context.Context, st *store.Store, host driver.Host, pw str
 			ID: "job-backup-docs", Name: "Nightly Restic Backup (documents)", Kind: "backup.restic",
 			Schedule: "30 2 * * *", Enabled: true, Spec: json.RawMessage(`{"repo":"s3:backups.example.com/nas","paths":["/srv/documents"],"keepDaily":7,"keepWeekly":4}`),
 		})
+		if err := seedDevUsage(ctx, st, "job-backup-docs", "s3:backups.example.com/nas"); err != nil {
+			return err
+		}
 		_ = st.UpsertJob(ctx, domain.Job{
 			ID: "job-mirror-media", Name: "Offsite Cloud Mirror (media)", Kind: "mirror.rclone",
 			Schedule: "0 3 * * 6", Enabled: true, Spec: json.RawMessage(`{"shareName":"media","remoteName":"b2-offsite","destPath":"media","maxDelete":50}`),
@@ -669,6 +672,31 @@ func seedDevState(ctx context.Context, st *store.Store, host driver.Host, pw str
 		})
 	}
 	return nil
+}
+
+// seedDevUsage gives the demo's backup a month of nightly measurements, up
+// to what the demo host measures, and a price.
+func seedDevUsage(ctx context.Context, st *store.Store, jobID, repo string) error {
+	now := time.Now()
+	const days = 30
+	for d := days; d >= 1; d-- {
+		// About 400 MB a night, and old versions that go once a week.
+		old := int64(15_000_000_000) - int64(d%7)*450_000_000
+		size := domain.RepoSize{CurrentBytes: 136_400_000_000 - int64(d)*412_000_000, OldBytes: &old, Method: domain.RepoMeasuredS3Versions}
+		if err := st.SaveRepoSize(ctx, repo, size, now.Add(-time.Duration(d)*24*time.Hour)); err != nil {
+			return err
+		}
+	}
+	old := int64(15_000_000_000)
+	at := now.Add(-3 * time.Hour)
+	if err := st.SaveRepoSize(ctx, repo, domain.RepoSize{CurrentBytes: 136_400_000_000, OldBytes: &old, Method: domain.RepoMeasuredS3Versions}, at); err != nil {
+		return err
+	}
+	if err := st.SaveBackupAdded(ctx, jobID, repo, 412_000_000, at); err != nil {
+		return err
+	}
+	perTB := 6.95
+	return st.SetRepoPrice(ctx, repo, domain.RepoPrice{PerTB: &perTB, FreeGB: 10})
 }
 
 func printJSON(v any) error {

@@ -28,6 +28,7 @@ func (s *Server) registerProtectionRPCs(mux *http.ServeMux) {
 	mux.HandleFunc("POST /rpc/backup/run", s.handleRunBackup)
 	mux.HandleFunc("POST /rpc/backup/engines", s.handleBackupEngines)
 	mux.HandleFunc("POST /rpc/backup/snapshots", s.handleListBackupSnapshots)
+	mux.HandleFunc("POST /rpc/backup/measure", s.handleMeasureRepository)
 	mux.HandleFunc("POST /rpc/backup/restore", s.handleRestoreBackup)
 	mux.HandleFunc("POST /rpc/backup/verify", s.handleVerifyBackup)
 	mux.HandleFunc("POST /rpc/backup/watch", s.handleWatchExternalBackup)
@@ -246,6 +247,21 @@ func (s *Server) handleListBackupSnapshots(w http.ResponseWriter, r *http.Reques
 	writeRPCResp(w, res, err)
 }
 
+// handleMeasureRepository only reads, with the credentials it is sent, so it
+// does not wait for a backup of the same repository.
+func (s *Server) handleMeasureRepository(w http.ResponseWriter, r *http.Request) {
+	var req backupRepoReq
+	if !decodeReq(w, r, &req) {
+		return
+	}
+	if err := s.checkBackupRepoPolicy("restic", req.Repo); err != nil {
+		writeRPCErr(w, http.StatusForbidden, err)
+		return
+	}
+	res, err := s.Host.MeasureRepository(r.Context(), req.Repo, req.Creds, req.Engine)
+	writeRPCResp(w, res, err)
+}
+
 func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request) {
 	var req backupRestoreReq
 	if !decodeReq(w, r, &req) {
@@ -438,6 +454,14 @@ func (c *Client) ListBackupSnapshots(ctx context.Context, repo string, creds dom
 	var out []domain.BackupSnapshot
 	return out, c.call(ctx, "/rpc/backup/snapshots", backupRepoReq{Repo: repo, Creds: creds, Engine: engine}, &out)
 }
+
+func (c *Client) MeasureRepository(ctx context.Context, repo string, creds domain.RepoCredentials, engine string) (domain.RepoSize, error) {
+	var out domain.RepoSize
+	return out, c.call(ctx, "/rpc/backup/measure", backupRepoReq{Repo: repo, Creds: creds, Engine: engine}, &out)
+}
+
+// OwnFilesystemUsed asks the kernel here: it takes no privilege.
+func (c *Client) OwnFilesystemUsed(path string) int64 { return driver.OwnFilesystemUsed(path) }
 
 func (c *Client) RestoreBackup(ctx context.Context, req domain.BackupRestoreRequest, creds domain.RepoCredentials, logOut io.Writer) (string, error) {
 	var out runSummaryResp

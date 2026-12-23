@@ -150,29 +150,38 @@ func rusticAddress(repo string, env map[string]string) (rusticAddr, error) {
 	return rusticAddr{}, fmt.Errorf("rustic takes local, rclone, S3 and B2 repositories; use restic for this %s repository", backend)
 }
 
-func rusticS3(repo string, env map[string]string) (rusticAddr, error) {
+// s3Address reads s3:[http[s]://]host[:port]/bucket[/folder]: the server's
+// URL, the bucket and the repository's folder in it as rusticRoot gives it.
+func s3Address(repo string) (endpoint, bucket, root string, err error) {
 	rest := strings.TrimPrefix(repo, "s3:")
 	if !strings.HasPrefix(rest, "http://") && !strings.HasPrefix(rest, "https://") {
 		rest = "https://" + rest
 	}
+	bad := errors.New("give it as s3:[https://]host/bucket[/folder]")
 	u, err := url.Parse(rest)
-	bad := fmt.Errorf("rustic cannot use S3 repository %q: give it as s3:[https://]host/bucket[/folder]", repo)
 	if err != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" || !rusticS3HostRe.MatchString(u.Host) {
-		return rusticAddr{}, bad
+		return "", "", "", bad
 	}
 	bucket, prefix, _ := strings.Cut(strings.Trim(u.Path, "/"), "/")
 	if !rusticBucketRe.MatchString(bucket) {
-		return rusticAddr{}, bad
+		return "", "", "", bad
 	}
-	root, err := rusticRoot(prefix)
+	if root, err = rusticRoot(prefix); err != nil {
+		return "", "", "", bad
+	}
+	return u.Scheme + "://" + u.Host, bucket, root, nil
+}
+
+func rusticS3(repo string, env map[string]string) (rusticAddr, error) {
+	endpoint, bucket, root, err := s3Address(repo)
 	if err != nil {
-		return rusticAddr{}, bad
+		return rusticAddr{}, fmt.Errorf("rustic cannot use S3 repository %q: %w", repo, err)
 	}
 	region := env["AWS_DEFAULT_REGION"]
 	if region == "" {
 		region = "us-east-1"
 	}
-	s3 := s3Bucket{endpoint: u.Scheme + "://" + u.Host, bucket: bucket, region: region, keyID: env["AWS_ACCESS_KEY_ID"], key: env["AWS_SECRET_ACCESS_KEY"]}
+	s3 := s3Bucket{endpoint: endpoint, bucket: bucket, region: region, keyID: env["AWS_ACCESS_KEY_ID"], key: env["AWS_SECRET_ACCESS_KEY"]}
 	return rusticAddr{repository: "opendal:s3", locks: s3.locks(root), env: []string{
 		"OPENDAL_ENDPOINT=" + s3.endpoint,
 		"OPENDAL_BUCKET=" + bucket,
@@ -190,11 +199,20 @@ func rusticS3(repo string, env map[string]string) (rusticAddr, error) {
 	}}, nil
 }
 
-func rusticB2(repo string, env map[string]string) (rusticAddr, error) {
+// b2Address reads b2:bucket[:folder].
+func b2Address(repo string) (bucket, root string, err error) {
 	bucket, prefix, _ := strings.Cut(strings.TrimPrefix(repo, "b2:"), ":")
-	root, err := rusticRoot(prefix)
+	root, err = rusticRoot(prefix)
 	if err != nil || !rusticB2BucketRe.MatchString(bucket) {
-		return rusticAddr{}, fmt.Errorf("rustic cannot use B2 repository %q: give it as b2:bucket[:folder]", repo)
+		return "", "", errors.New("give it as b2:bucket[:folder]")
+	}
+	return bucket, root, nil
+}
+
+func rusticB2(repo string, env map[string]string) (rusticAddr, error) {
+	bucket, root, err := b2Address(repo)
+	if err != nil {
+		return rusticAddr{}, fmt.Errorf("rustic cannot use B2 repository %q: %w", repo, err)
 	}
 	b := &b2Bucket{name: bucket, keyID: env["B2_ACCOUNT_ID"], key: env["B2_ACCOUNT_KEY"]}
 	return rusticAddr{repository: "opendal:b2", b2: b, locks: b.locks(root), env: []string{
@@ -340,6 +358,35 @@ func (r *rusticRepo) run(ctx context.Context, what string, args ...string) ([]by
 		return nil, errors.New(r.sess.mask(rusticFailure("rustic "+what, err, string(stderr.keep.Bytes())).Error()))
 	}
 	return stdout.Bytes(), nil
+}
+
+// Size is the files in the repository. Rustic lists them without opening
+// it.
+func (r *rusticRepo) Size(ctx context.Context) (domain.RepoSize, error) {
+	out, err := r.run(ctx, "repoinfo", "repoinfo", "--only-files", "--json")
+	if err != nil {
+		return domain.RepoSize{}, err
+	}
+	return parseRusticRepoSize(out)
+}
+
+// parseRusticRepoSize reads `rustic repoinfo --only-files --json`.
+func parseRusticRepoSize(out []byte) (domain.RepoSize, error) {
+	var info struct {
+		Files struct {
+			Repo []struct {
+				Size int64 `json:"size"`
+			} `json:"repo"`
+		} `json:"files"`
+	}
+	if err := json.Unmarshal(out, &info); err != nil || len(info.Files.Repo) == 0 {
+		return domain.RepoSize{}, errors.New("rustic repoinfo did not give the repository's size")
+	}
+	size := domain.RepoSize{Method: domain.RepoMeasuredRustic}
+	for _, f := range info.Files.Repo {
+		size.CurrentBytes += f.Size
+	}
+	return size, nil
 }
 
 func (r *rusticRepo) Snapshots(ctx context.Context) ([]domain.BackupSnapshot, error) {

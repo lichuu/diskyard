@@ -41,6 +41,9 @@ type BackupResult struct {
 	// BackupRequest. A job keeps what its last run says; restic
 	// always says no.
 	PruneChecked bool `json:"rusticPruneOK,omitempty"`
+	// AddedBytes is what the backup added to the repository, as stored;
+	// nil when the program did not say.
+	AddedBytes *int64 `json:"addedBytes,omitempty"`
 }
 
 const (

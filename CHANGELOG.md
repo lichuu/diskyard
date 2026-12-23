@@ -21,6 +21,12 @@ of the version it builds as the release notes.
 - The line under a backup job's name is short: a few folders, how many more,
   and the provider or host they go to. The opened row lists every folder, the
   repository's address and the program.
+- The opened row of a backup job shows how big its repository is, how it grew
+  and about what it costs a month. On S3 and Backblaze B2 it includes the old
+  versions that the provider keeps, and bills, after a prune. Repositories are
+  measured after each backup, or with **Measure now**. The price is filled in
+  for Backblaze B2 and can be set for any other storage. Also in the API, MCP
+  and `diskyard backup size`, `measure` and `price`.
 - The diskyard name and icon at the top of the sidebar lead to the Overview.
 
 ## 2.2.0

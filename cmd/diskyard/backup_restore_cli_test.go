@@ -70,6 +70,26 @@ func TestBackupRestoreCommands(t *testing.T) {
 		t.Fatalf("restic is not the default: %q", got)
 	}
 
+	// A measurement asked for here is waited for, and a price gives a cost.
+	if out, err := runRootCmd(t, newRoot(), "backup", "size"); err != nil || !strings.Contains(out, "never") {
+		t.Fatalf("backup size: %q %v", out, err)
+	}
+	if out, err := runRootCmd(t, newRoot(), "backup", "measure", "Docs"); err != nil || !strings.Contains(out, "136.4 GB") {
+		t.Fatalf("backup measure: %q %v", out, err)
+	}
+	if out, err := runRootCmd(t, newRoot(), "backup", "price", "Docs", "--per-tb", "10"); err != nil || !strings.Contains(out, "about $1.36 a month") {
+		t.Fatalf("backup price: %q %v", out, err)
+	}
+	if out, err := runRootCmd(t, newRoot(), "backup", "size", "Docs", "--json"); err != nil || !strings.Contains(out, `"pricePerTB": 10`) {
+		t.Fatalf("backup size --json: %q %v", out, err)
+	}
+	if out, err := runRootCmd(t, newRoot(), "backup", "price", "Docs", "--none"); err != nil || strings.Contains(out, "$") {
+		t.Fatalf("backup price --none: %q %v", out, err)
+	}
+	if _, err := runRootCmd(t, newRoot(), "backup", "price", "Docs"); err == nil {
+		t.Fatal("backup price without a price was accepted")
+	}
+
 	// --engine rustic reaches the host for each of them.
 	host.reset()
 	for _, args := range [][]string{

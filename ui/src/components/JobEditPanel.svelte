@@ -30,6 +30,7 @@
   type Pool = components['schemas']['Pool'];
   type CloudRemote = components['schemas']['CloudRemote'];
   type CredentialStatus = components['schemas']['CredentialStatus'];
+  type RepoPrice = components['schemas']['RepoPrice'];
   type SchedulePreview = components['schemas']['SchedulePreview'];
 
   let {
@@ -74,6 +75,10 @@
   let credLoadedKey = $state('');
   let credLoading = $state(false);
   let credErr = $state('');
+  // What the repository's storage costs, as loaded and as typed.
+  let savedPrice = $state<RepoPrice | null>(null);
+  let pricePerTB = $state<number | null>(null);
+  let priceFreeGB = $state<number | null>(null);
 
   // SSH pull tools state
   let pullScanTarget = $state('');
@@ -107,6 +112,14 @@
     return null;
   });
 
+  let hasPrice = $derived(draft.kind === 'backup.restic' && credBackend !== 'local');
+
+  function setPrice(p: RepoPrice | null) {
+    savedPrice = p;
+    pricePerTB = p?.pricePerTB ?? null;
+    priceFreeGB = p?.pricePerTB === undefined ? null : p.freeGB;
+  }
+
   // Credentials typed for one repository must never follow a destination edit.
   let repoKey = $derived(currentRepoInfo ? JSON.stringify([currentRepoInfo.tool, currentRepoInfo.repo]) : '');
   let requestNumber = 0;
@@ -120,6 +133,7 @@
       credBackend = '';
       credPasswordSet = false;
       credErr = '';
+      setPrice(null);
       draft.repoCredValues = {};
       draft.repoCredClear = {};
     });
@@ -257,6 +271,7 @@
       credBackend = res.data.backend || '';
       credPasswordSet = Boolean(res.data.passwordSet);
       credFields = res.data.fields ?? [];
+      setPrice(res.data.price ?? null);
       credLoadedKey = key;
     }
   }
@@ -361,6 +376,19 @@
     }
 
     saving = true;
+    if (savedPrice && hasPrice && currentRepoInfo) {
+      const next = pricePerTB === null ? { freeGB: 0 } : { pricePerTB, freeGB: priceFreeGB ?? 0 };
+      if (next.pricePerTB !== savedPrice.pricePerTB || next.freeGB !== savedPrice.freeGB) {
+        const set = await api.PUT('/api/v1/backups/price', { body: { repo: currentRepoInfo.repo, ...next } });
+        if (set.error) {
+          saving = false;
+          formErr = apiErr(set.error);
+          toast.err(formErr);
+          return;
+        }
+        savedPrice = next;
+      }
+    }
     const res = await api.PUT('/api/v1/jobs/{id}', {
       params: { path: { id: job.id } },
       body: built.body,
@@ -976,7 +1004,7 @@
 
       {#if currentRepoInfo}
         <details class="reveal">
-          <summary>Storage login{credBackend ? `, ${credBackend}` : ''}</summary>
+          <summary>Storage login{hasPrice ? ' and price' : ''}{credBackend ? `, ${credBackend}` : ''}</summary>
           <div class="stack sub">
             {#if credLoadedKey !== repoKey}
               <div>
@@ -1057,6 +1085,16 @@
                   <span class="muted small"><code>{f.key}</code></span>
                 </div>
               {/each}
+            {/if}
+            {#if hasPrice && savedPrice}
+              <div class="grid-2">
+                <label class="field">Price per TB a month ($)
+                  <input type="number" bind:value={pricePerTB} min="0" max="100000" step="any" />
+                </label>
+                <label class="field">Free (GB)
+                  <input type="number" bind:value={priceFreeGB} min="0" step="any" disabled={pricePerTB === null} />
+                </label>
+              </div>
             {/if}
           </div>
         </details>

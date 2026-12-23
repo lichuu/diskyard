@@ -50,7 +50,8 @@ func (h *LinuxHost) RunBackup(ctx context.Context, req domain.BackupRequest, log
 	if err := r.ReadyToWrite(ctx, logOut); err != nil {
 		return fail(err)
 	}
-	if err := r.Backup(ctx, tag, req.Paths, req.Exclude, logOut); err != nil {
+	added, err := r.Backup(ctx, tag, req.Paths, req.Exclude, logOut)
+	if err != nil {
 		return fail(err)
 	}
 	// Retention is scoped to THIS job's tag, so snapshots of other jobs or tools are never deleted.
@@ -71,7 +72,7 @@ func (h *LinuxHost) RunBackup(ctx context.Context, req domain.BackupRequest, log
 		note = ". " + f.Note
 	}
 	return domain.BackupResult{
-		Engine: domain.BackupEngineName(req.Engine), Pruned: f.Pruned, PruneChecked: f.Checked,
+		Engine: domain.BackupEngineName(req.Engine), Pruned: f.Pruned, PruneChecked: f.Checked, AddedBytes: added,
 		Summary: fmt.Sprintf("Backed up %d path(s) to %s%s (tag %s)%s", len(req.Paths), r.Mask(req.Repo), with, tag, note),
 	}, nil
 }

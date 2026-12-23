@@ -126,6 +126,14 @@ type Host interface {
 	// BackupEngines names the installed programs that can make a backup
 	// (domain.BackupEngine*).
 	BackupEngines(ctx context.Context) ([]string, error)
+	// MeasureRepository is how much storage a restic repository takes, with
+	// the old versions the provider keeps where it can tell. It only reads.
+	// engine is the program asked when the storage cannot be.
+	MeasureRepository(ctx context.Context, repo string, creds domain.RepoCredentials, engine string) (domain.RepoSize, error)
+	// OwnFilesystemUsed is how much path holds when it is a filesystem of
+	// its own (a mounted disk, a ZFS dataset), which the kernel knows
+	// without reading the disks; 0 when it is not or cannot tell.
+	OwnFilesystemUsed(path string) int64
 	// ListBackupSnapshots and ListBackupFiles read the repository with
 	// engine (domain.BackupEngine*, "" for restic); a restore names its
 	// engine in the request.

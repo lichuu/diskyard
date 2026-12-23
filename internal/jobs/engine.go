@@ -32,6 +32,7 @@ type Engine struct {
 	host    driver.Host // nil in a process that only edits jobs
 	drivers map[string]Driver
 	onEvent func(topic string)
+	meter   *repoMeter
 
 	mu       sync.Mutex
 	cron     *cron.Cron
@@ -64,12 +65,13 @@ func NewEngine(st *store.Store, host driver.Host, onEvent func(topic string)) *E
 		running: make(map[string]context.CancelCauseFunc),
 		live:    make(map[string]*liveLog),
 	}
+	e.meter = newRepoMeter(st, host)
 	e.Register(&recyclePruneDriver{store: st, host: host})
 	locks := &storageLocks{}
 	e.Register(&scrubDriver{host: host, locks: locks})
 	e.Register(&snapraidSyncDriver{host: host, locks: locks})
 	e.Register(&snapshotDriver{store: st, host: host})
-	e.Register(&backupDriver{store: st, host: host})
+	e.Register(&backupDriver{store: st, host: host, meter: e.meter})
 	e.Register(&cloudMirrorDriver{store: st, host: host})
 	e.Register(&replicationDriver{store: st, host: host})
 	e.Register(&backupWatchDriver{store: st, host: host})
@@ -157,6 +159,7 @@ func (e *Engine) Stop() {
 	for _, fn := range cancels {
 		fn(errShutdown)
 	}
+	e.meter.stop()
 	done := make(chan struct{})
 	go func() {
 		e.runs.Wait()

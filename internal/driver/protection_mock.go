@@ -305,7 +305,42 @@ func (m *MockHost) RunBackup(_ context.Context, req domain.BackupRequest, logOut
 	return domain.BackupResult{
 		Summary: fmt.Sprintf("Saved %s snapshot %s (tag %s)", engine, id, tag),
 		Engine:  engine, Pruned: keepDaily > 0 && !req.SkipPrune, PruneChecked: engine == domain.BackupEngineRustic && (keepDaily > 0 && !req.SkipPrune || req.PruneChecked),
+		AddedBytes: &mockAddedBytes,
 	}, nil
+}
+
+var mockAddedBytes = int64(412_000_000)
+
+// MeasureRepository: a repository that has grown for a month, with old
+// versions where a provider keeps them.
+func (m *MockHost) MeasureRepository(_ context.Context, repo string, creds domain.RepoCredentials, engine string) (domain.RepoSize, error) {
+	if err := domain.ValidateRepoCredentials("restic", repo, creds.Env); err != nil {
+		return domain.RepoSize{}, err
+	}
+	if err := domain.ValidateBackupEngine(engine); err != nil {
+		return domain.RepoSize{}, err
+	}
+	size := domain.RepoSize{CurrentBytes: 136_400_000_000}
+	old := int64(15_000_000_000)
+	switch domain.RepoBackend("restic", repo) {
+	case "s3":
+		size.OldBytes, size.Method = &old, domain.RepoMeasuredS3Versions
+	case "b2":
+		size.OldBytes, size.Method = &old, domain.RepoMeasuredB2Versions
+	case "local":
+		old = 0
+		size.OldBytes, size.Method = &old, domain.RepoMeasuredFiles
+	default:
+		size.Method = domain.BackupEngineName(engine)
+	}
+	return size, nil
+}
+
+func (m *MockHost) OwnFilesystemUsed(path string) int64 {
+	if path == "/srv/media" {
+		return 4_200_000_000_000
+	}
+	return 0
 }
 
 func (m *MockHost) ListBackupSnapshots(_ context.Context, repo string, creds domain.RepoCredentials, engine string) ([]domain.BackupSnapshot, error) {

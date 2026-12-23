@@ -150,6 +150,7 @@ func (s *Server) buildRouter() {
 	s.registerPlacementRuleOps(api)
 	s.registerJobOps(api)
 	s.registerJobEditOps(api)
+	s.registerBackupUsageOps(api)
 	s.registerCloudRemoteOps(api)
 	s.registerSystemOps(api)
 	s.registerFeatureOps(api)

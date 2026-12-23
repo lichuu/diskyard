@@ -190,6 +190,9 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := s.migrateDiskAcknowledgements(ctx); err != nil {
 		return err
 	}
+	if err := s.migrateBackupUsage(ctx); err != nil {
+		return err
+	}
 	if err := s.ensureAlertSchema(ctx); err != nil {
 		return err
 	}
@@ -692,6 +695,9 @@ func (s *Store) DeleteJob(ctx context.Context, id string) error {
 		return ErrNotFound
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM config WHERE key = ?`, metaKeyPrefix+jobContentFlag(id)); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM backup_added WHERE job_id = ?`, id); err != nil {
 		return err
 	}
 	return tx.Commit()

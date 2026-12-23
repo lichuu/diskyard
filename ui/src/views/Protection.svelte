@@ -55,6 +55,9 @@
   import { setNoBackup } from '../lib/noBackup.svelte';
   import { confirmAction, toast, uiState } from '../lib/ui.svelte';
   import { clearDirty, confirmDiscard, trackDirty } from '../lib/dirty.svelte';
+  import { GROWTH_RANGE, costWords, fmtDecimal, growthReadings, usageFacts, withUsage } from '../lib/backupSize';
+  import { usagePoints, usageWords } from '../lib/usage';
+  import UsageChart from '../components/UsageChart.svelte';
   import { keepWords, parseExcludeLines, parsePathLines, type BackupProgram as BackupProgramName } from '../lib/jobEdit';
   import BackupProgram from '../components/BackupProgram.svelte';
   import JobEditPanel from '../components/JobEditPanel.svelte';
@@ -69,6 +72,7 @@
 
   type Job = components['schemas']['Job'];
   type JobRun = components['schemas']['JobRun'];
+  type RepoUsage = components['schemas']['RepoUsage'];
   type Share = components['schemas']['Share'];
   type Pool = components['schemas']['Pool'];
   type Snapshot = components['schemas']['Snapshot'];
@@ -180,6 +184,8 @@
   // server chooses again when it saves the job.
   let jProgram = $state<BackupProgramName | ''>('');
   let jProgramPicked = $state(false);
+  // What the chosen share holds and would cost there, where that is known.
+  let jShareSize = $state('');
   // The repository whose password the server already has.
   let jSavedRepo = $state('');
   const jPasswordSaved = $derived(jSavedRepo !== '' && jSavedRepo === jBackupRepo.trim());
@@ -190,6 +196,7 @@
     const exclude = kind === 'backup.restic' ? parseExcludeLines(jExcludeText).patterns : [];
     const picked = jProgramPicked;
     if (!picked) jProgram = '';
+    jShareSize = '';
     if (!repo || (kind !== 'backup.restic' && kind !== 'backup.verify')) return;
     let stale = false;
     const timer = setTimeout(async () => {
@@ -198,6 +205,8 @@
       });
       if (stale) return;
       jSavedRepo = res.data?.passwordSet ? repo : '';
+      const { shareBytes, shareMonthlyCost: cost } = res.data ?? {};
+      jShareSize = shareBytes ? `${fmtDecimal(shareBytes)}${cost === undefined ? '' : `, ${costWords(cost)}`}` : '';
       if (picked) return;
       jProgram = (kind === 'backup.verify' ? res.data?.verifyEngine : res.data?.backupEngine) ?? '';
     }, 250);
@@ -961,8 +970,36 @@
     }
     if (main !== 'history') acts.push({ id: 'history', label: 'History' });
     if (!isReadOnly && job.kind === 'backup.restic') acts.push({ id: 'restore', label: 'Restore' });
+    if (!isReadOnly && job.kind === 'backup.restic' && !repoUsage[job.id]?.measuring) acts.push({ id: 'measure', label: 'Measure now' });
     if (!isReadOnly) acts.push({ id: 'delete', label: 'Delete', danger: true });
     return acts;
+  }
+
+  // The size and cost of the repositories of opened backup jobs, by job ID;
+  // read again whenever the jobs are.
+  let repoUsage = $state<Record<string, RepoUsage | undefined>>({});
+
+  async function loadUsage(id: string) {
+    const res = await api.GET('/api/v1/jobs/{id}/usage', { params: { path: { id } } });
+    if (res.data) repoUsage[id] = res.data;
+  }
+
+  $effect(() => {
+    for (const j of jobs) if (j.kind === 'backup.restic' && openJobs[j.id]) untrack(() => void loadUsage(j.id));
+  });
+
+  async function measureRepo(job: Job) {
+    openJobs[job.id] = true;
+    const res = await api.POST('/api/v1/jobs/{id}/usage/measure', { params: { path: { id: job.id } } });
+    if (res.error) toast.err(apiErr(res.error));
+    else repoUsage[job.id] = res.data;
+  }
+
+  function growth(u: RepoUsage | undefined) {
+    const t1 = Math.floor(now / 1000);
+    const points = usagePoints({ bytes: growthReadings(u), sizeBytes: 0, bucket: GROWTH_RANGE.bucket, since: t1 - GROWTH_RANGE.seconds, now: t1 });
+    if (points.length < 2) return null;
+    return { points, t0: points[0].from, t1, now: t1, bucket: GROWTH_RANGE.bucket, words: usageWords(points, 0, null, GROWTH_RANGE, t1, fmtDecimal) };
   }
 
   function doJobAction(id: string, job: Job, run: JobRun | undefined) {
@@ -976,6 +1013,7 @@
       case 'edit': void openEditJob(job); break;
       case 'history': openJobHistory(job); break;
       case 'restore': openRestore(job); break;
+      case 'measure': void measureRepo(job); break;
       case 'delete': void deleteJob(job); break;
     }
   }
@@ -1299,6 +1337,7 @@
               <label class="field">Where the backup goes
                 <input type="text" bind:value={jBackupRepo} placeholder="s3:https://... or /mnt/backup-repo" required />
               </label>
+              {#if jShareSize}<p class="small flat">{jShare}: {jShareSize}</p>{/if}
               <label class="field">Backup password (saved encrypted)
                 <input type="password" bind:value={jBackupPassword} placeholder={jPasswordSaved ? 'Saved' : ''} autocomplete="new-password" />
               </label>
@@ -1668,8 +1707,10 @@
                 {#if open}
                   <div class="row-detail">
                     {#if factsOpen}
+                      {@const usage = j.kind === 'backup.restic' ? repoUsage[j.id] : undefined}
+                      {@const grown = growth(usage)}
                       <dl class="kv" id="job-{j.id}-facts">
-                        {#each jobFacts(j.kind, j.spec, shares) as fact (fact.label)}
+                        {#each withUsage(jobFacts(j.kind, j.spec, shares), usageFacts(usage, j.id, (t) => ago(t, now))) as fact (fact.label)}
                           <dt>{fact.label}</dt>
                           <dd>{#each fact.values as value, i (i)}<div>{#if fact.code}<code>{value}</code>{:else}{value}{/if}</div>{/each}</dd>
                         {/each}
@@ -1677,7 +1718,14 @@
                         <dt>ID</dt><dd><code>{j.id}</code></dd>
                         <dt>Schedule</dt><dd><code>{j.schedule || 'none'}</code></dd>
                         {#if displayRun?.summary}<dt>Last run</dt><dd>{displayRun.summary}</dd>{/if}
+                        {#if grown}
+                          <dt>Growth</dt>
+                          <dd class="growth"><UsageChart {...grown} size={0} decimal joined verb="stored" label="Bytes stored in the repository of {j.name}" /></dd>
+                        {/if}
                       </dl>
+                      {#if usage?.error && !usage.measuring}
+                        <div class="notice bad">The repository could not be measured: {usage.error}</div>
+                      {/if}
                     {/if}
                     {#if editingJobId === j.id}
                       <JobEditPanel
@@ -2010,6 +2058,8 @@
   p { margin: 0; }
   .notice { margin: 0 0 14px; }
   .stack .notice { margin: 0; }
+  /* The chart takes the width of both columns, under its name. */
+  .growth { grid-column: 1 / -1; }
   .line { overflow-wrap: anywhere; }
   .pills .badge { white-space: nowrap; }
   /* On a phone the state goes under the name, which leaves the buttons their place beside it. */

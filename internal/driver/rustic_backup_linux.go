@@ -187,17 +187,17 @@ func rusticSources(paths []string, logOut io.Writer) ([]string, error) {
 	return out, nil
 }
 
-func (r *rusticRepo) Backup(ctx context.Context, tag string, paths, exclude []string, logOut io.Writer) error {
+func (r *rusticRepo) Backup(ctx context.Context, tag string, paths, exclude []string, logOut io.Writer) (*int64, error) {
 	sources, err := rusticSources(paths, logOut)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := domain.ValidateRusticExcludes(exclude, sources); err != nil {
-		return err
+		return nil, err
 	}
 	globs, err := domain.RusticExcludeGlobs(exclude)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// The scan is only for a progress bar.
 	args := []string{"backup", "--no-scan", "--json", "--tag", tag}
@@ -208,7 +208,7 @@ func (r *rusticRepo) Backup(ctx context.Context, tag string, paths, exclude []st
 	_, _ = fmt.Fprintln(logOut, "Starting Rustic backup")
 	out, log, err := r.write(ctx, "backup", logOut, args...)
 	if err != nil && ctx.Err() != nil {
-		return err
+		return nil, err
 	}
 	sn, ok := savedRusticSnapshot(out)
 	if ok {
@@ -217,16 +217,16 @@ func (r *rusticRepo) Backup(ctx context.Context, tag string, paths, exclude []st
 	switch {
 	case err != nil && ok:
 		// Like restic's exit status 3.
-		return fmt.Errorf("the backup is incomplete: snapshot %s was saved, but some files could not be read: %w", sn.ID[:8], err)
+		return nil, fmt.Errorf("the backup is incomplete: snapshot %s was saved, but some files could not be read: %w", sn.ID[:8], err)
 	case err != nil:
-		return err
+		return nil, err
 	case !ok:
 		// Status 0 is no proof: only a snapshot is.
-		return errors.New("rustic backup ended without saving a snapshot")
+		return nil, errors.New("rustic backup ended without saving a snapshot")
 	case sn.Summary.ErrorCount > 0 || log.unread > 0:
-		return fmt.Errorf("the backup is incomplete: snapshot %s was saved, but %d item(s) could not be read in full (see the log)", sn.ID[:8], max(sn.Summary.ErrorCount, log.unread))
+		return nil, fmt.Errorf("the backup is incomplete: snapshot %s was saved, but %d item(s) could not be read in full (see the log)", sn.ID[:8], max(sn.Summary.ErrorCount, log.unread))
 	}
-	return nil
+	return &sn.Summary.AddedPacked, nil
 }
 
 // rusticSaved is the snapshot `rustic backup --json` prints.

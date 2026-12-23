@@ -290,16 +290,6 @@ func (e runEvidence) at() string {
 	return jobRunTimestamp(*e.run)
 }
 
-// normalizeRepo compares repositories the way a user would: surrounding
-// space and a trailing slash do not make a different repository.
-func normalizeRepo(repo string) string {
-	r := strings.TrimSpace(repo)
-	if len(r) > 1 {
-		r = strings.TrimRight(r, "/")
-	}
-	return r
-}
-
 func parseRunTime(v string) (time.Time, bool) {
 	if v == "" {
 		return time.Time{}, false
@@ -436,7 +426,7 @@ func parseBackupJobs(jobsList []domain.Job) (restic, watch, verify []parsedBacku
 		if json.Unmarshal(j.Spec, &spec) != nil {
 			continue
 		}
-		pj := parsedBackupJob{job: j, tool: spec.Tool, repo: normalizeRepo(spec.Repo)}
+		pj := parsedBackupJob{job: j, tool: spec.Tool, repo: domain.NormalizeRepo(spec.Repo)}
 		switch j.Kind {
 		case "backup.restic":
 			pj.shareID, pj.paths, pj.settings = spec.ShareID, spec.Paths, spec.Settings

@@ -138,20 +138,23 @@ export function usageRuns(pts: readonly UsagePoint[], bucket: number): UsagePoin
 }
 
 const UNITS = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'];
+const DECIMAL_UNITS = ['B', 'kB', 'MB', 'GB', 'TB', 'PB'];
 
-function byteUnit(v: number): { size: number; name: string } {
+function byteUnit(v: number, decimal = false): { size: number; name: string } {
+  const base = decimal ? 1000 : 1024;
+  const names = decimal ? DECIMAL_UNITS : UNITS;
   let i = 0;
-  while (v >= 1024 && i < UNITS.length - 1) {
-    v /= 1024;
+  while (v >= base && i < names.length - 1) {
+    v /= base;
     i++;
   }
-  return { size: 1024 ** i, name: UNITS[i] };
+  return { size: base ** i, name: names[i] };
 }
 
 /** Three figures, for a read-out: 5.12 TiB, 47.3 GiB, 468 GiB. */
-export function fmtUsed(bytes: number): string {
+export function fmtUsed(bytes: number, decimal = false): string {
   if (!(bytes > 0)) return '0 B';
-  const u = byteUnit(bytes);
+  const u = byteUnit(bytes, decimal);
   const v = bytes / u.size;
   return `${v.toFixed(u.size === 1 || v >= 100 ? 0 : v >= 10 ? 1 : 2)} ${u.name}`;
 }
@@ -180,7 +183,7 @@ export interface UsageScale {
  */
 export const MIN_SPAN = 1 / 40;
 
-export function usageScale(min: number, max: number, size: number): UsageScale {
+export function usageScale(min: number, max: number, size: number, decimal = false): UsageScale {
   let lo = Math.min(min, max);
   let hi = Math.max(min, max);
   const least = size > 0 ? size * MIN_SPAN : Math.max(hi / 20, 1);
@@ -203,7 +206,7 @@ export function usageScale(min: number, max: number, size: number): UsageScale {
     hi = size;
     lo = Math.max(0, Math.min(lo, size - span));
   }
-  const unit = byteUnit(Math.max(hi, 1));
+  const unit = byteUnit(Math.max(hi, 1), decimal);
   // The biggest round step that puts at least two lines inside; none so close
   // under the full line that their labels would touch.
   const top = full ? hi - 0.22 * (hi - lo) : hi;
@@ -314,10 +317,10 @@ export function whenWords(ts: number, now: number, bucket: number, locale?: stri
 }
 
 /** What one point of the line says, for the read-out under the pointer. */
-export function readoutWords(p: UsagePoint, now: number, bucket: number, locale?: string): string {
-  if (p.now) return `${fmtUsed(p.used)} used now`;
+export function readoutWords(p: UsagePoint, now: number, bucket: number, locale?: string, decimal = false, verb = 'used'): string {
+  if (p.now) return `${fmtUsed(p.used, decimal)} ${verb} now`;
   const recent = bucket < DAY && (sameDay(p.from, now) || sameDay(p.from + DAY, now));
-  return `${fmtUsed(p.used)} used ${recent ? 'at' : 'on'} ${whenWords(p.from, now, bucket, locale)}`;
+  return `${fmtUsed(p.used, decimal)} ${verb} ${recent ? 'at' : 'on'} ${whenWords(p.from, now, bucket, locale)}`;
 }
 
 export function durationWords(s: number): string {

@@ -63,6 +63,11 @@ type repoCredentialsView struct {
 	BackupEngine string                    `json:"backupEngine,omitempty" enum:"restic,rustic" doc:"Program a new backup job to this restic repository uses by default"`
 	VerifyEngine string                    `json:"verifyEngine,omitempty" enum:"restic,rustic" doc:"Program a new verify job of this restic repository uses by default"`
 	Fields       []domain.CredentialStatus `json:"fields"`
+	// What its storage costs, restic only.
+	Price *domain.RepoPrice `json:"price,omitempty" doc:"What the storage of this restic repository costs: what was set, else the provider's list price where Diskyard knows it"`
+	// What is known of a new job's share without reading it.
+	ShareBytes       int64    `json:"shareBytes,omitempty" doc:"How much the share holds, only when it is a filesystem of its own"`
+	ShareMonthlyCost *float64 `json:"shareMonthlyCost,omitempty" doc:"Estimated US dollars a month to store that much in this repository"`
 }
 
 // repoCredentialsView describes repo. For a new backup job, shareID and
@@ -80,6 +85,17 @@ func (s *Server) repoCredentialsView(ctx context.Context, tool, repo, shareID st
 		if shareID != "" {
 			if p, err := s.Store.SharePathByID(ctx, shareID); err == nil {
 				paths = []string{p}
+				v.ShareBytes = s.Host.OwnFilesystemUsed(p)
+			}
+		}
+		if repo != "" {
+			price, err := s.Store.RepoPrice(ctx, repo)
+			if err != nil {
+				return repoCredentialsView{}, err
+			}
+			v.Price = &price
+			if v.ShareBytes > 0 {
+				v.ShareMonthlyCost = price.Monthly(v.ShareBytes)
 			}
 		}
 		v.BackupEngine = s.Jobs.DefaultBackupEngine(ctx, repo, paths, exclude)

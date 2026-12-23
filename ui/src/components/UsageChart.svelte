@@ -10,6 +10,9 @@
     now,
     words,
     label,
+    decimal = false,
+    verb = 'used',
+    joined = false,
   }: {
     points: UsagePoint[];
     /** The pool's size: where it is full. */
@@ -22,6 +25,12 @@
     words: UsageWords | null;
     /** What the chart is, for a screen reader: "Space used in user over 24 hours". */
     label: string;
+    /** GB of 1000^3 bytes, as storage is billed, in place of GiB. */
+    decimal?: boolean;
+    /** After a size in the read-out: "47.3 GiB used on Dec 9". */
+    verb?: string;
+    /** Draw across gaps: the readings are taken only now and then. */
+    joined?: boolean;
   } = $props();
 
   const TOP = 7;
@@ -36,11 +45,11 @@
 
   const plotW = $derived(Math.max(0, width - GUTTER));
   const scale = $derived(
-    usageScale(Math.min(...points.map((p) => p.used)), Math.max(...points.map((p) => p.used)), size),
+    usageScale(Math.min(...points.map((p) => p.used)), Math.max(...points.map((p) => p.used)), size, decimal),
   );
   const x = (ts: number) => ((ts - t0) / Math.max(1, t1 - t0)) * plotW;
   const y = (v: number) => TOP + PLOT - ((v - scale.lo) / Math.max(1, scale.hi - scale.lo)) * PLOT;
-  const runs = $derived(usageRuns(points, bucket));
+  const runs = $derived(usageRuns(points, joined ? Infinity : bucket));
   const paths = $derived(
     runs.map((run) => run.map((p, i) => `${i === 0 ? 'M' : 'L'}${x(p.ts).toFixed(1)},${y(p.used).toFixed(1)}`).join('')),
   );
@@ -50,7 +59,7 @@
   );
   const last = $derived(points[points.length - 1]);
   const shown = $derived(active === null ? null : points[active]);
-  const readout = $derived(shown ? readoutWords(shown, now, bucket) : null);
+  const readout = $derived(shown ? readoutWords(shown, now, bucket, undefined, decimal, verb) : null);
 
   function nearest(clientX: number, el: HTMLElement): number {
     const left = el.getBoundingClientRect().left;
@@ -117,7 +126,7 @@
     aria-valuemin={0}
     aria-valuemax={points.length - 1}
     aria-valuenow={active ?? points.length - 1}
-    aria-valuetext={readoutWords(shown ?? last, now, bucket)}
+    aria-valuetext={readoutWords(shown ?? last, now, bucket, undefined, decimal, verb)}
     {onpointermove}
     {onpointerdown}
     onpointerleave={release}

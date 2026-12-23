@@ -39,7 +39,7 @@ diskyard share list
 | `storage` | Without a subcommand: disks, SMART health and pools. `adopt`, `release`, `balance`, `preview` and `folder` (folder rules). See [Storage](storage.md) and [Folder placement](folders.md). |
 | `snapshot` | `list`, `create`, `delete`, `ls`, `restore`, `history`, `log`, `unschedule` for share snapshots. |
 | `job` | `list`, `trigger`, `cancel`, `runs`, `log`, `schedule`, `pause`, `resume`, `rename`. See [Jobs](jobs.md). |
-| `backup` | `list`, `run`, `snapshots`, `ls`, `restore` for restic and Rustic backup jobs. See [Restoring files](restore.md). |
+| `backup` | `list`, `run`, `snapshots`, `ls`, `restore` for restic and Rustic backup jobs. See [Restoring files](restore.md). `size` shows how big the repositories are and about what they cost, `measure` measures one now, `price` sets what its storage costs (`--per-tb`, `--free-gb`, `--none`). See [Size and cost](jobs.md#size-and-cost). |
 | `import unraid` | See [Importing from Unraid](unraid.md). |
 | `key` | API keys: `list`, `add`, `rm`. |
 | `alert` | `list` (`--all` with resolved ones), `test`. |

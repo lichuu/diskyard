@@ -2,10 +2,13 @@ package driver
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os/exec"
 	"regexp"
 	"strconv"
@@ -140,7 +143,7 @@ func (r *resticRepo) runLow(ctx context.Context, args []string, logOut io.Writer
 	return cmd.Run()
 }
 
-func (r *resticRepo) Backup(ctx context.Context, tag string, paths, exclude []string, logOut io.Writer) error {
+func (r *resticRepo) Backup(ctx context.Context, tag string, paths, exclude []string, logOut io.Writer) (*int64, error) {
 	args := r.args("backup", "--tag", tag)
 	for _, x := range exclude {
 		args = append(args, "--exclude="+x)
@@ -148,11 +151,90 @@ func (r *resticRepo) Backup(ctx context.Context, tag string, paths, exclude []st
 	args = append(append(args, "--"), paths...)
 	// Some restic versions stay silent until the backup is complete.
 	_, _ = fmt.Fprintln(logOut, "Starting restic backup")
-	if err := r.runLow(ctx, args, logOut); err != nil {
+	out := &resticAdded{w: logOut}
+	if err := r.runLow(ctx, args, out); err != nil {
 		r.unlockAfterStop(ctx, logOut)
-		return fmt.Errorf("restic backup failed: %w", err)
+		return nil, fmt.Errorf("restic backup failed: %w", err)
 	}
-	return nil
+	return out.bytes(), nil
+}
+
+// resticAddedRe is the line restic ends a backup with: "Added to the
+// repository: 4.091 MiB (2.948 MiB stored)", without the second figure
+// before repositories were compressed (0.14). --json has exact figures,
+// but the stored one only from 0.17 on, and it would replace the log people
+// read.
+var resticAddedRe = regexp.MustCompile(`^Added to the repo(?:sitory)?:\s+([0-9.]+)\s+([KMGTPE]i)?B(?:\s+\(([0-9.]+)\s+([KMGTPE]i)?B\s+stored\))?\s*$`)
+
+// resticAdded passes restic's output on and keeps the last line that says
+// what a backup added.
+type resticAdded struct {
+	w     io.Writer
+	line  []byte
+	added *int64
+}
+
+func (a *resticAdded) Write(p []byte) (int, error) {
+	for rest := p; len(rest) > 0; {
+		end := bytes.IndexByte(rest, '\n')
+		part := rest
+		if end >= 0 {
+			part = rest[:end]
+		}
+		if len(a.line)+len(part) <= 200 { // a longer line is a file's name
+			a.line = append(a.line, part...)
+		} else {
+			a.line = append(a.line[:0], "..."...)
+		}
+		if end < 0 {
+			break
+		}
+		a.read()
+		rest = rest[end+1:]
+	}
+	return a.w.Write(p)
+}
+
+func (a *resticAdded) read() {
+	m := resticAddedRe.FindStringSubmatch(string(a.line))
+	a.line = a.line[:0]
+	if m == nil {
+		return
+	}
+	num, unit := m[1], m[2]
+	if m[3] != "" {
+		num, unit = m[3], m[4]
+	}
+	v, err := strconv.ParseFloat(num, 64)
+	if err != nil {
+		return
+	}
+	if unit != "" {
+		v *= math.Pow(1024, float64(strings.Index("KMGTPE", unit[:1])+1))
+	}
+	n := int64(math.Round(v))
+	a.added = &n
+}
+
+func (a *resticAdded) bytes() *int64 {
+	a.read()
+	return a.added
+}
+
+// Size is the data the snapshots use, as restic stores it. Restic counts
+// neither its own index nor data that waits for a prune.
+func (r *resticRepo) Size(ctx context.Context) (domain.RepoSize, error) {
+	out, err := runBackupTool(ctx, "restic", []string{"stats", "--mode", "raw-data", "--json", "--no-lock"}, r.sess)
+	if err != nil {
+		return domain.RepoSize{}, err
+	}
+	var st struct {
+		TotalSize *int64 `json:"total_size"`
+	}
+	if err := json.Unmarshal(out, &st); err != nil || st.TotalSize == nil || *st.TotalSize < 0 {
+		return domain.RepoSize{}, errors.New("restic stats did not give the repository's size")
+	}
+	return domain.RepoSize{CurrentBytes: *st.TotalSize, Method: domain.RepoMeasuredRestic}, nil
 }
 
 // Forget: restic needs no check before it prunes, and a run of it means a

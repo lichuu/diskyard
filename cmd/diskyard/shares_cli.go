@@ -841,7 +841,7 @@ func isValidSquash(s string) bool {
 // RegisterCompatCommands attaches these commands to root:
 //   - share / shares (list, create, edit, delete with --dry-run and --json)
 //   - snapshot / snapshots (list, create, delete)
-//   - backup / backups (list, run, snapshots, ls, restore)
+//   - backup / backups (list, run, snapshots, ls, restore, size, measure, price)
 //   - doctor (local agent/samba/nfs/db or API health diagnostics)
 //
 // If root already contains operational `share` or `snapshot` commands from
@@ -863,6 +863,7 @@ func RegisterCompatCommands(root *cobra.Command, local ...cliOpener) {
 		root.AddCommand(NewBackupCompatCommand())
 	}
 	attachBackupRestoreCmds(findSubcommand(root, "backup"), op)
+	attachBackupUsageCmds(findSubcommand(root, "backup"), op)
 	if findSubcommand(root, "doctor") == nil {
 		root.AddCommand(NewDoctorCommand())
 	}

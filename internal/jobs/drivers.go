@@ -161,6 +161,7 @@ type backupSpec struct {
 type backupDriver struct {
 	store *store.Store
 	host  driver.Host
+	meter *repoMeter // nil: the repository is not measured
 }
 
 func (d *backupDriver) Kind() string { return "backup.restic" }
@@ -258,7 +259,9 @@ func (d *backupDriver) Run(ctx context.Context, jobID string, spec json.RawMessa
 	if err := domain.ValidateLVMSnapshotSources(s.LVMSnapshots, s.Paths); err != nil {
 		return "", err
 	}
-	return d.runBackupSteps(ctx, jobID, s, logOut, func(ctx context.Context, snapDirs []string) (string, error) {
+	var added *int64
+	creds := RepoCredentials(ctx, d.store, "restic", s.Repo, pw)
+	summary, err := d.runBackupSteps(ctx, jobID, s, logOut, func(ctx context.Context, snapDirs []string) (string, error) {
 		// The snapshots were just mounted by this run: only the folders
 		// are guarded.
 		guard, err := checkSources(ctx, d.store, d.host, jobID, s.Paths, guardOptions{
@@ -284,7 +287,7 @@ func (d *backupDriver) Run(ctx context.Context, jobID string, spec json.RawMessa
 			return "", err
 		}
 		res, err := d.host.RunBackup(ctx, domain.BackupRequest{
-			JobID: jobID, Engine: s.Engine, PruneChecked: checked, Repo: s.Repo, Creds: RepoCredentials(ctx, d.store, "restic", s.Repo, pw),
+			JobID: jobID, Engine: s.Engine, PruneChecked: checked, Repo: s.Repo, Creds: creds,
 			Paths: paths, Exclude: s.Exclude,
 			KeepDaily: s.KeepDaily, KeepWeekly: s.KeepWeekly, KeepMonthly: s.KeepMonthly, SkipPrune: !prune,
 		}, logOut)
@@ -303,8 +306,15 @@ func (d *backupDriver) Run(ctx context.Context, jobID string, spec json.RawMessa
 			}
 		}
 		guard.succeeded(ctx, logOut)
+		added = res.AddedBytes
 		return res.Summary, nil
 	})
+	if err == nil {
+		// After the job's own commands, which may be waiting to start
+		// something again.
+		d.meter.afterRun(ctx, jobID, s.Repo, creds, s.Engine, added, logOut)
+	}
+	return summary, err
 }
 
 // --- mirror.rclone: Scheduled Cloud Mirror with Max-Delete Guard ---
