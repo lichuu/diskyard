@@ -35,9 +35,29 @@ jobs:
       - name: Run NixOS module evaluation and service smoke checks
         run: nix flake check -L
 
-      - name: Verify booted NixOS VM regression test evaluates
+  nix-vm-tests:
+    name: Booted NixOS (${{ matrix.test }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        test: [nixos-vm-test, nixos-vm-test-nfs, nixos-vm-test-storage, nixos-vm-test-restore]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Let the Nix builders use KVM
         run: |
-          nix eval --raw .#packages.x86_64-linux.nixos-vm-test.drvPath
-          echo ""
-          nix eval --raw .#packages.x86_64-linux.nixos-vm-test.driver.drvPath
-          echo ""
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm --settle
+          test -w /dev/kvm
+
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            system-features = kvm nixos-test benchmark big-parallel
+
+      - name: Boot the machines and run the test
+        run: nix build .#${{ matrix.test }} -L --no-link
