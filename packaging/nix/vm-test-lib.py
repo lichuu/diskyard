@@ -19,10 +19,14 @@ class Console:
 
   def request(self, method: str, path: str, body: Any = None) -> tuple[int, Any]:
     """Returns the HTTP status and the decoded answer."""
-    data = base64.b64encode(json.dumps(body).encode()).decode()
-    send = "-H 'Content-Type: application/json' --data-binary @-" if body is not None else ""
+    # Only a request with a body gets a pipe: curl leaves the input of any
+    # other unread, and the pipe breaks when curl is the first to end.
+    pipe = send = ""
+    if body is not None:
+      pipe = f"echo {base64.b64encode(json.dumps(body).encode()).decode()} | base64 -d | "
+      send = "-H 'Content-Type: application/json' --data-binary @-"
     out = self.machine.succeed(
-      f"echo {data} | base64 -d | curl -sS -b {self.jar} -c {self.jar} -X {method} {send} "
+      f"{pipe}curl -sS -b {self.jar} -c {self.jar} -X {method} {send} "
       f"-w '\\n%{{http_code}}' {shlex.quote('http://127.0.0.1:8480' + path)}"
     )
     text, _, code = out.rstrip().rpartition("\n")
