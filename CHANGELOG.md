@@ -49,6 +49,9 @@ of the version it builds as the release notes.
   such as `/etc/fstab`, before it changes anything, and says what to set
   there. Share users work with and without `users.mutableUsers`. The flake
   provides a Rustic that is new enough.
+- After restoring Diskyard's settings on another machine, the backup job they
+  came from can run at once. It could be refused as already running for up to
+  two minutes.
 - The diskyard name and icon at the top of the sidebar lead to the Overview.
 - A Heartbeat destination tells Gatus what is wrong, and no longer needs a
   failure address for it.

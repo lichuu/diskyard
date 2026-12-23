@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -72,6 +73,9 @@ func (s *Store) SnapshotSettings(ctx context.Context) (string, error) {
 	if err := s.BackupTo(ctx, tmp); err != nil {
 		return "", err
 	}
+	if err := disownRuns(ctx, tmp); err != nil {
+		return "", err
+	}
 	if err := os.Rename(tmp, filepath.Join(dir, "diskyard.db")); err != nil {
 		return "", err
 	}
@@ -81,4 +85,20 @@ func (s *Store) SnapshotSettings(ctx context.Context) (string, error) {
 		}
 	}
 	return dir, nil
+}
+
+// disownRuns takes the owner off the runs still going in a copy of the
+// database, such as the backup the copy is made for. No process can finish
+// them where the copy is restored, so Diskyard closes them when it starts
+// there, instead of refusing to run the job until their heartbeat is old.
+func disownRuns(ctx context.Context, dbPath string) error {
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		return err
+	}
+	_, err = db.ExecContext(ctx, `UPDATE job_runs SET owner = '' WHERE status = 'running'`)
+	if err := errors.Join(err, db.Close()); err != nil {
+		return fmt.Errorf("mark unfinished runs in the settings copy: %w", err)
+	}
+	return nil
 }

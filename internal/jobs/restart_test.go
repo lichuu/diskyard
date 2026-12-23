@@ -274,6 +274,47 @@ func TestARunOfAGoneProcessDoesNotHoldTheJob(t *testing.T) {
 	}
 }
 
+// The settings copy is made while its own backup runs. Restored at once on
+// another machine, where a program happens to have the old process's number,
+// that run is closed and does not hold the job.
+func TestARunInARestoredSettingsCopyDoesNotHoldTheJob(t *testing.T) {
+	env := newRestartEnv(t)
+	ctx := context.Background()
+	j := env.job(t, domain.Job{ID: "job-copied", Kind: "test.block", Enabled: true})
+	j, err := env.st.GetJob(ctx, j.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := store.RunOwner{Token: "old-machine", PID: os.Getppid()}
+	if err := env.st.ClaimJobRun(ctx, domain.JobRun{ID: "r-copied", JobID: j.ID, Kind: j.Kind, Trigger: "manual", StartedAt: time.Now().UTC().Format(time.RFC3339Nano)}, owner, j.UpdatedAt); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := env.st.SnapshotSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if live, err := env.st.RunningJobRuns(ctx, j.ID); err != nil || len(live) != 1 || live[0].Owner != owner {
+		t.Fatalf("the copy changed the run on this machine: %+v %v", live, err)
+	}
+	cp, err := store.Open(filepath.Join(dir, "diskyard.db"), filepath.Join(dir, "master.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cp.Close() })
+	restored := &restartEnv{dir: dir, st: cp, host: driver.NewMock()}
+	eng := restored.engine(t, &countingDriver{kind: "test.block"})
+	if st, _ := cp.JobRunStatus(ctx, "r-copied"); st != "failed" {
+		t.Fatalf("the copied run is %q, want failed", st)
+	}
+	run, err := eng.Trigger(ctx, j.ID, "manual")
+	if err != nil {
+		t.Fatalf("the copied run still holds the job: %v", err)
+	}
+	if fin := waitForRunFinish(t, cp, j.ID, run.ID); fin.Status != "ok" {
+		t.Fatalf("run = %+v", fin)
+	}
+}
+
 // deadPID is the pid of a process that has exited.
 func deadPID(t *testing.T) int {
 	t.Helper()
