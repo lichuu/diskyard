@@ -281,6 +281,9 @@ type UnraidImport struct {
 	// Ownership is who new files would belong to on this server if the
 	// import kept Unraid's ownership.
 	Ownership UnraidOwnership `json:"ownership"`
+	// AccountsProblem says why the missing share users cannot be created on
+	// this machine: an import that would create them is refused.
+	AccountsProblem string `json:"accountsProblem,omitempty"`
 }
 
 // Unraid writes share files as user 99 ("nobody" there) and group 100

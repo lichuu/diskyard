@@ -452,6 +452,10 @@ func (e linuxStorageEnv) MdadmConfPath() string {
 	return "/etc/mdadm.conf"
 }
 
+func (e linuxStorageEnv) CheckWrite(path string) error { return refuseNixManaged(path) }
+
+func (e linuxStorageEnv) NixOS() bool { return onNixOS() }
+
 func (e linuxStorageEnv) SnapRAIDSyncReady() error {
 	return preflightSnapRAIDSync(snapRAIDConfPath, findTool("snapraid") != "", isSeparateMount)
 }

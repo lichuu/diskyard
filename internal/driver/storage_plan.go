@@ -115,6 +115,10 @@ type storageEnv interface {
 	Mounts() []procMount
 	// BtrfsUUID finds a Btrfs filesystem by its UUID, mounted or not.
 	BtrfsUUID(uuid string) (btrfsInfo, bool)
+	// CheckWrite refuses a system file that a plan must not write because
+	// the machine's configuration makes it, as on NixOS.
+	CheckWrite(path string) error
+	NixOS() bool
 }
 
 const (
@@ -313,6 +317,9 @@ func buildStoragePlan(env storageEnv, req domain.StorageOpRequest, ids *planIDs)
 		err = b.release()
 	default:
 		err = fmt.Errorf("unsupported storage plan action %q", req.Action)
+	}
+	if err == nil {
+		err = checkPlanFiles(env, b.plan)
 	}
 	if err != nil {
 		return domain.StoragePlan{}, err
@@ -744,10 +751,18 @@ func (b *planBuilder) createZFS() error {
 	b.run("Create the ZFS pool from the disks' /dev/disk/by-id names, which survive a reboot", "zpool", append(args, stablePaths(disks)...)...)
 	b.plan.Mountpoints = []string{mp}
 	b.byIDWarning(disks)
+	b.nixosPoolWarning()
 	if r.Layout == "single" {
 		b.warn("A single-disk pool has no second copy: attach a disk later to make it a mirror.")
 	}
 	return nil
+}
+
+// nixosPoolWarning: NixOS imports only the ZFS pools its configuration names.
+func (b *planBuilder) nixosPoolWarning() {
+	if b.env.NixOS() {
+		b.warn("NixOS imports %[1]s at boot only if its configuration names it: add %[1]q to boot.zfs.extraPools.", b.req.Pool)
+	}
 }
 
 func (b *planBuilder) byIDWarning(disks []blockDev) {
@@ -2018,5 +2033,6 @@ func (b *planBuilder) exportImport() error {
 	} else {
 		b.run("Import the pool", "zpool", "import", r.Pool)
 	}
+	b.nixosPoolWarning()
 	return nil
 }

@@ -37,6 +37,9 @@ let
   };
 
   customEnabledEval = evalConfig {
+    users.mutableUsers = false;
+    users.users.root.hashedPassword = "!";
+    users.allowNoPasswordLogin = true;
     services.diskyard = {
       enable = true;
       listenAddress = "127.0.0.1:9443";
@@ -186,12 +189,14 @@ EOF
           and .nfsExports == "/etc/exports.d/diskyard.exports"
           and (has("allowBackupHooks") | not)
           and (has("allowLVMSnapshots") | not)
+          and (has("declarativeUsers") | not)
         ' ${defaultPolicyPath} >/dev/null
 
         jq -e '
           .shareRoots == ["/srv/nas"]
           and .sambaInclude == "/var/lib/diskyardd/samba.conf"
           and .nfsExports == "/var/lib/diskyardd/diskyard.exports"
+          and .declarativeUsers == true
         ' ${customPolicyPath} >/dev/null
 
         # Verify NixOS-generated smb.conf with services.samba.settings.GLOBAL.include

@@ -48,6 +48,7 @@ The package installs:
 | `nfsExports` | `/etc/exports.d/diskyard.exports` | The file Diskyard writes its NFS exports to. |
 | `allowBackupHooks` | `false` | `true` lets admins give backup jobs [commands before and after](jobs.md#commands-before-and-after), run as root. |
 | `allowLVMSnapshots` | `false` | `true` lets backup jobs snapshot any LVM volume, which reaches files outside `shareRoots`. |
+| `declarativeUsers` | `false` | `true` when the machine's own configuration makes its accounts, as on NixOS with `users.mutableUsers = false`. Diskyard then creates and deletes no Unix accounts, only the Samba passwords of accounts that exist. |
 
 The agent reads the file when it starts:
 

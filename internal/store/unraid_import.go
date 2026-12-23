@@ -86,6 +86,10 @@ func (s *Store) ImportUnraidShares(ctx context.Context, host ShareHost, req doma
 			return fmt.Errorf("not imported, because diskyard would not enforce these access limits of the original (acknowledge the share by name to import it anyway): %s", strings.Join(refused, " | "))
 		}
 
+		if req.PasswordsFile != "" && imp.AccountsProblem != "" {
+			return errors.New(imp.AccountsProblem)
+		}
+
 		// The owner of new files, when the import keeps Unraid's: only
 		// after the refusals above, so a refused import creates nothing.
 		var own *domain.UnraidOwnership

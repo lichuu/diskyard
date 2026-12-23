@@ -147,6 +147,9 @@ func readRcloneConf(path string) (*rcloneConf, error) {
 }
 
 func writeRcloneConf(path string, c *rcloneConf) error {
+	if err := refuseNixManaged(path); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}

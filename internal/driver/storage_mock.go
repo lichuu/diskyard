@@ -323,9 +323,13 @@ func (e mockStorageEnv) Dir(path string) dirState {
 	return dirState{}
 }
 
-func (e mockStorageEnv) HasTool(string) bool   { return true }
-func (e mockStorageEnv) Systemd() bool         { return true }
-func (e mockStorageEnv) MdadmConfPath() string { return "/etc/mdadm/mdadm.conf" }
+func (e mockStorageEnv) HasTool(string) bool     { return true }
+func (e mockStorageEnv) Systemd() bool           { return true }
+func (e mockStorageEnv) MdadmConfPath() string   { return "/etc/mdadm/mdadm.conf" }
+func (e mockStorageEnv) CheckWrite(string) error { return nil }
+
+func (e mockStorageEnv) NixOS() bool { return false }
+
 func (e mockStorageEnv) SnapRAIDSyncReady() error {
 	p, ok := e.pool("snapraid", "snapraid")
 	if !ok {

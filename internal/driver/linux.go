@@ -86,6 +86,9 @@ type LinuxHost struct {
 	ops      *storageOperations
 	// placement is what moving files for a placement rule needs.
 	placement placementHostState
+	// DeclarativeUsers: the machine's configuration makes the accounts, so
+	// none is created or deleted here (agent.json's declarativeUsers).
+	DeclarativeUsers bool
 }
 
 func NewLinux() *LinuxHost {
@@ -162,6 +165,9 @@ func runLongTool(ctx context.Context, tool string, args []string, logOut io.Writ
 }
 
 func writeAtomic(path string, data []byte, perm os.FileMode) error {
+	if err := refuseNixManaged(path); err != nil {
+		return err
+	}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -340,6 +346,11 @@ func (h *LinuxHost) applyShares(ctx context.Context, cfg domain.SystemConfig, sh
 	smbText := render.Samba(shares)
 	nfsText := render.Exports(shares)
 	warnings := []string{}
+	for _, f := range []string{cfg.SambaInclude, cfg.NFSExports} {
+		if err := refuseNixManaged(f); err != nil {
+			return domain.ApplyResult{}, err
+		}
+	}
 
 	// 1. Pre-validate Samba with testparm before touching any live config.
 	if hasSMB(shares) || fileExists(cfg.SambaInclude) {
@@ -410,15 +421,18 @@ func (h *LinuxHost) applyNFS(ctx context.Context, path, content string, active b
 func (h *LinuxHost) SetupSambaInclude(_ context.Context, cfg domain.SystemConfig) error {
 	line := "include = " + cfg.SambaInclude + "\n"
 	raw, err := os.ReadFile(cfg.SambaMain)
+	if err == nil && hasSambaInclude(string(raw), cfg.SambaInclude) {
+		return nil
+	}
+	if nixManaged(cfg.SambaMain) {
+		return fmt.Errorf("%s is made by the NixOS configuration, so Diskyard does not change it: set services.samba.settings.GLOBAL.include = %q there and run nixos-rebuild switch", cfg.SambaMain, cfg.SambaInclude)
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		minimal := "[global]\n    server role = standalone server\n    map to guest = Bad User\n    " + line
 		return writeAtomic(cfg.SambaMain, []byte(minimal), 0o644)
 	}
 	if err != nil {
 		return err
-	}
-	if hasSambaInclude(string(raw), cfg.SambaInclude) {
-		return nil
 	}
 	if !strings.HasSuffix(string(raw), "\n") {
 		raw = append(raw, '\n')
@@ -498,9 +512,8 @@ func (h *LinuxHost) CreateUser(ctx context.Context, name, password string) error
 		return err
 	}
 	if _, exists := readPasswdUIDs()[name]; !exists {
-		_, stderr, code, err := runTool(ctx, "useradd", []string{"--no-create-home", "--shell", "/usr/sbin/nologin", "--comment", managedUserComment, "--", name}, "")
-		if err != nil || code != 0 {
-			return fmt.Errorf("useradd %s: %s %v", name, strings.TrimSpace(stderr), err)
+		if err := h.addAccount(ctx, name, shareUserAttrs, []string{"--no-create-home", "--shell", nologinShell(), "--comment", managedUserComment, "--", name}); err != nil {
+			return err
 		}
 	}
 	_, stderr, code, err := runTool(ctx, "smbpasswd", []string{"-s", "-a", name}, password+"\n"+password+"\n")
@@ -538,7 +551,7 @@ func (h *LinuxHost) DeleteUser(ctx context.Context, name string) error {
 	if err != nil || code != 0 {
 		return fmt.Errorf("smbpasswd -x %s: %s %v", name, strings.TrimSpace(stderr), err)
 	}
-	if readPasswdComments()[name] == managedUserComment {
+	if readPasswdComments()[name] == managedUserComment && !h.accountsDeclared() {
 		_, _, _, _ = runTool(ctx, "userdel", []string{"--", name}, "")
 	}
 	return nil

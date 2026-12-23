@@ -38,6 +38,8 @@ type fakeEnv struct {
 	btrfsUUID map[string]btrfsInfo
 	// Other mergerfs pools over placement directories.
 	pools []placementPool
+	// The machine runs NixOS, which makes /etc/fstab and the like itself.
+	nixos bool
 }
 
 const tb = int64(1_000_204_886_016)
@@ -119,7 +121,14 @@ func (e *fakeEnv) Dir(p string) dirState     { return e.dirs[p] }
 func (e *fakeEnv) HasTool(t string) bool     { return !e.missing[t] }
 func (e *fakeEnv) Systemd() bool             { return !e.noSystemd }
 func (e *fakeEnv) MdadmConfPath() string     { return "/etc/mdadm/mdadm.conf" }
-func (e *fakeEnv) SnapRAIDSyncReady() error  { return nil }
+func (e *fakeEnv) NixOS() bool               { return e.nixos }
+func (e *fakeEnv) CheckWrite(path string) error {
+	if e.nixos && nixosFiles[path] != "" {
+		return errors.New(path + " is made by the NixOS configuration")
+	}
+	return nil
+}
+func (e *fakeEnv) SnapRAIDSyncReady() error { return nil }
 func (e *fakeEnv) Activity(kind, pool string) *domain.PoolActivity {
 	return e.busy[kind+":"+pool]
 }

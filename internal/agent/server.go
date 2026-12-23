@@ -45,6 +45,10 @@ type Policy struct {
 	// BackupRoots are folders outside shareRoots that backup jobs may read,
 	// such as /etc. Nothing is ever written or restored there.
 	BackupRoots []string `json:"backupRoots,omitempty"`
+	// DeclarativeUsers says the machine's configuration makes the accounts
+	// (NixOS with users.mutableUsers = false), so none is created or
+	// deleted for share users.
+	DeclarativeUsers bool `json:"declarativeUsers,omitempty"`
 }
 
 // policyKeys are the keys agent.json may hold, in the order of Policy.

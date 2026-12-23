@@ -122,7 +122,11 @@ func (h *LinuxHost) currentUnraidOwnership(ctx context.Context) (domain.UnraidOw
 	if err != nil {
 		return domain.UnraidOwnership{}, err
 	}
-	return unraidOwnership(readPasswdUIDs(), readGroupGIDs(), shareUserNames(users)), nil
+	own := unraidOwnership(readPasswdUIDs(), readGroupGIDs(), shareUserNames(users))
+	if err := h.refuseNewAccount(own.User, unraidOwnerAttrs()); err != nil && !own.UserExists && own.Problem == "" {
+		own.Problem = err.Error()
+	}
+	return own, nil
 }
 
 // CreateUnraidOwner creates the account for user 99 that an Unraid import
@@ -143,9 +147,8 @@ func (h *LinuxHost) CreateUnraidOwner(ctx context.Context) (domain.UnraidOwnersh
 	if own.UserExists {
 		return own, nil
 	}
-	_, stderr, code, err := runTool(ctx, "useradd", unraidOwnerUseradd(), "")
-	if err != nil || code != 0 {
-		return own, fmt.Errorf("useradd %s: %s %v", domain.UnraidOwnerName, strings.TrimSpace(stderr), err)
+	if err := h.addAccount(ctx, domain.UnraidOwnerName, unraidOwnerAttrs(), unraidOwnerUseradd()); err != nil {
+		return own, err
 	}
 	if id, ok := readPasswdUIDs()[domain.UnraidOwnerName]; !ok || id != domain.UnraidOwnerUID {
 		return own, fmt.Errorf("useradd did not create %s with user ID %d", domain.UnraidOwnerName, domain.UnraidOwnerUID)
@@ -164,7 +167,7 @@ func unraidOwnerUseradd() []string {
 		"--gid", fmt.Sprint(domain.UnraidOwnerGID),
 		"--no-user-group",
 		"--no-create-home", "--home-dir", "/nonexistent",
-		"--shell", "/usr/sbin/nologin",
+		"--shell", nologinShell(),
 		"--comment", unraidOwnerComment,
 		"--", domain.UnraidOwnerName,
 	}

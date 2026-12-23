@@ -22,7 +22,7 @@ var version = "dev"
 func main() {
 	socketPath := flag.String("socket", "/run/diskyard/agent.sock", "Unix domain socket path")
 	allowUser := flag.String("allow-user", "_diskyard", "Unprivileged user allowed to connect via SO_PEERCRED (root is always allowed)")
-	policyPath := flag.String("policy", "/etc/diskyard/agent.json", "Root-owned agent policy JSON (shareRoots, sambaMain, sambaInclude, nfsExports, allowBackupHooks, allowLVMSnapshots)")
+	policyPath := flag.String("policy", "/etc/diskyard/agent.json", "Root-owned agent policy JSON (shareRoots, sambaMain, sambaInclude, nfsExports, allowBackupHooks, allowLVMSnapshots, declarativeUsers)")
 	mockMode := flag.Bool("mock", false, "Use in-memory mock driver (testing only)")
 	stateDir := flag.String("state-dir", "/var/lib/diskyardd", "Root-owned directory for the record of storage operations (systemd StateDirectory)")
 	flag.Parse()
@@ -53,6 +53,7 @@ func main() {
 		host = driver.NewMock()
 	} else {
 		h := driver.NewLinux()
+		h.DeclarativeUsers = policy.DeclarativeUsers
 		if *stateDir != "" {
 			if err := os.MkdirAll(*stateDir, 0o700); err != nil {
 				log.Printf("warning: state directory %s: %v; storage operations are not kept across restarts", *stateDir, err)

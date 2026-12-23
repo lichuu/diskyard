@@ -23,6 +23,7 @@ func (h *LinuxHost) InspectUnraidShares(ctx context.Context, dir, root string) (
 	if imp.Ownership, err = h.currentUnraidOwnership(ctx); err != nil {
 		return domain.UnraidImport{}, err
 	}
+	imp.AccountsProblem = h.missingAccounts(imp.Users, readPasswdUIDs())
 	imp.Ownership.Unwritable = unraidUnwritable(imp.Shares, imp.Ownership.UID, imp.Ownership.GID, statFolderOwner)
 	return imp, nil
 }
@@ -54,16 +55,15 @@ func (h *LinuxHost) ImportUserHash(ctx context.Context, file, name string, uid i
 	uids := readPasswdUIDs()
 	actualUID, exists := uids[name]
 	if !exists {
-		args := []string{"--no-create-home", "--shell", "/usr/sbin/nologin", "--comment", managedUserComment}
+		args := []string{"--no-create-home", "--shell", nologinShell(), "--comment", managedUserComment}
 		if uid > 0 {
 			if _, taken := invertMap(uids)[uid]; !taken {
 				args = append(args, "--uid", strconv.Itoa(uid))
 			}
 		}
 		args = append(args, "--", name)
-		_, stderr, code, err := runTool(ctx, "useradd", args, "")
-		if err != nil || code != 0 {
-			return false, fmt.Errorf("useradd %s: %s %v", name, strings.TrimSpace(stderr), err)
+		if err := h.addAccount(ctx, name, shareUserAttrs, args); err != nil {
+			return false, err
 		}
 		actualUID = readPasswdUIDs()[name]
 	}

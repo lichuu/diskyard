@@ -22,6 +22,10 @@ let
   }
   // lib.optionalAttrs cfg.policy.allowLVMSnapshots {
     allowLVMSnapshots = true;
+  }
+  # NixOS removes accounts it does not declare: diskyardd then creates none.
+  // lib.optionalAttrs (!config.users.mutableUsers) {
+    declarativeUsers = true;
   };
 
   # Written to the Nix store: owned by root:root (uid 0) and mode 0444,
