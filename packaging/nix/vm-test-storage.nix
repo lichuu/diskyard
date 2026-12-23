@@ -159,19 +159,22 @@ pkgs.testers.runNixOSTest {
     scrub_job = api.add_job("Scrub parity", "maint.scrub", {"kind": "snapraid", "pool": "snapraid"})
 
     with subtest("Diskyard shows the disks, the pool and SnapRAID"):
-      check_storage(api.call("GET", "/api/v1/storage"))
+      # The report from before the disks were formatted is kept for a while.
+      check_storage(api.wait_storage("the disks in use", lambda rep: sum(d["available"] for d in rep["disks"]) == 1))
 
-    with subtest("the sync job writes both parities, and nothing is wrong afterwards"):
+    with subtest("the sync job writes both parities"):
       api.run_job(sync_job)
       nas.succeed("test -s /mnt/parity1/snapraid.parity && test -s /mnt/parity2/snapraid.2-parity", "snapraid diff")
-      check_storage(api.wait_storage("a synced array without problems", snapraid_ok))
-      assert not (api.call("GET", "/api/v1/status").get("problems") or []), "the overview shows problems"
+      never = [f"Btrfs filesystem {n} has never been scrubbed" for n in DATA]
+      check_storage(api.wait_storage("a synced array", lambda rep: rep["pools"] and sorted(rep["problems"]) == never))
 
-    with subtest("the scrub jobs run"):
+    with subtest("the scrub jobs run, and nothing is wrong afterwards"):
       api.run_job(scrub_job)
       for name in DATA:
         run = api.run_job(api.add_job(f"Scrub {name}", "maint.scrub", {"kind": "btrfs", "pool": name}))
         assert "0 errors" in run["summary"], f"{run}"
+      check_storage(api.wait_storage("a synced array without problems", snapraid_ok))
+      assert not (api.call("GET", "/api/v1/status").get("problems") or []), "the overview shows problems"
 
     with subtest("a share on the pool is exported over NFS"):
       api.call("POST", "/api/v1/shares", {
@@ -213,7 +216,7 @@ pkgs.testers.runNixOSTest {
       fstab = nas.succeed("readlink -f /etc/fstab")
       for req in (
         {"action": "create_pool", "kind": "btrfs", "pool": "extra", "layout": "single", "devices": ["/dev/disk/by-id/virtio-spare"]},
-        {"action": "add_disk", "kind": "snapraid", "pool": "snapraid", "filesystem": "btrfs", "devices": ["/dev/disk/by-id/virtio-spare"]},
+        {"action": "add_disk", "kind": "snapraid", "pool": "snapraid", "filesystem": "ext4", "devices": ["/dev/disk/by-id/virtio-spare"]},
       ):
         api.refused("POST", "/api/v1/storage/plan", req, "is made by the NixOS configuration", "nixos-rebuild switch")
       nas.succeed("test -z \"$(wipefs -n /dev/disk/by-id/virtio-spare)\"")

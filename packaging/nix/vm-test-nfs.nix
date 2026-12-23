@@ -56,6 +56,7 @@ pkgs.testers.runNixOSTest {
     server.wait_for_unit("nfs-server.service")
     client.wait_for_unit("multi-user.target")
     api.setup()
+    client.succeed("mkdir -p /mnt")
 
     with subtest("Diskyard finds the running NFS server"):
       nfs = api.in_sync(shares=0)["nfs"]
