@@ -15,6 +15,7 @@
     type SessionLike,
   } from './lib/access';
   import { clearAllDirty, confirmDiscard, installBeforeUnloadGuard, setDirty } from './lib/dirty.svelte';
+  import { connectLive } from './lib/live';
   import {
     formatHash,
     makeRoute,
@@ -267,18 +268,15 @@
     if (session?.authenticated && !isMemberSelfService(session)) void refreshNotices();
   });
 
-  let es: EventSource | null = null;
+  let disconnect: (() => void) | null = null;
   function connectSSE() {
-    if (es) return;
-    es = new EventSource('/api/v1/events');
-    es.onopen = () => { sseConnected = true; };
-    es.onerror = () => { sseConnected = false; };
-    for (const topic of ['shares', 'users', 'storage', 'jobs', 'config']) {
-      es.addEventListener(topic, () => {
+    disconnect ??= connectLive({
+      onChange: (topic) => {
         liveTopic = topic;
         liveTick += 1;
-      });
-    }
+      },
+      onConnected: (connected) => { sseConnected = connected; },
+    });
   }
 
   async function submitAuth(e: SubmitEvent) {
@@ -332,8 +330,8 @@
   }
 
   function resetSessionUI(clearHash = false) {
-    es?.close();
-    es = null;
+    disconnect?.();
+    disconnect = null;
     sseConnected = false;
     paletteOpen = false;
     menuOpen = false;
@@ -397,7 +395,7 @@
     window.addEventListener('hashchange', onHashChange);
     checkSession();
     return () => {
-      es?.close();
+      disconnect?.();
       window.removeEventListener('hashchange', onHashChange);
       uninstallBeforeUnload();
     };

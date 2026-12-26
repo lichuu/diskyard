@@ -279,7 +279,18 @@ func (c *Collector) writeBatch(ctx context.Context, batch metricBatch) {
 	_ = c.store.InsertMetricSamples(ctx, batch)
 }
 
+// Selection narrows a history query; the zero value asks for everything.
+type Selection struct {
+	Prefix string   // only series whose name starts with this
+	Series []string // only these series
+	Points int      // thin each series to at most about this many points
+}
+
 func (c *Collector) Query(ctx context.Context, rangeKey string) (domain.MetricsHistory, error) {
+	return c.QuerySelection(ctx, rangeKey, Selection{})
+}
+
+func (c *Collector) QuerySelection(ctx context.Context, rangeKey string, sel Selection) (domain.MetricsHistory, error) {
 	now := time.Now().UTC()
 	tier := "raw"
 	since := now.Add(-1 * time.Hour)
@@ -305,11 +316,54 @@ func (c *Collector) Query(ctx context.Context, rangeKey string) (domain.MetricsH
 	default:
 		rangeKey = "1h"
 	}
-	series, err := c.store.QueryMetrics(ctx, tier, since.Unix())
+	series, err := c.store.QueryMetricSeries(ctx, tier, since.Unix(), sel.Prefix, sel.Series)
 	if err != nil {
 		return domain.MetricsHistory{}, err
 	}
+	if sel.Points > 0 {
+		for name, pts := range series {
+			series[name] = thin(pts, int64(now.Sub(since).Seconds()), sel.Points)
+		}
+	}
 	return domain.MetricsHistory{Range: rangeKey, Series: series}, nil
+}
+
+// thin keeps at most about limit of the points of a span of seconds: the
+// lowest and the highest of each stretch of time, and the newest. They are
+// points as stored, not means, so a line through them keeps its peaks and
+// still ends at the latest value. Stretches start at fixed times, so the same
+// points are kept from one call to the next.
+func thin(pts []domain.MetricPoint, span int64, limit int) []domain.MetricPoint {
+	if len(pts) <= limit {
+		return pts
+	}
+	// Two points a stretch, one stretch more for the cut ones at both ends,
+	// and the newest point.
+	stretches := int64(max(1, (limit-1)/2-1))
+	width := max(1, (span+stretches-1)/stretches)
+	out := make([]domain.MetricPoint, 0, limit)
+	for i := 0; i < len(pts); {
+		low, high, end := i, i, i+1
+		for ; end < len(pts) && pts[end].TS/width == pts[i].TS/width; end++ {
+			if pts[end].Mean < pts[low].Mean {
+				low = end
+			}
+			// The last of equals: a flat stretch keeps two points like any
+			// other, for charts that space points evenly.
+			if pts[end].Max >= pts[high].Max {
+				high = end
+			}
+		}
+		out = append(out, pts[min(low, high)])
+		if low != high {
+			out = append(out, pts[max(low, high)])
+		}
+		i = end
+	}
+	if last := pts[len(pts)-1]; out[len(out)-1].TS != last.TS {
+		out = append(out, last)
+	}
+	return out
 }
 
 func (c *Collector) readCPUPct() float64 {

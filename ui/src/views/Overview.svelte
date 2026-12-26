@@ -11,7 +11,7 @@
     MIN_CHART, defaultUsageRange, firstReading, usagePoints, usageRange, usageRanges, usageWords,
     type SeriesMap, type UsagePoint, type UsageRange, type UsageWords,
   } from '../lib/usage';
-  import { activityCharts as charts } from '../lib/activity';
+  import { activityCharts as charts, activityQuery } from '../lib/activity';
   import { bellItems, setNotices } from '../lib/notices.svelte';
   import { getRecoveryReadiness, type RecoveryReadiness } from '../lib/recovery';
   import { confirmAction, toast, uiState } from '../lib/ui.svelte';
@@ -207,7 +207,7 @@
     void loadPools(silent);
     void loadUsage();
     void api
-      .GET('/api/v1/metrics/history', { params: { query: { range } } })
+      .GET('/api/v1/metrics/history', { params: { query: activityQuery(range) } })
       .then((r) => {
         if (current() && r.data) metrics = r.data;
       })

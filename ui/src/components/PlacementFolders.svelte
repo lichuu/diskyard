@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { followOperation } from '../lib/storageOps';
   import { api, apiErr, fmtBytes } from '../lib/client';
   import { confirmAction, toast } from '../lib/ui.svelte';
   import { clearDirty, confirmDiscard, trackDirty } from '../lib/dirty.svelte';
@@ -250,10 +251,12 @@
     }
   }
 
+  // The id, not the object: each answer replaces the object, and following
+  // must not start over with it.
+  let flowRunning = $derived(flowOp?.status === 'running' ? flowOp.id : '');
+
   $effect(() => {
-    if (flowOp?.status !== 'running') return;
-    const timer = setInterval(() => void loadFlowOp(), 2000);
-    return () => clearInterval(timer);
+    if (flowRunning) return followOperation(loadFlowOp);
   });
 
   async function stopFlowOp() {

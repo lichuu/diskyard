@@ -609,19 +609,7 @@ func (h *LinuxHost) ListSnapshots(ctx context.Context, shareName, sharePath stri
 		if !de.IsDir() {
 			continue
 		}
-		// A snapshot's directory mtime is the share's mtime when it was taken,
-		// so ask Btrfs for the real creation time and only fall back to mtime.
-		var at time.Time
-		if haveBtrfs {
-			if out, _, code, err := runTool(ctx, "btrfs", []string{"subvolume", "show", filepath.Join(snapDir, de.Name())}, ""); err == nil && code == 0 {
-				at, _ = parseBtrfsCreationTime(out)
-			}
-		}
-		if at.IsZero() {
-			if info, _ := de.Info(); info != nil {
-				at = info.ModTime()
-			}
-		}
+		at := btrfsSnapshotTime(ctx, snapDir, de, haveBtrfs)
 		ts := ""
 		if !at.IsZero() {
 			ts = at.UTC().Format(time.RFC3339)
@@ -735,12 +723,47 @@ func (h *LinuxHost) DeleteSnapshot(ctx context.Context, _, sharePath, snapName s
 	return errors.New("snapshot backend not available")
 }
 
+// zfsDatasetForPath returns the dataset whose mountpoint property is path, or
+// "". The one mounted there is asked first and on its own: listing them all
+// takes about half a millisecond for each, and Docker can make hundreds. The
+// list is still needed for a dataset that is not mounted.
 func zfsDatasetForPath(ctx context.Context, path string) (string, error) {
-	out, _, code, err := runTool(ctx, "zfs", []string{"list", "-Ho", "name,mountpoint"}, "")
+	clean := filepath.Clean(path)
+	if mounted := zfsMountedAt(clean); mounted != "" {
+		if ds, err := zfsDatasetWithMountpoint(ctx, clean, mounted); err == nil && ds != "" {
+			return ds, nil
+		}
+	}
+	return zfsDatasetWithMountpoint(ctx, clean)
+}
+
+var mountinfoFile = "/proc/self/mountinfo"
+
+// zfsMountedAt names the dataset that is mounted at path, not above it.
+func zfsMountedAt(path string) string {
+	raw, err := os.ReadFile(mountinfoFile)
+	if err != nil {
+		return ""
+	}
+	ds := ""
+	for _, m := range parseMountinfo(string(raw)) {
+		if m.point != path {
+			continue
+		}
+		ds = "" // a later mount covers an earlier one
+		if m.fsType == "zfs" && m.root == "/" && ValidateZFSDataset(m.source) == nil {
+			ds = m.source
+		}
+	}
+	return ds
+}
+
+// zfsDatasetWithMountpoint looks through datasets, or through all of them.
+func zfsDatasetWithMountpoint(ctx context.Context, clean string, datasets ...string) (string, error) {
+	out, _, code, err := runTool(ctx, "zfs", append([]string{"list", "-Ho", "name,mountpoint"}, datasets...), "")
 	if err != nil || code != 0 {
 		return "", err
 	}
-	clean := filepath.Clean(path)
 	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
 		f := strings.Split(line, "\t")
 		if len(f) == 2 && filepath.Clean(f[1]) == clean {
@@ -1256,18 +1279,7 @@ func listLocalBtrfsSnapshots(ctx context.Context, dir string) []string {
 		if !de.IsDir() || !domain.SnapNameRe.MatchString(de.Name()) {
 			continue
 		}
-		var at time.Time
-		if haveBtrfs {
-			if out, _, code, err := runTool(ctx, "btrfs", []string{"subvolume", "show", filepath.Join(dir, de.Name())}, ""); err == nil && code == 0 {
-				at, _ = parseBtrfsCreationTime(out)
-			}
-		}
-		if at.IsZero() {
-			if info, _ := de.Info(); info != nil {
-				at = info.ModTime()
-			}
-		}
-		items = append(items, dated{name: de.Name(), at: at})
+		items = append(items, dated{name: de.Name(), at: btrfsSnapshotTime(ctx, dir, de, haveBtrfs)})
 	}
 	sort.SliceStable(items, func(i, j int) bool {
 		if !items[i].at.Equal(items[j].at) {

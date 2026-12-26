@@ -27,6 +27,16 @@ for (const width of [360, 1366]) {
     }
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
 
+    // A day is asked for as thin as the tiles can draw it, and only their series.
+    const day = page.waitForResponse(r => r.url().includes('/api/v1/metrics/history') && r.url().includes('range=24h') && !r.url().includes('prefix='));
+    await items.filter({ hasText: /^24h$/ }).click();
+    const reply = await day;
+    expect(new URL(reply.url()).searchParams.get('points')).toBe('600');
+    const { series } = await reply.json();
+    expect(Object.keys(series).sort()).toEqual(['cpu_pct', 'disk_mbps', 'mem_pct', 'net_mbps']);
+    await expect(activity.locator('.tile strong').first()).toHaveText(`${series.cpu_pct.at(-1).mean.toFixed(1)} %`);
+    await expect(activity.locator('.tile polyline')).toHaveCount(4);
+
     const asked = page.waitForRequest(r => r.url().includes('/api/v1/metrics/history') && r.url().includes('range=7d') && !r.url().includes('prefix='));
     await items.filter({ hasText: /^7d$/ }).click();
     await asked;

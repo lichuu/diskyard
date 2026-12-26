@@ -48,6 +48,8 @@ of the version it builds as the release notes.
   with Rustic.
 - Opening a folder of a backup with Rustic opens the repository once instead of
   twice, so browsing a remote repository is faster.
+- **Protection** reads the snapshots of every share only when its Snapshots tab
+  is open. It used to ask for all of them on every tab and at every change.
 - `diskyard doctor` says which backup programs are installed.
 - Rustic must be 0.12.0 or later. With an older one, browsing, restoring,
   checking and pruning now say so.
@@ -65,9 +67,30 @@ of the version it builds as the release notes.
   sync that names every changed file, shows the start and the end of it. The
   whole text used to be sent with every refresh of the Storage page, and
   pushed the earlier output out of the operation's log.
+- The console works in more than six tabs of one browser over plain HTTP. The
+  seventh used to stay empty, because every open tab kept a connection.
+- A change made while the console's live connection was interrupted shows up
+  once it is back. It used to be missing until the next change or a reload.
 - The diskyard name and icon at the top of the sidebar lead to the Overview.
 - A Heartbeat destination tells Gatus what is wrong, and no longer needs a
   failure address for it.
+- The state of backups and the snapshot lists load faster on a server with
+  Btrfs snapshots. Diskyard ran the `btrfs` command once for each snapshot.
+- The 24-hour view of **Activity** on the Overview downloads about a tenth of
+  what it did and appears sooner on a slow connection or an old device.
+  `GET /api/v1/metrics/history` takes `series` and `points` to ask for less.
+- Saving an SMB share no longer has the NFS server look up its clients' names
+  again. While the name server did not answer, each save took 20 seconds and
+  the clients that are given by name lost their NFS exports.
+- The Overview and the snapshot lists are faster on a server with many ZFS
+  datasets, such as one where Docker keeps its layers on ZFS.
+- A folder rule can be activated when a tier is an ordinary folder on a
+  mounted Btrfs filesystem. It was refused with "not a valid btrfs
+  filesystem". A folder in a subvolume that is not mounted itself is still
+  refused, and the message says why.
+- A storage operation that takes a moment, such as activating a folder rule,
+  shows as done right after it ends. The page used to look only every two
+  seconds.
 
 ## 2.2.0
 

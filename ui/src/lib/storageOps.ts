@@ -100,3 +100,32 @@ export function visibleOperations<T extends StorageOperationLike>(ops: T[], max 
   const done = ops.filter((o) => o.status !== 'running');
   return [...running, ...done].slice(0, Math.max(max, running.length));
 }
+
+// followOperation reads a running operation again until it is stopped: every
+// two seconds, and a few times soon after the start, because many end within
+// a fraction of a second. An early read is left out while another read has
+// not come back, so a slow connection gets no more of them at a time.
+const EARLY_READS_MS = [200, 400, 700, 1200];
+const READ_EVERY_MS = 2000;
+
+export function followOperation(read: () => Promise<void>): () => void {
+  let reading = 0;
+  const run = async () => {
+    reading += 1;
+    try {
+      await read();
+    } finally {
+      reading -= 1;
+    }
+  };
+  const early = EARLY_READS_MS.map((ms) =>
+    setTimeout(() => {
+      if (!reading) void run();
+    }, ms),
+  );
+  const timer = setInterval(() => void run(), READ_EVERY_MS);
+  return () => {
+    early.forEach(clearTimeout);
+    clearInterval(timer);
+  };
+}

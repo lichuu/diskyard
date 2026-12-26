@@ -145,3 +145,37 @@ for (const [width, failed] of [[360, ['d2']], [1366, ['d2']], [360, ['d2', 'd3']
     expect(body.targetMembers ?? [body.targetMember]).toEqual(failed);
   });
 }
+
+test('the disks are read again when an operation ends while they still load', async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 900 });
+  await page.goto('/');
+  if (await page.getByLabel('Password', { exact: true }).count()) {
+    await page.getByLabel('Password', { exact: true }).fill('dev-password');
+    await page.getByRole('button', { name: 'Sign In', exact: true }).click();
+  }
+  await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
+
+  let ended = false;
+  await page.route('**/api/v1/storage/operations', (route) => {
+    const status = ended ? 'ok' : 'running';
+    return route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify({
+        operations: [{ id: 'op_9', action: 'scrub_pool', kind: 'zfs', pool: 'tank', summary: 'Scrub tank', stepCount: 1, startedAt: '2026-12-14T02:00:00Z', status }],
+      }),
+    });
+  });
+  let reads = 0;
+  await page.route('**/api/v1/storage', async (route) => {
+    reads += 1;
+    const response = await route.fetch();
+    if (reads === 1) {
+      ended = true;
+      // Until the page has seen the end.
+      await page.waitForResponse(async (r) => r.url().endsWith('/api/v1/storage/operations') && (await r.text()).includes('"ok"'));
+    }
+    await route.fulfill({ response });
+  });
+  await page.getByRole('button', { name: 'Storage', exact: true }).filter({ visible: true }).click();
+  await expect.poll(() => reads, { timeout: 5000 }).toBeGreaterThan(1);
+});

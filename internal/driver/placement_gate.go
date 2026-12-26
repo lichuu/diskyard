@@ -1175,6 +1175,7 @@ func (linuxGateHost) verifyView(clientPath, fsname string, want []string) error 
 }
 
 func (l linuxGateHost) applyShares(ctx context.Context, cfg domain.SystemConfig, shares []domain.Share) error {
+	l.h.exported = nil // a window never takes the exports for granted
 	_, err := l.h.applyShares(ctx, cfg, shares)
 	return err
 }
