@@ -68,28 +68,40 @@ test('the first connection of a page being looked at asks for nothing more', () 
   assert.deepEqual(connected, [true]);
 });
 
-test('a change is told at once, by its topic, and so are two right after it', () => {
+test('changes are told at once and by their topic while they are few', () => {
   start();
   sources[0].opens();
-  sources[0].says('jobs');
-  assert.deepEqual(told, ['jobs']);
-  sources[0].says('shares');
-  sources[0].says('users');
-  assert.deepEqual(told, ['jobs', 'shares', 'users']);
+  const few = ['jobs', 'shares', 'users', 'jobs', 'config'];
+  for (const [i, topic] of few.entries()) {
+    sources[0].says(topic);
+    assert.deepEqual(told, few.slice(0, i + 1));
+  }
 });
 
-test('more changes wait and are told as one, of everything if their topics differ', () => {
+test('more changes wait half a second and are told as one, of everything if their topics differ', () => {
+  start();
+  sources[0].opens();
+  for (let i = 0; i < 8; i++) sources[0].says('jobs');
+  assert.equal(told.length, 5);
+  mock.timers.tick(499);
+  assert.equal(told.length, 5);
+  mock.timers.tick(1);
+  assert.deepEqual(told, Array(6).fill('jobs'));
+  sources[0].says('jobs');
+  sources[0].says('shares');
+  mock.timers.tick(500);
+  assert.equal(told.length, 7);
+  assert.equal(told.at(-1), '');
+});
+
+test('a clock set back does not hold a change up', () => {
   start();
   sources[0].opens();
   for (let i = 0; i < 5; i++) sources[0].says('jobs');
-  mock.timers.tick(999);
-  assert.deepEqual(told, ['jobs', 'jobs', 'jobs']);
-  mock.timers.tick(1);
-  assert.deepEqual(told, ['jobs', 'jobs', 'jobs', 'jobs']);
-  told.length = 0;
-  for (const topic of ['jobs', 'jobs', 'jobs', 'shares']) sources[0].says(topic);
-  mock.timers.tick(1000);
-  assert.deepEqual(told, ['jobs', 'jobs', '']);
+  mock.timers.setTime(1000);
+  sources[0].says('jobs');
+  mock.timers.tick(500);
+  assert.equal(told.length, 6);
 });
 
 test('a burst is told a few times, and its last change is never left out', () => {
@@ -99,7 +111,7 @@ test('a burst is told a few times, and its last change is never left out', () =>
     sources[0].says('jobs');
     mock.timers.tick(100);
   }
-  assert.ok(told.length >= 6 && told.length <= 8, `told ${told.length} times`);
+  assert.ok(told.length >= 7 && told.length <= 9, `told ${told.length} times`);
   sources[0].says('shares');
   mock.timers.tick(1000);
   assert.notEqual(told.at(-1), 'jobs');
@@ -139,13 +151,14 @@ test('a page shown again asks for nothing when nothing changed', () => {
 test('a change that was not told yet when the page was hidden is told on return', () => {
   start();
   sources[0].opens();
-  for (let i = 0; i < 4; i++) sources[0].says('jobs');
+  for (let i = 0; i < 6; i++) sources[0].says('jobs');
   look(false);
   mock.timers.tick(5000);
-  assert.deepEqual(told, ['jobs', 'jobs', 'jobs']);
+  assert.equal(told.length, 5);
   look(true);
   sources[1].opens();
-  assert.deepEqual(told, ['jobs', 'jobs', 'jobs', '']);
+  assert.equal(told.length, 6);
+  assert.equal(told.at(-1), '');
 });
 
 test('a page hidden before its first connection was up catches up on return', () => {
@@ -177,7 +190,7 @@ test('switching back and forth while much changes does not pile up', () => {
     live()[0].opens();
     mock.timers.tick(100);
   }
-  assert.ok(told.length <= 8, `told ${told.length} times in 2 s`);
+  assert.ok(told.length <= 9, `told ${told.length} times in 2 s`);
 });
 
 test('a lost connection is made up for when the browser has it back', () => {
@@ -257,12 +270,12 @@ test('a browser that does not say whether a page is hidden stays connected', () 
 test('after disconnecting nothing connects or is told', () => {
   start();
   sources[0].opens();
-  for (let i = 0; i < 4; i++) sources[0].says('jobs');
+  for (let i = 0; i < 6; i++) sources[0].says('jobs');
   disconnect();
   look(false);
   look(true);
   mock.timers.tick(60_000);
   assert.equal(sources.length, 1);
   assert.equal(live().length, 0);
-  assert.deepEqual(told, ['jobs', 'jobs', 'jobs']);
+  assert.equal(told.length, 5);
 });

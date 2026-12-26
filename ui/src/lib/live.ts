@@ -8,9 +8,12 @@
 
 const TOPICS = ['shares', 'users', 'storage', 'jobs', 'config'];
 
-/** This many changes are told at once; more in the same BURST_MS wait and are told as one. */
-const BURST = 3;
-const BURST_MS = 1000;
+/**
+ * Changes are told at once, up to BURST of them in a row; after that one every
+ * GAP_MS, for all that came meanwhile. Each quiet GAP_MS gives one back.
+ */
+const BURST = 5;
+const GAP_MS = 500;
 /** The server says something every 25 s. Quiet for this long, the connection is dead. */
 const QUIET_MS = 60_000;
 /** The first wait after a refusal; it doubles up to RETRY_MAX_MS. */
@@ -30,8 +33,8 @@ export function connectLive({ onChange, onConnected }: LiveHandlers): () => void
   let telling: ReturnType<typeof setTimeout> | undefined;
   let retryMs = RETRY_MS;
   let quiet: ReturnType<typeof setTimeout> | undefined;
-  /** When the last changes were told, oldest first. */
-  let told: number[] = [];
+  /** Each change told moves this on by GAP_MS; it is never ahead of now. */
+  let spent = 0;
   const changed = new Set<string>();
   // The id of the newest event this page knows of.
   let newest = '';
@@ -39,9 +42,13 @@ export function connectLive({ onChange, onConnected }: LiveHandlers): () => void
   // the page loads by itself.
   let missed = document.hidden;
 
+  function spentBy(now: number): number {
+    return Math.min(now, Math.max(spent, now - BURST * GAP_MS));
+  }
+
   function tell() {
     telling = undefined;
-    told = [...told, Date.now()].slice(-BURST);
+    spent = spentBy(Date.now()) + GAP_MS;
     const [only] = changed;
     const topic = changed.size === 1 ? only : '';
     changed.clear();
@@ -51,9 +58,10 @@ export function connectLive({ onChange, onConnected }: LiveHandlers): () => void
   function change(topic: string) {
     changed.add(topic);
     if (telling) return;
-    const wait = told.length < BURST ? 0 : told[0] + BURST_MS - Date.now();
+    const now = Date.now();
+    const wait = spentBy(now) + GAP_MS - now;
     if (wait <= 0) tell();
-    else telling = setTimeout(tell, Math.min(BURST_MS, wait));
+    else telling = setTimeout(tell, wait);
   }
 
   // A machine that slept or a network that went away can leave a connection
