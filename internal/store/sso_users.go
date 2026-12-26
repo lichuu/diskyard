@@ -122,7 +122,7 @@ func scanSSOUser(sc scanner) (domain.SSOUser, error) {
 // ListSSOUsers lists everyone who signed in through single sign-on, the most
 // recent first.
 func (s *Store) ListSSOUsers(ctx context.Context) ([]domain.SSOUser, error) {
-	rows, err := s.db.QueryContext(ctx, ssoUserSelect+` ORDER BY u.last_sign_in DESC, u.id`, nowUTC())
+	rows, err := s.reader(ctx).QueryContext(ctx, ssoUserSelect+` ORDER BY u.last_sign_in DESC, u.id`, nowUTC())
 	if err != nil {
 		return nil, err
 	}
@@ -192,6 +192,6 @@ func (s *Store) UnblockSSOUser(ctx context.Context, id int64) error {
 // SSOActorBlocked reports whether the person behind actor is blocked.
 func (s *Store) SSOActorBlocked(ctx context.Context, actor string) (bool, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sso_users WHERE actor = ? AND blocked_at != ''`, actor).Scan(&n)
+	err := s.reader(ctx).QueryRowContext(ctx, `SELECT COUNT(*) FROM sso_users WHERE actor = ? AND blocked_at != ''`, actor).Scan(&n)
 	return n > 0, err
 }

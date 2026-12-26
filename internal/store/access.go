@@ -98,7 +98,7 @@ type AccountWithHash struct {
 }
 
 func (s *Store) ListAccounts(ctx context.Context) ([]domain.Account, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT name, role, created_at, updated_at FROM accounts ORDER BY name`)
+	rows, err := s.reader(ctx).QueryContext(ctx, `SELECT name, role, created_at, updated_at FROM accounts ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
@@ -116,7 +116,7 @@ func (s *Store) ListAccounts(ctx context.Context) ([]domain.Account, error) {
 
 func (s *Store) GetAccount(ctx context.Context, name string) (AccountWithHash, error) {
 	var a AccountWithHash
-	err := s.db.QueryRowContext(ctx, `SELECT name, role, password_hash, created_at, updated_at FROM accounts WHERE name = ?`, name).
+	err := s.reader(ctx).QueryRowContext(ctx, `SELECT name, role, password_hash, created_at, updated_at FROM accounts WHERE name = ?`, name).
 		Scan(&a.Name, &a.Role, &a.PasswordHash, &a.CreatedAt, &a.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AccountWithHash{}, ErrNotFound
@@ -127,7 +127,7 @@ func (s *Store) GetAccount(ctx context.Context, name string) (AccountWithHash, e
 // CountAdmins counts local admin accounts.
 func (s *Store) CountAdmins(ctx context.Context) (int, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM accounts WHERE role = 'admin'`).Scan(&n)
+	err := s.reader(ctx).QueryRowContext(ctx, `SELECT COUNT(*) FROM accounts WHERE role = 'admin'`).Scan(&n)
 	return n, err
 }
 

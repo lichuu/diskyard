@@ -101,6 +101,7 @@ func (s *Server) buildRouter() {
 	r.Use(s.clientIPMiddleware)
 	r.Use(maxBodySizeMiddleware(maxAPIBodyBytes))
 	r.Use(csrfMiddleware)
+	r.Use(readingMiddleware)
 	r.Use(s.attachPrincipalMiddleware)
 	r.Use(readOnlyGuard)
 
@@ -370,6 +371,30 @@ func csrfMiddleware(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// readingMiddleware lets a request that only shows what is stored, its session
+// check included, go on while shares are being saved.
+func readingMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && !waitsForSave(r.URL.Path) {
+			r = r.WithContext(store.ForReading(r.Context()))
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// waitsForSave names the GET requests that need the outcome of a save that is
+// under way.
+func waitsForSave(path string) bool {
+	switch path {
+	case "/api/v1/status", "/api/v1/shares/import/preview":
+		// They compare the saved shares with the host's configuration, which
+		// a save changes before its shares are committed.
+		return true
+	}
+	// Signing in at a provider and connecting an assistant lead to a write.
+	return strings.HasPrefix(path, "/api/v1/auth/") || strings.HasPrefix(path, "/oauth/")
 }
 
 func (s *Server) attachPrincipalMiddleware(next http.Handler) http.Handler {

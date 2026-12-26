@@ -33,7 +33,7 @@ func (s *Store) PoolUsageHistories(ctx context.Context, now time.Time) (map[stri
 	} {
 		// "pool_used_" up to, not including, "pool_used`": the index reads
 		// only the pools' series.
-		rows, err := s.db.QueryContext(ctx,
+		rows, err := s.reader(ctx).QueryContext(ctx,
 			`SELECT series, ts, mean FROM metrics WHERE tier = ? AND series >= 'pool_used_' AND series < 'pool_used`+"`"+`' AND ts >= ? ORDER BY series, ts`,
 			t.tier, now.Add(-t.since).Unix())
 		if err != nil {

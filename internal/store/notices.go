@@ -22,7 +22,7 @@ func (s *Store) GetDismissedNotices(ctx context.Context, actor string) ([]domain
 		return nil, errors.New("dismissed notices need a user")
 	}
 	var raw string
-	err := s.db.QueryRowContext(ctx, `SELECT value_json FROM config WHERE key = ?`, dismissedKeyPrefix+actor).Scan(&raw)
+	err := s.reader(ctx).QueryRowContext(ctx, `SELECT value_json FROM config WHERE key = ?`, dismissedKeyPrefix+actor).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return []domain.DismissedNotice{}, nil
 	}

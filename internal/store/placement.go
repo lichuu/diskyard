@@ -280,7 +280,7 @@ func (s *Store) GetPlacementRule(ctx context.Context, id string) (PlacementRuleR
 }
 
 func (s *Store) ListPlacementRules(ctx context.Context) ([]PlacementRuleRecord, error) {
-	rows, err := s.db.QueryContext(ctx, placementRuleSelect+` ORDER BY client_path`)
+	rows, err := s.reader(ctx).QueryContext(ctx, placementRuleSelect+` ORDER BY client_path`)
 	if err != nil {
 		return nil, err
 	}
@@ -577,7 +577,7 @@ func (s *Store) GetPlacementBudget(ctx context.Context, poolID string) (Placemen
 }
 
 func (s *Store) ListPlacementBudgets(ctx context.Context) ([]PlacementBudget, error) {
-	rows, err := s.db.QueryContext(ctx, placementBudgetSelect+` ORDER BY pool_id`)
+	rows, err := s.reader(ctx).QueryContext(ctx, placementBudgetSelect+` ORDER BY pool_id`)
 	if err != nil {
 		return nil, err
 	}

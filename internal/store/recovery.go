@@ -158,7 +158,7 @@ func (s *Store) ListShareHistory(ctx context.Context, shareName string, limit in
 	if limit > maxShareHistoryPerShare {
 		limit = maxShareHistoryPerShare
 	}
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader(ctx).QueryContext(ctx,
 		`SELECT id, share_name, revision, action, actor, snapshot_json, created_at
 		 FROM share_history WHERE share_name = ? ORDER BY id DESC LIMIT ?`,
 		shareName, limit,
@@ -305,7 +305,7 @@ func (s *Store) ExportConfigBundle(ctx context.Context) (ConfigBundle, error) {
 		return ConfigBundle{}, err
 	}
 
-	rows, err := s.db.QueryContext(ctx, `SELECT name FROM secrets ORDER BY name`)
+	rows, err := s.reader(ctx).QueryContext(ctx, `SELECT name FROM secrets ORDER BY name`)
 	if err != nil {
 		return ConfigBundle{}, err
 	}
@@ -863,7 +863,7 @@ func (s *Store) ImportConfigBundle(ctx context.Context, host ShareHost, bundle C
 // HasConfigBackup reports whether a Diskyard config export has been performed.
 func (s *Store) HasConfigBackup(ctx context.Context) bool {
 	var count int
-	err := s.db.QueryRowContext(ctx,
+	err := s.reader(ctx).QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM audit_log WHERE action = 'config.export' AND outcome = 'ok'`,
 	).Scan(&count)
 	return err == nil && count > 0

@@ -101,7 +101,7 @@ func (s *Store) AcknowledgeDiskCounter(ctx context.Context, disk, counter string
 // DiskAcknowledgements returns the acknowledged count of counter for each
 // disk serial that has one.
 func (s *Store) DiskAcknowledgements(ctx context.Context, counter string) (map[string]int64, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT disk, value FROM disk_acknowledgements WHERE counter = ?`, counter)
+	rows, err := s.reader(ctx).QueryContext(ctx, `SELECT disk, value FROM disk_acknowledgements WHERE counter = ?`, counter)
 	if err != nil {
 		return nil, err
 	}

@@ -324,7 +324,7 @@ type DeletedShare struct {
 // ListDeletedShares returns the shares with history but no current share,
 // newest deletion first.
 func (s *Store) ListDeletedShares(ctx context.Context) ([]DeletedShare, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.reader(ctx).QueryContext(ctx, `
 SELECT h.share_name, h.snapshot_json, h.created_at, h.actor FROM share_history h
 WHERE h.id = (SELECT max(id) FROM share_history WHERE share_name = h.share_name)
   AND NOT EXISTS (SELECT 1 FROM shares WHERE lower(shares.name) = lower(h.share_name))

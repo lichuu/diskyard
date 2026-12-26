@@ -71,7 +71,7 @@ func (s *Store) SaveRepoSize(ctx context.Context, repo string, size domain.RepoS
 func (s *Store) RepoSize(ctx context.Context, repo string) (domain.RepoSize, string, bool, error) {
 	var size domain.RepoSize
 	var at string
-	err := s.db.QueryRowContext(ctx, `SELECT current_bytes, old_bytes, method, measured_at FROM backup_repo_sizes WHERE repo_id = ?`, domain.RepoID(repo)).
+	err := s.reader(ctx).QueryRowContext(ctx, `SELECT current_bytes, old_bytes, method, measured_at FROM backup_repo_sizes WHERE repo_id = ?`, domain.RepoID(repo)).
 		Scan(&size.CurrentBytes, &size.OldBytes, &size.Method, &at)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.RepoSize{}, "", false, nil
@@ -83,7 +83,7 @@ func (s *Store) RepoSize(ctx context.Context, repo string) (domain.RepoSize, str
 // first.
 func (s *Store) RepoSizeHistory(ctx context.Context, repo string, since time.Time) ([]domain.RepoUsageHistory, error) {
 	id := domain.RepoID(repo)
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader(ctx).QueryContext(ctx,
 		`SELECT c.ts, c.mean, o.mean FROM metrics c
 		 LEFT JOIN metrics o ON o.tier = c.tier AND o.ts = c.ts AND o.series = ?
 		 WHERE c.tier = 'daily' AND c.series = ? AND c.ts >= ? ORDER BY c.ts`,
@@ -114,7 +114,7 @@ func (s *Store) RepoSizeHistory(ctx context.Context, repo string, since time.Tim
 // provider's default (domain.DefaultRepoPrice).
 func (s *Store) RepoPrice(ctx context.Context, repo string) (domain.RepoPrice, error) {
 	var p domain.RepoPrice
-	err := s.db.QueryRowContext(ctx, `SELECT price_per_tb, free_gb FROM backup_repo_prices WHERE repo_id = ?`, domain.RepoID(repo)).Scan(&p.PerTB, &p.FreeGB)
+	err := s.reader(ctx).QueryRowContext(ctx, `SELECT price_per_tb, free_gb FROM backup_repo_prices WHERE repo_id = ?`, domain.RepoID(repo)).Scan(&p.PerTB, &p.FreeGB)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.DefaultRepoPrice(repo), nil
 	}
@@ -152,7 +152,7 @@ func (s *Store) ForgetBackupAdded(ctx context.Context, jobID string) error {
 func (s *Store) BackupAdded(ctx context.Context, jobID, repo string) (*int64, string, error) {
 	var added int64
 	var at string
-	err := s.db.QueryRowContext(ctx, `SELECT added_bytes, added_at FROM backup_added WHERE job_id = ? AND repo_id = ?`, jobID, domain.RepoID(repo)).Scan(&added, &at)
+	err := s.reader(ctx).QueryRowContext(ctx, `SELECT added_bytes, added_at FROM backup_added WHERE job_id = ? AND repo_id = ?`, jobID, domain.RepoID(repo)).Scan(&added, &at)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, "", nil
 	}

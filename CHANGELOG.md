@@ -65,6 +65,10 @@ of the version it builds as the release notes.
   sync that names every changed file, shows the start and the end of it. The
   whole text used to be sent with every refresh of the Storage page, and
   pushed the earlier output out of the operation's log.
+- The console keeps answering while a share is saved. It used to wait for the
+  save, up to 20 seconds when an NFS client is given by host name and its
+  name lookup gets no answer. Signing in, API keys, the state of the shares
+  on the Overview and other changes still wait.
 - The diskyard name and icon at the top of the sidebar lead to the Overview.
 - A Heartbeat destination tells Gatus what is wrong, and no longer needs a
   failure address for it.

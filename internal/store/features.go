@@ -29,7 +29,7 @@ func (s *Store) migrateV2(ctx context.Context) error {
 // --- Remote Mounts ---
 
 func (s *Store) ListRemoteMounts(ctx context.Context) ([]domain.RemoteMount, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader(ctx).QueryContext(ctx,
 		`SELECT id, name, protocol, source, mountpoint, username, options, updated_at FROM remote_mounts ORDER BY lower(name)`)
 	if err != nil {
 		return nil, err
@@ -193,7 +193,7 @@ func (s *Store) removeRemoteMount(ctx context.Context, id, path, updatedAt strin
 // --- Alert Routes & Active Alerts ---
 
 func (s *Store) ListAlertRoutes(ctx context.Context) ([]domain.AlertRoute, error) {
-	out, err := listAlertRoutes(ctx, s.db)
+	out, err := listAlertRoutes(ctx, s.reader(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -358,7 +358,7 @@ func (s *Store) ListAlerts(ctx context.Context, includeResolved bool) ([]domain.
 		q += ` WHERE raised = 1 AND resolved_at IS NULL`
 	}
 	q += ` ORDER BY last_seen DESC LIMIT 100`
-	rows, err := s.db.QueryContext(ctx, q)
+	rows, err := s.reader(ctx).QueryContext(ctx, q)
 	if err != nil {
 		return nil, err
 	}
@@ -425,7 +425,7 @@ func (s *Store) InsertMetricSamples(ctx context.Context, samples []MetricSample)
 }
 
 func (s *Store) QueryMetrics(ctx context.Context, tier string, sinceUnix int64) (map[string][]domain.MetricPoint, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader(ctx).QueryContext(ctx,
 		`SELECT series, ts, mean, max FROM metrics WHERE tier = ? AND ts >= ? ORDER BY series, ts ASC`,
 		tier, sinceUnix,
 	)

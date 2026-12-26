@@ -33,6 +33,9 @@ var (
 // Store wraps the single WAL-mode SQLite database for diskyard v2.
 type Store struct {
 	db *sql.DB
+	// reads holds read-only connections for ForReading; it is db itself for
+	// a database in memory, which only its own connection can see.
+	reads *sql.DB
 	secretStore
 	mountOps sync.Map // mount IDs being reconciled or removed
 	dbPath   string
@@ -51,7 +54,8 @@ func Open(dbPath, masterKeyPath string) (*Store, error) {
 		dsn = fmt.Sprintf("file:%s?_txlock=immediate&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)&_pragma=synchronous(FULL)", dbPath)
 	}
 	db := sql.OpenDB(uncancelled{dsn})
-	// Single writer pool avoids SQLITE_BUSY contention while allowing WAL reads.
+	// One connection writes, so writes queue here instead of failing with
+	// SQLITE_BUSY. Every read uses it too, unless ForReading says otherwise.
 	db.SetMaxOpenConns(1)
 	if dbPath == ":memory:" {
 		if _, err := db.Exec(`PRAGMA foreign_keys = ON`); err != nil {
@@ -77,15 +81,56 @@ func Open(dbPath, masterKeyPath string) (*Store, error) {
 		}
 	}
 
-	s := &Store{db: db, secretStore: secretStore{q: db, box: box}, dbPath: dbPath, keyPath: masterKeyPath}
+	reads := db
+	if dbPath != ":memory:" {
+		// Opened when first used. Read-only: nothing can be written past the
+		// one writing connection by mistake.
+		reads = sql.OpenDB(uncancelled{fmt.Sprintf("file:%s?mode=ro&_pragma=busy_timeout(5000)", dbPath)})
+		reads.SetMaxOpenConns(maxReaders)
+		reads.SetMaxIdleConns(maxReaders)
+		reads.SetConnMaxIdleTime(time.Minute)
+	}
+
+	s := &Store{db: db, reads: reads, secretStore: secretStore{q: db, box: box}, dbPath: dbPath, keyPath: masterKeyPath}
 	if err := s.migrate(context.Background()); err != nil {
-		_ = db.Close()
+		_ = s.Close()
 		return nil, err
 	}
 	return s, nil
 }
 
-func (s *Store) Close() error { return s.db.Close() }
+// Close closes the readers first, so that the writing connection is the last
+// one and can fold the WAL into the database file.
+func (s *Store) Close() error {
+	if s.reads == s.db {
+		return s.db.Close()
+	}
+	return errors.Join(s.reads.Close(), s.db.Close())
+}
+
+// maxReaders bounds the read-only connections, each with its own page cache.
+const maxReaders = 4
+
+type forReadingKey struct{}
+
+// ForReading marks ctx as belonging to a request that only shows what is
+// stored. Its reads do not wait for the writing connection, which a change of
+// the shares holds while the host tools run; until that change is committed
+// they show the state before it. Every read still sees all that was committed
+// before it began, here or by another process. Never use it for a request
+// whose reads decide about a write, its session check included: they could be
+// out of date by the time its turn to write comes.
+func ForReading(ctx context.Context) context.Context {
+	return context.WithValue(ctx, forReadingKey{}, true)
+}
+
+// reader is where a method that only reads finds its connection.
+func (s *Store) reader(ctx context.Context) *sql.DB {
+	if on, _ := ctx.Value(forReadingKey{}).(bool); on {
+		return s.reads
+	}
+	return s.db
+}
 
 // uncancelled opens SQLite connections that never see a request being
 // cancelled; database/sql still stops waiting and closes the rows itself.
@@ -284,7 +329,7 @@ func (s *Store) nextShareRevTx(ctx context.Context, tx *sql.Tx) (int64, error) {
 // --- Unified Config ---
 
 func (s *Store) GetConfig(ctx context.Context) (domain.SystemConfig, error) {
-	return s.getConfig(ctx, s.db)
+	return s.getConfig(ctx, s.reader(ctx))
 }
 
 func (s *Store) getConfig(ctx context.Context, q sqlQueryRower) (domain.SystemConfig, error) {
@@ -327,7 +372,7 @@ func (s *Store) SaveConfig(ctx context.Context, cfg domain.SystemConfig) error {
 // --- Shares ---
 
 func (s *Store) ListShares(ctx context.Context) ([]domain.Share, error) {
-	return listShares(ctx, s.db)
+	return listShares(ctx, s.reader(ctx))
 }
 
 func listShares(ctx context.Context, db interface {
@@ -351,7 +396,7 @@ func listShares(ctx context.Context, db interface {
 }
 
 func (s *Store) GetShare(ctx context.Context, name string) (domain.Share, error) {
-	row := s.db.QueryRowContext(ctx,
+	row := s.reader(ctx).QueryRowContext(ctx,
 		`SELECT id, name, path, comment, smb_json, nfs_json, revision, updated_at, no_backup FROM shares WHERE name = ?`, name)
 	sh, err := scanShare(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -362,7 +407,7 @@ func (s *Store) GetShare(ctx context.Context, name string) (domain.Share, error)
 
 func (s *Store) SharePathByID(ctx context.Context, id string) (string, error) {
 	var path string
-	err := s.db.QueryRowContext(ctx, "SELECT path FROM shares WHERE id=?", id).Scan(&path)
+	err := s.reader(ctx).QueryRowContext(ctx, "SELECT path FROM shares WHERE id=?", id).Scan(&path)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrNotFound
 	}
@@ -389,7 +434,7 @@ func scanShare(sc scanner) (domain.Share, error) {
 // --- User Identity Links ---
 
 func (s *Store) ListUserLinks(ctx context.Context) (map[string]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT share_user, email FROM user_links`)
+	rows, err := s.reader(ctx).QueryContext(ctx, `SELECT share_user, email FROM user_links`)
 	if err != nil {
 		return nil, err
 	}
@@ -440,7 +485,7 @@ func (s *Store) CreateSession(ctx context.Context, sess Session) error {
 func (s *Store) GetSession(ctx context.Context, tokenHash []byte) (Session, error) {
 	var sess Session
 	var expStr string
-	err := s.db.QueryRowContext(ctx,
+	err := s.reader(ctx).QueryRowContext(ctx,
 		`SELECT token_hash, actor, role, auth_method, expires_at FROM sessions WHERE token_hash = ?`, tokenHash,
 	).Scan(&sess.TokenHash, &sess.Actor, &sess.Role, &sess.AuthMethod, &expStr)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -483,7 +528,7 @@ func (s *Store) CreateAPIKey(ctx context.Context, key domain.APIKey, keyHash []b
 }
 
 func (s *Store) ListAPIKeys(ctx context.Context) ([]domain.APIKey, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader(ctx).QueryContext(ctx,
 		`SELECT id, name, prefix, scopes_json, created_at, COALESCE(last_used_at, ''), expires_at FROM api_keys WHERE grant_id = '' ORDER BY created_at DESC`)
 	if err != nil {
 		return nil, err
@@ -539,7 +584,7 @@ func (s *Store) DeleteAPIKey(ctx context.Context, id string) error {
 // --- Unified Jobs & Runs ---
 
 func (s *Store) ListJobs(ctx context.Context) ([]domain.Job, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader(ctx).QueryContext(ctx,
 		`SELECT id, name, kind, schedule, enabled, spec_json, created_at, updated_at FROM jobs ORDER BY lower(name)`)
 	if err != nil {
 		return nil, err
@@ -575,7 +620,7 @@ func (s *Store) GetJob(ctx context.Context, id string) (domain.Job, error) {
 	var j domain.Job
 	var enabled int
 	var spec string
-	err := s.db.QueryRowContext(ctx,
+	err := s.reader(ctx).QueryRowContext(ctx,
 		`SELECT id, name, kind, schedule, enabled, spec_json, created_at, updated_at FROM jobs WHERE id = ?`, id,
 	).Scan(&j.ID, &j.Name, &j.Kind, &j.Schedule, &enabled, &spec, &j.CreatedAt, &j.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -624,7 +669,7 @@ func (s *Store) PruneJobRuns(ctx context.Context, jobID string, keep int) error 
 func (s *Store) LatestSuccessfulJobRun(ctx context.Context, jobID string) (domain.JobRun, error) {
 	var r domain.JobRun
 	var fin sql.NullString
-	err := s.db.QueryRowContext(ctx,
+	err := s.reader(ctx).QueryRowContext(ctx,
 		`SELECT id, job_id, kind, trigger, status, summary, started_at, finished_at, duration_ms
 		 FROM job_runs r WHERE job_id = ? AND status = 'ok' AND kind != ? ORDER BY `+newestRunFirst+` LIMIT 1`, jobID, domain.RunKindBackupRestore,
 	).Scan(&r.ID, &r.JobID, &r.Kind, &r.Trigger, &r.Status, &r.Summary, &r.StartedAt, &fin, &r.DurationMs)
@@ -773,7 +818,7 @@ func (w *JobWrite) SaveJob(ctx context.Context, j domain.Job, sameContent, requi
 // recorded one, so the answer falls back to UpdatedAt: it errs towards
 // treating earlier runs as out of date.
 func (s *Store) JobContentSince(ctx context.Context, j domain.Job) string {
-	since, err := jobContentSince(ctx, s.db, j.ID, j.UpdatedAt)
+	since, err := jobContentSince(ctx, s.reader(ctx), j.ID, j.UpdatedAt)
 	if err != nil {
 		return j.UpdatedAt
 	}
@@ -817,7 +862,7 @@ func (s *Store) FinishJobRun(ctx context.Context, id, status, summary, logText s
 func (s *Store) LatestJobRun(ctx context.Context, jobID string) (domain.JobRun, error) {
 	var r domain.JobRun
 	var fin sql.NullString
-	err := s.db.QueryRowContext(ctx,
+	err := s.reader(ctx).QueryRowContext(ctx,
 		`SELECT id, job_id, kind, trigger, status, summary, started_at, finished_at, duration_ms
 		 FROM job_runs r WHERE job_id = ? AND kind != ? ORDER BY `+newestRunFirst+` LIMIT 1`, jobID, domain.RunKindBackupRestore,
 	).Scan(&r.ID, &r.JobID, &r.Kind, &r.Trigger, &r.Status, &r.Summary, &r.StartedAt, &fin, &r.DurationMs)
@@ -838,12 +883,12 @@ func (s *Store) ListJobRuns(ctx context.Context, jobID string, limit int) ([]dom
 	var rows *sql.Rows
 	var err error
 	if jobID != "" {
-		rows, err = s.db.QueryContext(ctx,
+		rows, err = s.reader(ctx).QueryContext(ctx,
 			`SELECT r.id, r.job_id, j.name, r.kind, r.trigger, r.status, r.summary, r.started_at, COALESCE(r.finished_at,''), r.duration_ms
 			 FROM job_runs r LEFT JOIN jobs j ON j.id = r.job_id
 			 WHERE r.job_id = ? ORDER BY `+newestRunFirst+` LIMIT ?`, jobID, limit)
 	} else {
-		rows, err = s.db.QueryContext(ctx,
+		rows, err = s.reader(ctx).QueryContext(ctx,
 			`SELECT r.id, r.job_id, COALESCE(j.name,''), r.kind, r.trigger, r.status, r.summary, r.started_at, COALESCE(r.finished_at,''), r.duration_ms
 			 FROM job_runs r LEFT JOIN jobs j ON j.id = r.job_id
 			 ORDER BY `+newestRunFirst+` LIMIT ?`, limit)
@@ -865,7 +910,7 @@ func (s *Store) ListJobRuns(ctx context.Context, jobID string, limit int) ([]dom
 
 func (s *Store) GetJobRunLog(ctx context.Context, runID string) (string, error) {
 	var logText string
-	err := s.db.QueryRowContext(ctx, `SELECT log_text FROM job_runs WHERE id = ?`, runID).Scan(&logText)
+	err := s.reader(ctx).QueryRowContext(ctx, `SELECT log_text FROM job_runs WHERE id = ?`, runID).Scan(&logText)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrNotFound
 	}
@@ -890,7 +935,7 @@ func (s *Store) ListAudit(ctx context.Context, limit int) ([]domain.AuditEntry, 
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader(ctx).QueryContext(ctx,
 		`SELECT id, timestamp, actor, role, action, target, outcome, detail FROM audit_log ORDER BY id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err

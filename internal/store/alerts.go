@@ -86,7 +86,7 @@ type AlertState struct {
 
 // ListAlertStates returns every tracked (unresolved) problem, raised or not.
 func (s *Store) ListAlertStates(ctx context.Context) ([]AlertState, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader(ctx).QueryContext(ctx,
 		`SELECT key, source, level, message, first_seen, last_seen, raised, seen, missed, COALESCE(last_announced,'')
 		 FROM active_alerts WHERE resolved_at IS NULL`)
 	if err != nil {
@@ -303,7 +303,7 @@ func (s *Store) loadAlertRouteStatus(ctx context.Context, routes []domain.AlertR
 	for i := range routes {
 		byID[routes[i].ID] = i
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id, COALESCE(last_ok_at,''), COALESCE(last_error,''), COALESCE(last_error_at,'') FROM alert_routes`)
+	rows, err := s.reader(ctx).QueryContext(ctx, `SELECT id, COALESCE(last_ok_at,''), COALESCE(last_error,''), COALESCE(last_error_at,'') FROM alert_routes`)
 	if err != nil {
 		return err
 	}
@@ -318,7 +318,7 @@ func (s *Store) loadAlertRouteStatus(ctx context.Context, routes []domain.AlertR
 		}
 	}
 	rows.Close()
-	rows, err = s.db.QueryContext(ctx, `SELECT route_id, COUNT(*) FROM alert_outbox GROUP BY route_id`)
+	rows, err = s.reader(ctx).QueryContext(ctx, `SELECT route_id, COUNT(*) FROM alert_outbox GROUP BY route_id`)
 	if err != nil {
 		return err
 	}
@@ -340,7 +340,7 @@ const alertSettingsKey = "alert_settings"
 
 // GetAlertSettings returns the stored alert settings, or the defaults.
 func (s *Store) GetAlertSettings(ctx context.Context) (domain.AlertSettings, error) {
-	return getAlertSettings(ctx, s.db)
+	return getAlertSettings(ctx, s.reader(ctx))
 }
 
 func getAlertSettings(ctx context.Context, q sqlQueryRower) (domain.AlertSettings, error) {
