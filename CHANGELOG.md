@@ -68,6 +68,9 @@ of the version it builds as the release notes.
 - The diskyard name and icon at the top of the sidebar lead to the Overview.
 - A Heartbeat destination tells Gatus what is wrong, and no longer needs a
   failure address for it.
+- Saving an SMB share no longer has the NFS server look up its clients' names
+  again. While the name server did not answer, each save took 20 seconds and
+  the clients that are given by name lost their NFS exports.
 
 ## 2.2.0
 

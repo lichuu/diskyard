@@ -89,6 +89,9 @@ type LinuxHost struct {
 	// DeclarativeUsers: the machine's configuration makes the accounts, so
 	// none is created or deleted here (agent.json's declarativeUsers).
 	DeclarativeUsers bool
+	// exported is the last exportfs run that had nothing to complain about,
+	// or nil. placementGateMu guards it, as it does every share change.
+	exported *exportsState
 }
 
 func NewLinux() *LinuxHost {
@@ -336,6 +339,13 @@ func (h *LinuxHost) ApplyShares(ctx context.Context, cfg domain.SystemConfig, sh
 		return domain.ApplyResult{}, err
 	}
 	defer done()
+	// Saving an SMB share leaves the NFS exports alone. exportfs would look up
+	// every client name again: with a name server that does not answer that
+	// takes 20 seconds, and withdraws the exports of those clients. Applying
+	// the same shares again still runs everything.
+	if smb, _ := readFileIfExists(cfg.SambaInclude); string(smb) == render.Samba(shares) {
+		h.exported = nil
+	}
 	return h.applyShares(ctx, cfg, shares)
 }
 
@@ -394,6 +404,10 @@ func (h *LinuxHost) applyNFS(ctx context.Context, path, content string, active b
 	if !active && !fileExists(path) {
 		return nil
 	}
+	if h.exportsUpToDate(path, content) {
+		return nil
+	}
+	h.exported = nil
 	prev, hadPrev := readFileIfExists(path)
 	if err := writeAtomic(path, []byte(content), 0o644); err != nil {
 		return fmt.Errorf("write exports: %w", err)
@@ -401,8 +415,14 @@ func (h *LinuxHost) applyNFS(ctx context.Context, path, content string, active b
 	if findTool("exportfs") == "" {
 		return nil
 	}
+	config, known := readExportsConfig(path)
 	_, stderr, code, err := runTool(ctx, "exportfs", []string{"-ra"}, "")
 	if err == nil && code == 0 {
+		// A name it could not look up is only a warning, and the next save
+		// has to try again.
+		if live, ok := readExportsLive(); ok && known && strings.TrimSpace(stderr) == "" {
+			h.exported = &exportsState{config, live}
+		}
 		return nil
 	}
 	// Rollback cleanly
