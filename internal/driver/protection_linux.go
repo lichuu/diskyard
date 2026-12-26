@@ -609,19 +609,7 @@ func (h *LinuxHost) ListSnapshots(ctx context.Context, shareName, sharePath stri
 		if !de.IsDir() {
 			continue
 		}
-		// A snapshot's directory mtime is the share's mtime when it was taken,
-		// so ask Btrfs for the real creation time and only fall back to mtime.
-		var at time.Time
-		if haveBtrfs {
-			if out, _, code, err := runTool(ctx, "btrfs", []string{"subvolume", "show", filepath.Join(snapDir, de.Name())}, ""); err == nil && code == 0 {
-				at, _ = parseBtrfsCreationTime(out)
-			}
-		}
-		if at.IsZero() {
-			if info, _ := de.Info(); info != nil {
-				at = info.ModTime()
-			}
-		}
+		at := btrfsSnapshotTime(ctx, snapDir, de, haveBtrfs)
 		ts := ""
 		if !at.IsZero() {
 			ts = at.UTC().Format(time.RFC3339)
@@ -1256,18 +1244,7 @@ func listLocalBtrfsSnapshots(ctx context.Context, dir string) []string {
 		if !de.IsDir() || !domain.SnapNameRe.MatchString(de.Name()) {
 			continue
 		}
-		var at time.Time
-		if haveBtrfs {
-			if out, _, code, err := runTool(ctx, "btrfs", []string{"subvolume", "show", filepath.Join(dir, de.Name())}, ""); err == nil && code == 0 {
-				at, _ = parseBtrfsCreationTime(out)
-			}
-		}
-		if at.IsZero() {
-			if info, _ := de.Info(); info != nil {
-				at = info.ModTime()
-			}
-		}
-		items = append(items, dated{name: de.Name(), at: at})
+		items = append(items, dated{name: de.Name(), at: btrfsSnapshotTime(ctx, dir, de, haveBtrfs)})
 	}
 	sort.SliceStable(items, func(i, j int) bool {
 		if !items[i].at.Equal(items[j].at) {
