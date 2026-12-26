@@ -278,6 +278,10 @@ type rusticRepo struct {
 	repo      string
 	creds     domain.RepoCredentials
 	listLocks lockLister
+
+	// The items node found, by snapshot and path. A rusticRepo serves one
+	// operation, and what a snapshot holds never changes.
+	nodes map[[2]string]rusticNode
 }
 
 func (r *rusticRepo) Close()                  { r.sess.close() }
@@ -763,8 +767,15 @@ func readRusticNodes(in io.Reader, visit func(rusticNode) bool) (stopped bool, e
 	return false, nil
 }
 
-// node finds item p of the snapshot by listing the folder it is in.
+// node finds item p of the snapshot by listing the folder it is in. An
+// item it found is remembered: each run opens the repository again. An
+// error or a missing item is not, nor is anything of latestSnapshot, which
+// may become another snapshot.
 func (r *rusticRepo) node(ctx context.Context, snapshot, p string) (rusticNode, bool, error) {
+	key := [2]string{snapshot, p}
+	if n, ok := r.nodes[key]; ok {
+		return n, true, nil
+	}
 	var found rusticNode
 	ok := false
 	base := path.Base(p)
@@ -777,6 +788,12 @@ func (r *rusticRepo) node(ctx context.Context, snapshot, p string) (rusticNode, 
 	})
 	if errors.Is(err, errNotInSnapshot) {
 		return found, false, nil
+	}
+	if ok && err == nil && snapshot != latestSnapshot {
+		if r.nodes == nil {
+			r.nodes = map[[2]string]rusticNode{}
+		}
+		r.nodes[key] = found
 	}
 	return found, ok, err
 }

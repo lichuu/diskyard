@@ -313,6 +313,81 @@ func TestRusticListsAFolderAsResticDoes(t *testing.T) {
 	}
 }
 
+// Each run opens the repository again, which takes seconds on a remote one.
+func TestRusticRestoreListsTheParentOnce(t *testing.T) {
+	for _, c := range []struct {
+		path string
+		want []string // without the restore's destination
+	}{
+		{"/srv/a[1]*.txt", []string{
+			"ls --json --long -- " + rusticTestID + ":/srv",
+			"restore --numeric-id -- " + rusticTestID + ":/srv/a[1]*.txt",
+		}},
+		{"/srv", []string{
+			"ls --json --long -- " + rusticTestID + ":/",
+			"restore --numeric-id -- " + rusticTestID + ":/srv",
+		}},
+	} {
+		// A folder with its times, as in any backup of a folder above it.
+		dir := fakeTools(t, map[string]string{"rustic": strings.Replace(fakeRustic, `"mode":2147484141}`, `"mode":2147484141,"mtime":"2026-12-01T02:00:00+01:00"}`, 1)})
+		t.Setenv("TMPDIR", t.TempDir())
+		if _, err := NewLinux().RestoreBackup(context.Background(), domain.BackupRestoreRequest{
+			Repo: "/srv/repo", SnapshotID: rusticTestID, Path: c.path, TargetDir: t.TempDir(), Engine: "rustic",
+		}, testCreds, nil); err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, r := range runs(t, dir) {
+			if r[4] == "restore" {
+				r = r[:len(r)-1]
+			}
+			got = append(got, strings.Join(r[4:], " "))
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("rustic runs to restore %s:\n%s\nwant:\n%s", c.path, strings.Join(got, "\n"), strings.Join(c.want, "\n"))
+		}
+	}
+}
+
+func TestRusticRemembersOnlyWhatItFound(t *testing.T) {
+	// The first run fails, the second finds an empty folder, the rest a file.
+	dir := fakeTools(t, map[string]string{"rustic": `echo run >> "@DIR@/count"
+case $(wc -l < "@DIR@/count") in
+1) echo "error: no connection" >&2; exit 1 ;;
+2) echo '[]' ;;
+*) echo '[{"path":"a.txt","type":"file","size":12}]' ;;
+esac`})
+	t.Setenv("TMPDIR", t.TempDir())
+	repo, err := rusticEngine{}.Open("/srv/repo", testCreds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	r := repo.(*rusticRepo)
+	for i, c := range []struct {
+		snapshot, path string
+		ok, fails      bool
+		runs           int
+	}{
+		{rusticTestID, "/srv/a.txt", false, true, 1},
+		{rusticTestID, "/srv/a.txt", false, false, 2},
+		{rusticTestID, "/srv/a.txt", true, false, 3},
+		{rusticTestID, "/srv/a.txt", true, false, 3},
+		{rusticTestID, "/other/a.txt", true, false, 4},
+		{rusticTestID[:8], "/srv/a.txt", true, false, 5},
+		{latestSnapshot, "/srv/a.txt", true, false, 6},
+		{latestSnapshot, "/srv/a.txt", true, false, 7},
+	} {
+		n, ok, err := r.node(context.Background(), c.snapshot, c.path)
+		if ok != c.ok || (err != nil) != c.fails || ok && n.Size != 12 {
+			t.Errorf("call %d: %+v, %v, %v", i+1, n, ok, err)
+		}
+		if got := len(readLines(t, filepath.Join(dir, "count"))); got != c.runs {
+			t.Errorf("call %d: %d runs, want %d", i+1, got, c.runs)
+		}
+	}
+}
+
 func TestParseRusticSnapshots(t *testing.T) {
 	out := []byte(`[
 	 {"group_key":{"hostname":"b"},"snapshots":[
