@@ -144,6 +144,8 @@
   let shares = $state<Share[]>([]);
   let pools = $state<Pool[]>([]);
   let snapsByShare = $state<Record<string, Snapshot[]>>({});
+  // The Snapshots tab is open and its lists are not read yet.
+  let snapsLoading = $state(true);
   let remotes = $state<CloudRemote[]>([]);
   let folderRules = $state<FolderRuleLike[]>([]);
 
@@ -327,7 +329,8 @@
   let snapraidPools = $derived(pools.filter((p) => p.kind === 'snapraid'));
   let repoSuggestions = $derived(extractResticRepos(jobs));
   let resolvedJobPath = $derived(resolveSharePath(shares, jShare));
-  let snapCount = $derived(Object.values(snapsByShare).reduce((n, list) => n + list.length, 0));
+  // For the tab's title, on every tab: null while the report is not known.
+  let snapCount = $derived(readiness && readiness.reduce((n, s) => n + s.snapshotCount, 0));
   let orphanRun = $derived(selectedRun && !jobs.some((j) => j.id === selectedRun?.jobId) ? selectedRun : null);
 
   async function scanPullHostKey() {
@@ -530,21 +533,47 @@
     await Promise.all([loadSnaps(), report]);
   }
 
+  // One request per share, so only the Snapshots tab reads the lists. One
+  // reading runs at a time; a change during it makes it read once more.
+  let snapsReading: Promise<void> | null = null;
+  let snapsStale = true;
   async function loadSnaps() {
-    const names = shares.map((s) => s.name);
-    const lists = await Promise.all(
-      names.map((name) => api.GET('/api/v1/shares/{name}/snapshots', { params: { path: { name } } })),
-    );
-    const next: Record<string, Snapshot[]> = {};
-    names.forEach((name, i) => {
-      const res = lists[i];
-      next[name] = res.data ? newestFirst(res.data.snapshots ?? []) : (snapsByShare[name] ?? []);
-    });
-    snapsByShare = next;
-    if (browseSnap && !(next[browseShare] ?? []).some((s) => s.name === browseSnap)) {
-      closeBrowser();
-    }
+    snapsStale = true;
+    if (subtab !== 'snapshots' || shares.length === 0) return;
+    snapsReading ??= readSnaps();
+    await snapsReading;
   }
+
+  async function readSnaps() {
+    do {
+      snapsStale = false;
+      const names = shares.map((s) => s.name);
+      const next: Record<string, Snapshot[]> = {};
+      // Not all at once: hundreds of them would hold up every other request.
+      for (let i = 0; i < names.length; i += 25) {
+        await Promise.all(names.slice(i, i + 25).map(async (name) => {
+          const res = await api.GET('/api/v1/shares/{name}/snapshots', { params: { path: { name } } }).catch(() => null);
+          next[name] = res?.data ? newestFirst(res.data.snapshots ?? []) : (snapsByShare[name] ?? []);
+        }));
+      }
+      snapsByShare = next;
+      snapsLoading = false;
+      if (browseSnap && !(next[browseShare] ?? []).some((s) => s.name === browseSnap)) {
+        closeBrowser();
+      }
+    } while (snapsStale && subtab === 'snapshots');
+    snapsReading = null;
+  }
+
+  // Opening the tab reads the lists, unless nothing changed since last time.
+  $effect(() => {
+    if (subtab !== 'snapshots') return;
+    untrack(() => {
+      if (!snapsStale) return;
+      snapsLoading = true;
+      void loadSnaps();
+    });
+  });
 
   function closeBrowser() {
     browseShare = '';
@@ -1034,7 +1063,7 @@
       clearDirty('snapshot-create');
       snapFormOpen = false;
       newSnapName = defaultManualSnapName();
-      await loadSnaps();
+      await Promise.all([loadSnaps(), loadReadiness()]);
     }
   }
 
@@ -1060,7 +1089,7 @@
       toast.err(err);
     } else {
       toast.ok('Snapshot deleted.');
-      await loadSnaps();
+      await Promise.all([loadSnaps(), loadReadiness()]);
     }
   }
 
@@ -1198,7 +1227,7 @@
 
 <div class="subtabs">
   <button class="subtab {subtab === 'jobs' ? 'active' : ''}" onclick={() => selectSubtab('jobs')}>Jobs ({jobs.length})</button>
-  <button class="subtab {subtab === 'snapshots' ? 'active' : ''}" onclick={() => selectSubtab('snapshots')}>Snapshots ({snapCount})</button>
+  <button class="subtab {subtab === 'snapshots' ? 'active' : ''}" onclick={() => selectSubtab('snapshots')}>Snapshots{snapCount === null ? '' : ` (${snapCount})`}</button>
   <button class="subtab {subtab === 'cloud' ? 'active' : ''}" onclick={() => selectSubtab('cloud')}>Cloud storage ({remotes.length})</button>
 </div>
 
@@ -1826,7 +1855,9 @@
 
     {#if shares.length === 0}
       <p class="muted">No shares.</p>
-    {:else if snapCount === 0}
+    {:else if snapsLoading}
+      <p class="muted" role="status">Loading…</p>
+    {:else if Object.values(snapsByShare).every((list) => list.length === 0)}
       <p class="muted">No snapshots.</p>
     {:else}
       {#each shares as sh (sh.name)}
