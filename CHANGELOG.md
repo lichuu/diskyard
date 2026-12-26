@@ -55,6 +55,10 @@ of the version it builds as the release notes.
 - An NVMe drive is held to the temperature limits it states for itself, not to
   the 70 °C for SSDs, which such drives reach in normal use. SSD limits you
   chose yourself stay in force; the switch is under **Alert limits**.
+- A storage operation that fails with a very long error, such as a SnapRAID
+  sync that names every changed file, shows the start and the end of it. The
+  whole text used to be sent with every refresh of the Storage page, and
+  pushed the earlier output out of the operation's log.
 - The diskyard name and icon at the top of the sidebar lead to the Overview.
 - A Heartbeat destination tells Gatus what is wrong, and no longer needs a
   failure address for it.

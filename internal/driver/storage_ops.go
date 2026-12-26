@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"diskyard/internal/domain"
 )
@@ -25,6 +26,10 @@ import (
 
 // storageOpLogMax bounds the output kept per operation: its last part.
 const storageOpLogMax = 64 << 10
+
+// storageOpResultMax bounds an operation's result: a tool can print a line for
+// every file it did not like, and each listing carries the result.
+const storageOpResultMax = 4 << 10
 
 // storageOpsKept is how many finished operations are remembered.
 const storageOpsKept = 30
@@ -104,6 +109,24 @@ func (l *tailLog) String() string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return string(l.buf)
+}
+
+// boundResult keeps the start and the end of a result longer than
+// storageOpResultMax: what failed comes first, the final error last. What it
+// returns fits, so bounding it again changes nothing.
+func boundResult(s string) string {
+	if len(s) <= storageOpResultMax {
+		return s
+	}
+	const part = storageOpResultMax/2 - 32 // leaves room for the marker
+	head, tail := part, len(s)-part
+	for head > 0 && !utf8.RuneStart(s[head]) {
+		head--
+	}
+	for tail < len(s) && !utf8.RuneStart(s[tail]) {
+		tail++
+	}
+	return fmt.Sprintf("%s\n[%d bytes left out]\n%s", s[:head], tail-head, s[tail:])
 }
 
 func newStorageOperations(hooks opHooks, file string, poll time.Duration) *storageOperations {
@@ -237,6 +260,7 @@ func (s *storageOperations) launch(o *opState, from int) {
 		if undoNote != "" {
 			o.op.Result += "; " + undoNote
 		}
+		o.op.Result = boundResult(o.op.Result)
 		_, _ = fmt.Fprintf(&o.log, "[%s] %s: %s\n", o.op.FinishedAt, o.op.Status, o.op.Result)
 		op := o.op
 		s.mu.Unlock()
@@ -386,7 +410,8 @@ func (s *storageOperations) find(id string) *opState {
 	return nil
 }
 
-// view copies an operation for a caller, with its output when full.
+// view copies an operation for a caller, with its output when full. A record
+// saved before results were bounded keeps its whole result for a full view.
 func (s *storageOperations) view(o *opState, full bool) domain.StorageOperation {
 	s.mu.Lock()
 	op := o.op
@@ -401,6 +426,7 @@ func (s *storageOperations) view(o *opState, full bool) domain.StorageOperation 
 		op.Steps = append([]domain.StorageStep(nil), op.Steps...)
 	} else {
 		op.Steps = nil
+		op.Result = boundResult(op.Result)
 	}
 	return op
 }
