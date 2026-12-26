@@ -112,7 +112,17 @@ jobs:
       - name: Export OpenAPI 3.1, generate TS client, check, test & build UI
         run: |
           go run ./cmd/diskyard openapi > ui/openapi.json
-          cd ui && npm ci --no-audit --no-fund && npm run gen && npm run check && npm test && npm run build
+          cd ui && npm ci --no-audit --no-fund && npm run gen
+          # Every later job waits for this one, so these run side by side.
+          npm run check > check.log 2>&1 & check=$!
+          npm test > test.log 2>&1 & test=$!
+          npm run build
+          failed=0
+          wait "$check" || failed=1
+          wait "$test" || failed=1
+          cat check.log test.log
+          rm check.log test.log
+          exit "$failed"
       - name: Build static amd64 binaries
         run: |
           mkdir -p bin
@@ -131,7 +141,7 @@ jobs:
           retention-days: 1
 
   browser:
-    name: Browser tests (${{ matrix.shard }}/3)
+    name: Browser tests (${{ matrix.shard }}/4)
     needs: build
     runs-on: ubuntu-latest
     strategy:
@@ -140,7 +150,7 @@ jobs:
       # Playwright gives each shard whole spec files, in order. Every shard
       # has its own server, so a spec cannot count on one from another shard.
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -154,11 +164,17 @@ jobs:
       - name: Install the UI's npm packages
         working-directory: ui
         run: npm ci --no-audit --no-fund
+      # The download from the browser's own server can stall for a minute.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-shell-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ui/package-lock.json') }}
       - name: Browser regression tests against the built console
         working-directory: ui
         run: |
-          npx playwright install --with-deps chromium
-          npm run test:browser -- --shard=${{ matrix.shard }}/3
+          # Headless runs use the headless shell, not the full browser.
+          npx playwright install --with-deps --only-shell chromium
+          npm run test:browser -- --shard=${{ matrix.shard }}/4
 
   container:
     name: Debian container (${{ matrix.name }})
