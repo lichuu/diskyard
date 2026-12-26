@@ -92,10 +92,16 @@ let
   };
 
   # Stage 1: Build a minimal cmd/diskyard binary (with placeholder.txt) solely
-  # to emit the exact OpenAPI 3.1 schema for TypeScript client generation.
-  diskyardOpenapiBin = buildGoModule {
+  # to emit the exact OpenAPI 3.1 schema for TypeScript client generation. Its Go
+  # build cache is kept as a second output, so stage 3 does not compile the same
+  # packages again.
+  diskyardOpenapiBin = (buildGoModule {
     pname = "diskyard-openapi-generator";
     inherit version;
+    outputs = [
+      "out"
+      "gocache"
+    ];
     src = goSrc;
     vendorHash = goVendorHash;
     subPackages = [ "cmd/diskyard" ];
@@ -106,6 +112,14 @@ let
       "-X main.version=${version}"
     ];
     doCheck = false;
+    postInstall = ''
+      cp -r "$GOCACHE" "$gocache"
+    '';
+    # Fixup could change cached files, which Go finds by their hash.
+    dontFixup = true;
+  }).overrideAttrs {
+    # The cache names the Go toolchain. Stage 3 still may not refer to it.
+    disallowedReferences = [ ];
   };
 
   openapiJson = runCommand "diskyard-openapi.json" { } ''
@@ -159,7 +173,7 @@ let
   # Stage 3: Build static Go binaries with the compiled UI embedded into
   # internal/web/static via //go:embed all:static and trusted NixOS/Nix-store
   # tool search paths compiled in via -ldflags.
-  diskyard = buildGoModule {
+  diskyard = (buildGoModule {
     pname = "diskyard";
     inherit version;
     src = goSrc;
@@ -180,7 +194,10 @@ let
       "-X diskyard/internal/jobs.extraToolDirs=${compiledToolDirs}"
     ];
 
+    # Go only uses the cache for packages compiled with the same flags, so keep
+    # env and GOFLAGS the same as in stage 1 (ldflags only matter for linking).
     preBuild = ''
+      cp -r --no-preserve=mode,timestamps ${diskyardOpenapiBin.gocache} "$GOCACHE"
       rm -rf internal/web/static/*
       cp -r ${diskyard-ui}/. internal/web/static/
     '';
@@ -201,6 +218,9 @@ let
       platforms = [ "x86_64-linux" ];
       mainProgram = "diskyard";
     };
+  }).overrideAttrs {
+    # The same modules under another name would be downloaded a second time.
+    inherit (diskyardOpenapiBin) goModules;
   };
 in
 {
