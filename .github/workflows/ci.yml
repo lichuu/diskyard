@@ -20,10 +20,22 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # setup-go's own cache has one key for every job, so the first job to
+      # finish decides what is in it. Each kind of build keeps its own here.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        id: go
         with:
           go-version-file: go.mod
           check-latest: true
+          cache: false
+      - name: Go cache key
+        run: echo "GO_CACHE_KEY=go-govulncheck-${RUNNER_OS}-${RUNNER_ARCH}-${ImageOS}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum') }}" >> "$GITHUB_ENV"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ env.GO_CACHE_KEY }}
       - name: Known vulnerabilities in reachable Go code
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
@@ -45,9 +57,19 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        id: go
         with:
           go-version-file: go.mod
           check-latest: true
+          cache: false
+      - name: Go cache key
+        run: echo "GO_CACHE_KEY=go-race-${RUNNER_OS}-${RUNNER_ARCH}-${ImageOS}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum') }}" >> "$GITHUB_ENV"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ env.GO_CACHE_KEY }}
       - name: Go vet, format, and race tests
         run: |
           go vet ./...
@@ -67,9 +89,19 @@ jobs:
           echo "VERSION=$(packaging/version.sh)" >> "$GITHUB_ENV"
           echo "deb_version=$(packaging/version.sh --deb)" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        id: go
         with:
           go-version-file: go.mod
           check-latest: true
+          cache: false
+      - name: Go cache key
+        run: echo "GO_CACHE_KEY=go-build-${RUNNER_OS}-${RUNNER_ARCH}-${ImageOS}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum') }}" >> "$GITHUB_ENV"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ env.GO_CACHE_KEY }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
