@@ -217,16 +217,6 @@ export function drainChoices(rule: {
   ];
 }
 
-// The words for a draining row: which tier keeps receiving new files.
-export function keepTierWords(
-  rule: { primary?: { directories?: string[] | null } | null; secondary?: { directories?: string[] | null } | null },
-  keepTier: string,
-): string {
-  const dirs = keepTier === 'secondary' ? rule.secondary?.directories : rule.primary?.directories;
-  const where = (dirs ?? []).join(', ');
-  return where ? `New files keep landing on ${where}.` : '';
-}
-
 // Plan request bodies for the three plan-based actions. The server loads
 // the saved rule from its own records, so the body carries only the id, the
 // revision it was read at, and what the action itself takes.

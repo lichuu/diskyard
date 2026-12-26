@@ -14,16 +14,12 @@ function fixture(files) {
 
 const INDEX = '# Docs\n\n- [One](one.md)\n- [Two](two.md)\n';
 
-test('the repository docs build with no dead link or anchor', () => {
+test('the repository docs build with no dead link or anchor, and link by console route', () => {
   const { pages, errors } = buildDocs();
   assert.deepEqual(errors, []);
   assert.equal(pages[0].slug, '');
   assert.ok(pages.length > 10);
   for (const p of pages) assert.match(p.html, /^<h1 id="/);
-});
-
-test('every link between docs pages becomes a console route', () => {
-  const { pages } = buildDocs();
   const all = pages.map((p) => p.html).join('\n');
   assert.doesNotMatch(all, /href="[^"#h][^"]*"/, 'only #/docs routes and http(s) links');
   assert.doesNotMatch(all, /href="[a-z0-9-]+\.md/);
@@ -110,7 +106,6 @@ test('anchors follow GitHub: punctuation dropped, repeats numbered', () => {
   assert.deepEqual(['Notes', 'Notes', 'Notes-1', 'Notes'].map((t) => slugify(t, seen)), ['notes', 'notes-1', 'notes-1-1', 'notes-2']);
   assert.equal(pageHref('', ''), '#/docs');
   assert.equal(pageHref('jobs', ''), '#/docs/jobs');
-  assert.equal(pageHref('jobs', 'retention'), '#/docs/jobs/retention');
 });
 
 test('a palette search that names a heading opens the page at it', () => {

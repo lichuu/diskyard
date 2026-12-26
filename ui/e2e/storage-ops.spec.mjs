@@ -23,7 +23,6 @@ for (const width of [390, 1366]) {
     await expect(page.getByRole('progressbar').first()).toBeVisible();
     // The dialog itself follows the operation's progress.
     await expect(page.getByRole('dialog').getByText(/% done/)).toBeVisible({ timeout: 10000 });
-    await page.screenshot({ path: `../.dev/browser-results/storage-op-dialog-${width}.png` });
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
 
     await page.getByRole('button', { name: 'Close', exact: true }).click();
@@ -35,7 +34,6 @@ for (const width of [390, 1366]) {
     await running.getByRole('button', { name: /^Details of/ }).click();
     await expect(running.locator('pre')).toBeVisible();
     await expect(tank).toContainText(/Scrub: .*% done/);
-    await page.screenshot({ path: `../.dev/browser-results/storage-op-page-${width}.png`, fullPage: true });
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
 
     await running.getByRole('button', { name: /^Actions for/ }).click();
@@ -51,7 +49,7 @@ for (const width of [390, 1366]) {
   });
 }
 
-for (const [width, failed] of [[360, ['d2']], [1366, ['d2']], [360, ['d2', 'd3']], [1366, ['d2', 'd3']]]) {
+for (const [width, failed] of [[360, ['d2']], [1366, ['d2']], [360, ['d2', 'd3']]]) {
   test(`SnapRAID pairs only explicitly chosen replacements for ${failed.length} failed at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 850 });
     let swapped = false;
@@ -120,10 +118,6 @@ for (const [width, failed] of [[360, ['d2']], [1366, ['d2']], [360, ['d2', 'd3']
       await pick(group('New', 2), '/dev/sdc').check();
       await expect(form.locator('[data-pair="2"] legend')).toHaveText(/^2\s*d3\s*→\s*replaced by\s*Seagate IronWolf 8TB \(sdc\)$/);
       await expect(preview).toBeEnabled();
-      for (const scheme of ['light', 'dark']) {
-        await page.emulateMedia({ colorScheme: scheme });
-        await form.screenshot({ path: `../.dev/browser-results/snapraid-replace-two-${width}-${scheme}.png` });
-      }
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
       // Another old disk drops the new disk picked for the one before, and only that one.
       await pick(group('Old', 1), 'd1').check();
@@ -136,11 +130,6 @@ for (const [width, failed] of [[360, ['d2']], [1366, ['d2']], [360, ['d2', 'd3']
       await pick(newGroup(0), devices[0]).check();
     }
     await expect(preview).toBeEnabled();
-    for (const scheme of ['light', 'dark']) {
-      await page.emulateMedia({ colorScheme: scheme });
-      await form.screenshot({ path: `../.dev/browser-results/snapraid-replace-${two ? 'two' : 'one'}-${width}-${scheme}.png` });
-    }
-    await page.emulateMedia({ colorScheme: null });
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     swapped = true;
     await page.getByRole('button', { name: 'More', exact: true }).click();

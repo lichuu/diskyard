@@ -100,6 +100,28 @@ test('editing a share preserves all SMB restrictions, advanced options, and NFS 
   assert.ok(summary.some((s) => s.includes('NFS fsid: 42')));
 });
 
+const plainShare = (smb) => ({
+  id: 'sh-plain', name: 'backups', path: '/srv/backups', comment: '', revision: 1,
+  smb: { enabled: true, browseable: true, access: 'private', recycleBin: false, timeMachine: false, windowsAcls: false, audit: false, ...smb },
+  nfs: { enabled: false },
+});
+
+test('a read-only share sends no users map, even when it had one', () => {
+  const share = plainShare({ users: { alice: 'rw' } });
+  const draft = { ...shareToEditorState(share), access: 'readonly' };
+  assert.equal(draft.usersText, 'alice:rw');
+  assert.equal(buildDraftShare(draft, share).smb.users, undefined);
+});
+
+test('Time Machine turns off the recycle bin and previous versions', () => {
+  const share = plainShare({ users: { alice: 'rw' }, recycleBin: true, recycleRetentionDays: 30, previousVersions: true });
+  const { smb } = buildDraftShare({ ...shareToEditorState(share), timeMachine: true }, share);
+  assert.equal(smb.timeMachine, true);
+  assert.equal(smb.recycleBin, false);
+  assert.equal(smb.recycleRetentionDays, 0);
+  assert.equal(smb.previousVersions, false);
+});
+
 test('import helpers filter unsupported shares, show warnings/restrictions before confirmation, and acknowledge restricted shares', () => {
   const cleanShare = {
     source: '/etc/samba/smb.conf',

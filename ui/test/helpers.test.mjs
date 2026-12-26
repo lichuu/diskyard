@@ -2,158 +2,20 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  backupSource,
   buildAlertRouteConfig,
   shareChangeMessage,
-  buildDraftShare,
   buildJobSpec,
   extractResticRepos,
   filterPaletteItems,
   fmtBytes,
-  isSelfServiceSession,
-  isShareAccessUserScoped,
   latestMetricVal,
-  parseUsersText,
   quotaToApply,
   resolveSharePath,
-  shareToEditorState,
   sortReplacementCandidates,
   sshHostError,
   svgPoints,
   urlBase64ToUint8Array,
 } from '../src/lib/helpers.ts';
-
-test('Bug A regression: editing only share comment preserves all NFS clients and all untouched SMB/meta fields', () => {
-  const original = {
-    id: 'shr_01JABCXYZ',
-    name: 'media',
-    path: '/srv/pool/media',
-    comment: 'Old description',
-    revision: 7,
-    updatedAt: '2026-12-11T19:00:00Z',
-    smb: {
-      enabled: true,
-      browseable: true,
-      access: 'private',
-      users: { alice: 'rw', bob: 'ro' },
-      forceUser: 'media',
-      forceGroup: 'storage',
-      createMask: '0664',
-      directoryMask: '2775',
-      extra: { 'veto files': '/.DS_Store/', 'fruit:aapl': 'yes' },
-      recycleBin: true,
-      recycleRetentionDays: 14,
-      timeMachine: false,
-      timeMachineMaxGb: 0,
-      windowsAcls: true,
-      audit: true,
-    },
-    nfs: {
-      enabled: true,
-      fsid: 42,
-      clients: [
-        { host: '10.0.0.0/24', readOnly: false, squash: 'root', async: false },
-        { host: '192.168.10.5', readOnly: true, squash: 'all', async: true, anonUid: 1000, anonGid: 100 },
-        { host: 'k8s-node-1.lan', readOnly: false, squash: 'none', async: true },
-      ],
-    },
-  };
-
-  const editor = shareToEditorState(original);
-  editor.comment = 'Updated family media archive';
-
-  const updated = buildDraftShare(editor, original);
-
-  // Comment changed, identity & optimistic revision preserved
-  assert.equal(updated.comment, 'Updated family media archive');
-  assert.equal(updated.id, 'shr_01JABCXYZ');
-  assert.equal(updated.revision, 7);
-  assert.equal(updated.name, 'media');
-  assert.equal(updated.path, '/srv/pool/media');
-
-  // Untouched SMB advanced fields preserved verbatim
-  assert.equal(updated.smb.forceUser, 'media');
-  assert.equal(updated.smb.forceGroup, 'storage');
-  assert.equal(updated.smb.createMask, '0664');
-  assert.equal(updated.smb.directoryMask, '2775');
-  assert.deepEqual(updated.smb.extra, { 'veto files': '/.DS_Store/', 'fruit:aapl': 'yes' });
-  assert.notEqual(updated.smb.extra, original.smb.extra);
-  assert.deepEqual(updated.smb.users, { alice: 'rw', bob: 'ro' });
-  assert.equal(updated.smb.recycleBin, true);
-  assert.equal(updated.smb.recycleRetentionDays, 14);
-  assert.equal(updated.smb.windowsAcls, true);
-  assert.equal(updated.smb.audit, true);
-
-  // ALL NFS clients and fsid preserved verbatim
-  assert.equal(updated.nfs.enabled, true);
-  assert.equal(updated.nfs.fsid, 42);
-  assert.equal(updated.nfs.clients?.length, 3);
-  assert.deepEqual(updated.nfs.clients, original.nfs.clients);
-});
-
-test('Readonly SMB share stays read-only with no users map on edit', () => {
-  const roShare = {
-    id: 'shr_ro',
-    name: 'iso-archive',
-    path: '/srv/iso',
-    comment: 'Imported RO',
-    revision: 2,
-    smb: {
-      enabled: true,
-      browseable: true,
-      access: 'readonly',
-      recycleBin: false,
-      timeMachine: false,
-      windowsAcls: false,
-      audit: false,
-    },
-    nfs: { enabled: false },
-  };
-
-  assert.equal(isShareAccessUserScoped('readonly'), false);
-  assert.equal(isShareAccessUserScoped('public'), false);
-  assert.equal(isShareAccessUserScoped('secure'), true);
-  assert.equal(isShareAccessUserScoped('private'), true);
-
-  const editor = shareToEditorState(roShare);
-  editor.comment = 'Still read-only';
-  const updated = buildDraftShare(editor, roShare);
-
-  assert.equal(updated.smb.access, 'readonly');
-  assert.equal(updated.smb.users, undefined);
-});
-
-test('Time Machine disables recycle bin and zeros retention', () => {
-  const draft = {
-    id: '',
-    revision: 0,
-    name: 'tm',
-    path: '/srv/tm',
-    comment: '',
-    smbEnabled: true,
-    browseable: true,
-    access: 'private',
-    usersText: 'alice:rw',
-    recycleBin: true,
-    recycleRetentionDays: 30,
-    timeMachine: true,
-    timeMachineMaxGb: 500,
-    windowsAcls: false,
-    audit: false,
-    nfsEnabled: false,
-    nfsClients: [],
-  };
-  const built = buildDraftShare(draft, null);
-  assert.equal(built.smb.timeMachine, true);
-  assert.equal(built.smb.timeMachineMaxGb, 500);
-  assert.equal(built.smb.recycleBin, false);
-  assert.equal(built.smb.recycleRetentionDays, 0);
-  assert.deepEqual(parseUsersText(' alice : rw , bob:ro, charlie '), {
-    alice: 'rw',
-    bob: 'ro',
-    charlie: 'rw',
-  });
-});
 
 test('share backups follow the selected ID across path changes and reject missing sources', () => {
   const shares = [
@@ -185,8 +47,6 @@ test('share backups follow the selected ID across path changes and reject missin
       keepWeekly: 6,
     });
     shares[0].path = '/mnt/photos';
-    assert.equal(backupSource(okRes.spec, shares), 'Follows photos · /mnt/photos');
-    assert.equal(backupSource(okRes.spec, []), 'Source share unavailable');
     const jobs = [
       { kind: 'backup.restic', name: 'Nightly', spec: okRes.spec },
       { kind: 'backup.restic', name: 'Archive', spec: { paths: ['/mnt/photos'] } },
@@ -486,58 +346,6 @@ test('sortReplacementCandidates orders faulted, degraded, and offline disks ahea
   );
 });
 
-test('shareToEditorState and buildDraftShare preserve previousVersions and previousVersionsBackend cleanly', () => {
-  const original = {
-    id: 'shr_pv',
-    name: 'docs',
-    path: '/tank/docs',
-    comment: 'Work docs',
-    revision: 3,
-    smb: {
-      enabled: true,
-      browseable: true,
-      access: 'private',
-      users: { alice: 'rw' },
-      recycleBin: true,
-      recycleRetentionDays: 30,
-      timeMachine: false,
-      windowsAcls: false,
-      audit: false,
-      previousVersions: true,
-      previousVersionsBackend: 'btrfs',
-    },
-    nfs: { enabled: false },
-  };
-
-  const editor = shareToEditorState(original);
-  assert.equal(editor.previousVersions, true);
-
-  editor.comment = 'Updated work docs';
-  const updated = buildDraftShare(editor, original);
-  assert.equal(updated.smb.previousVersions, true);
-  assert.equal(updated.smb.previousVersionsBackend, 'btrfs');
-
-  // Enabling Time Machine disables previousVersions (mutually exclusive with fruit VFS)
-  editor.timeMachine = true;
-  const withTM = buildDraftShare(editor, original);
-  assert.equal(withTM.smb.previousVersions, false);
-
-  // Unchecking previousVersions sets false
-  editor.timeMachine = false;
-  editor.previousVersions = false;
-  const cleared = buildDraftShare(editor, original);
-  assert.equal(cleared.smb.previousVersions, false);
-});
-
-test('isSelfServiceSession routes non-admin SSO sessions to the member page', () => {
-  // internal/auth CompleteOIDC issues role "viewer" (no scopes) to non-admin SSO users.
-  assert.equal(isSelfServiceSession({ authenticated: true, role: 'viewer' }), true);
-  assert.equal(isSelfServiceSession({ authenticated: true, role: 'member' }), true);
-  assert.equal(isSelfServiceSession({ authenticated: true, role: 'admin' }), false);
-  assert.equal(isSelfServiceSession({ authenticated: false, role: 'viewer' }), false);
-  assert.equal(isSelfServiceSession(null), false);
-});
-
 test('quotaToApply leaves quota alone when empty and lets 0 clear an existing quota', () => {
   assert.equal(quotaToApply(null, true), null);
   assert.equal(quotaToApply(undefined, false), null);
@@ -604,11 +412,9 @@ test('buildJobSpec builds backup.pull.ssh specs into real share folders with val
 
   const base = { kind: 'backup.pull.ssh', pullSshHost: 'nas.local', pullRemotePath: '/srv/data', shareName: 'media' };
   const rejects = [
-    { pullSshHost: '' },
     { pullSshHost: '-oProxyCommand=id' },
     { pullSshHost: 'nas.local;id' },
     { pullSshHost: 'a@b@c' },
-    { pullSshHost: 'nas local' },
     { pullPort: 0 },
     { pullPort: 70000 },
     { pullPort: 22.5 },

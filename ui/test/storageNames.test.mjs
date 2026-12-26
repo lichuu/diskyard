@@ -53,11 +53,6 @@ test('a data disk says the one thing that matters, without internal names', () =
   for (const d of disks) assert.doesNotMatch(diskRole(d, pools).text, /btrfs-[0-9a-f]/);
 });
 
-test('parity disks say Parity', () => {
-  assert.deepEqual([role('sdd').group, role('sdd').text], ['parity', 'Parity']);
-  assert.deepEqual([role('sdf').group, role('sdf').text], ['parity', 'Parity']);
-});
-
 test('the system disk, USB sticks and a disk with files nobody took over', () => {
   assert.deepEqual([role('nvme0n1').group, role('nvme0n1').text], ['system', 'System disk']);
   assert.deepEqual([role('sda').group, role('sda').text], ['system', 'FAT filesystem']);

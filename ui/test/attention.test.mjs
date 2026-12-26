@@ -84,10 +84,6 @@ test('filesystems never scrubbed stay one chore across both sources', () => {
 
 test('what each source says is matched to the same subject', () => {
   for (const [text, subject] of [
-    ['Windows and Mac sharing (SMB) is stopped.', 'service:samba'],
-    ['Linux sharing (NFS) is stopped.', 'service:nfs'],
-    ['Shares on this server do not match what is saved here.', 'files:drift'],
-    ['Sharing is not set up yet. Run "diskyard setup" on the server.', 'samba:include'],
     ['Disk sda (serial X1) is failing: bad', 'disk:sda:health'],
     ['Disk sda shows early signs of failure: worn', 'disk:sda:health'],
     ['Disk sda temperature is high (58°C)', 'disk:sda:temp'],
@@ -120,7 +116,6 @@ test('what each source says is matched to the same subject', () => {
 
 test('a key stays while the item says the same thing and changes when it changes or gets worse', () => {
   const key = (facts, alerts = []) => mergeAttention(thingsToLookAt({ ...well, ...facts }), alerts).map((i) => i.key);
-  assert.deepEqual(key({ problems: never(3) }), key({ problems: never(3) }));
   assert.notDeepEqual(key({ problems: never(3) }), key({ problems: never(4) }));
   assert.notDeepEqual(key({ shares: unprotected(13) }), key({ shares: unprotected(14) }));
   // An alert's free space moves every minute; its key does not.

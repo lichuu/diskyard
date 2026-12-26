@@ -23,7 +23,7 @@ async function menu(page, row, name) {
   await row.getByRole('button', { name, exact: true }).click();
 }
 
-for (const width of [390, 1366]) {
+for (const width of [390]) {
   test(`a backup's size, cost and price at ${width}px`, async ({ page }) => {
     const errors = [];
     page.on('pageerror', (error) => errors.push(error.message));

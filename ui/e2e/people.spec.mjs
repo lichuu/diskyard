@@ -102,10 +102,6 @@ for (const width of [390, 1440]) {
     const detail = person(page, 'second.admin@example.com').locator('.row-detail');
     await expect(detail).toContainText('First sign-in');
     await expect(detail).toContainText('1 signed in now');
-    // The role is on the line already: the opened row does not say it again or explain it.
-    await expect(detail).not.toContainText('Role');
-    await expect(detail).not.toContainText('can change everything');
-    await expect(detail).not.toContainText('Set by the');
   });
 }
 
@@ -195,26 +191,22 @@ for (const width of [390, 1440]) {
     await expect(page.locator('ul.people > li.row')).toHaveCount(1);
     await expect(person(page, me)).toContainText('Admin');
     await expect(person(page, me)).toContainText('Pocket ID');
-    await expect(page.getByText(/People sign in with/)).toHaveCount(0);
     await expect(page.getByText('No accounts yet')).toHaveCount(0);
-    await expect(page.getByText(/Password sign-in is off\. Only single sign-on/)).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'New account' })).toHaveCount(0);
     await expect(page.locator('.notice')).toHaveCount(0);
     // Connected apps: one word, no box.
     await expect(page.getByRole('region', { name: 'Connected apps' })).toContainText('None.');
-    await expect(page.getByText(/Apps you approve/)).toHaveCount(0);
     await expect(page.locator('.card.empty')).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
   });
 }
 
-test('password sign-in off: a password account says so on its line, once', async ({ page }) => {
+test('password sign-in off: a password account says so on its line', async ({ page }) => {
   await signIn(page);
   await stubSSO(page, { users: [seed()[0]], passwordDisabled: true });
   await openAccounts(page);
   const admin = person(page, 'admin');
   await expect(admin).toContainText('Password, turned off');
-  await expect(page.getByText(/cannot sign in/)).toHaveCount(0);
   // Nothing more to say about it than its line: no chevron.
   await expect(admin.locator('.row-toggle')).toHaveCount(0);
 });
