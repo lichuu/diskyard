@@ -43,11 +43,15 @@ class Console:
     for word in words:
       assert word in json.dumps(answer, ensure_ascii=False).replace('\\"', '"'), f"{method} {path}: no {word!r} in {answer}"
 
-  def setup(self) -> None:
-    code = self.machine.succeed(
+  def cli(self, command: str) -> str:
+    """Runs the diskyard command beside the web server."""
+    return self.machine.succeed(
       "cd / && runuser -u _diskyard -- diskyard --db /var/lib/diskyard/diskyard.db "
-      "--master-key /var/lib/diskyard/master.key setup-code"
-    ).strip()
+      f"--master-key /var/lib/diskyard/master.key {command}"
+    )
+
+  def setup(self) -> None:
+    code = self.cli("setup-code").strip()
     self.call("POST", "/api/v1/auth/setup", {"setupCode": code, "password": ADMIN_PASSWORD})
     self.login()
 
@@ -85,13 +89,22 @@ class Console:
   def pools(self) -> dict[tuple[str, str], Any]:
     return {(p["kind"], p["name"]): p for p in self.call("GET", "/api/v1/storage")["pools"]}
 
-  def wait_storage(self, what: str, good: Callable[[Any], bool]) -> Any:
-    """Waits until the storage report is good; parts of it are read in the background."""
+  def wait_storage(self, what: str, good: Callable[[Any], bool], restart: bool = True) -> Any:
+    """Waits until the storage report is good; parts of it are read in the background.
+
+    The web server keeps a report for 45 seconds. The command line reads a new
+    one: once that is good, one restart makes the web server read it too.
+    Without restart, the web server has to get there by itself.
+    """
     rep: Any = None
     for _ in range(90):
       rep = self.call("GET", "/api/v1/storage")
       if good(rep):
         return rep
+      if restart and good(json.loads(self.cli("storage"))):
+        restart = False
+        self.machine.succeed("systemctl restart diskyard-web.service")
+        self.wait()
       time.sleep(1)
     raise Exception(f"storage never showed {what}: {json.dumps(rep, indent=1)}")
 
