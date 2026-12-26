@@ -84,6 +84,9 @@ of the version it builds as the release notes.
   mounted Btrfs filesystem. It was refused with "not a valid btrfs
   filesystem". A folder in a subvolume that is not mounted itself is still
   refused, and the message says why.
+- A storage operation that takes a moment, such as activating a folder rule,
+  shows as done right after it ends. The page used to look only every two
+  seconds.
 
 ## 2.2.0
 

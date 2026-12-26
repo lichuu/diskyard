@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import {
   activityLabel,
+  followOperation,
   opStatusClass,
   opStatusLabel,
   opStepLabel,
@@ -48,4 +49,38 @@ test('running operations are always shown, then the latest finished ones', () =>
   assert.deepEqual(visibleOperations(ops, 2).map((o) => o.id), ['b', 'a']);
   const many = [mk('r1', 'running'), mk('r2', 'running'), mk('r3', 'running'), mk('x', 'ok')];
   assert.deepEqual(visibleOperations(many, 2).map((o) => o.id), ['r1', 'r2', 'r3']);
+});
+
+test('a running operation is read soon after the start, then every two seconds', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  let now = 0;
+  const at = [];
+  const stop = followOperation(async () => void at.push(now));
+  const advance = async (ms) => {
+    for (const end = now + ms; now < end; ) {
+      now += 100;
+      t.mock.timers.tick(100);
+      await null;
+      await null;
+    }
+  };
+  await advance(6000);
+  assert.deepEqual(at, [200, 400, 700, 1200, 2000, 4000, 6000]);
+  stop();
+  await advance(4000);
+  assert.equal(at.length, 7);
+});
+
+test('early reads wait for an answer, the two-second reads do not', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  let reads = 0;
+  const stop = followOperation(() => {
+    reads += 1;
+    return new Promise(() => {});
+  });
+  t.mock.timers.tick(1900);
+  assert.equal(reads, 1);
+  t.mock.timers.tick(2200);
+  assert.equal(reads, 3);
+  stop();
 });
