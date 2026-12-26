@@ -48,6 +48,43 @@ func TestRateLimitHoldsUnderConcurrency(t *testing.T) {
 	}
 }
 
+// Only an account that is gone ends its sessions. One that could not be read
+// right now refuses the request and leaves the session alone.
+func TestAnUnreadableAccountDoesNotSignOut(t *testing.T) {
+	ctx := t.Context()
+	dbPath := filepath.Join(t.TempDir(), "d.db")
+	st, err := store.Open(dbPath, filepath.Join(t.TempDir(), "k"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	m := auth.NewManager(st)
+	if _, err := m.CreateAccount(ctx, "alice", domain.RoleAdmin, "long-password"); err != nil {
+		t.Fatal(err)
+	}
+	tok, err := m.IssueSession(ctx, "alice", domain.RoleAdmin, "password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := store.OpenRawForTest(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(`ALTER TABLE accounts RENAME TO away`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.AuthenticateCookie(ctx, tok); err == nil {
+		t.Error("signed in without a readable account")
+	}
+	if _, err := raw.Exec(`ALTER TABLE away RENAME TO accounts`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.AuthenticateCookie(ctx, tok); err != nil {
+		t.Errorf("the session was ended: %v", err)
+	}
+}
+
 // An assistant never holds more than the person who approved it.
 func TestDemotedAdminLosesAdminAssistants(t *testing.T) {
 	ctx := context.Background()

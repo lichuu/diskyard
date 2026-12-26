@@ -518,9 +518,11 @@ func (m *Manager) AuthenticateCookie(ctx context.Context, token string) (Princip
 	role := sess.Role
 	if sess.AuthMethod == "password" {
 		acct, err := m.Store.GetAccount(ctx, sess.Actor)
-		if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
 			_ = m.Store.DeleteSession(ctx, h)
-			return Principal{}, store.ErrNotFound
+		}
+		if err != nil {
+			return Principal{}, err
 		}
 		role = acct.Role
 	}
