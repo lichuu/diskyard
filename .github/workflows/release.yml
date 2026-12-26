@@ -1,7 +1,8 @@
 name: Release
 
-# A v* tag builds, tests and attests a release, then creates it as a DRAFT
-# with the CHANGELOG.md section of its version; a person publishes it.
+# A v* tag builds and tests a release while the CI and NixOS checks run.
+# Once all of them pass, it is attested and created as a DRAFT with the
+# CHANGELOG.md section of its version; a person publishes it.
 # vX.Y.Z-PRE makes a pre-release. `make release-rehearsal RELEASE_TAG=...`
 # runs the same build and tests locally.
 
@@ -30,7 +31,6 @@ jobs:
 
   build:
     name: Build release files
-    needs: [ci, nixos]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -93,7 +93,7 @@ jobs:
 
   attest:
     name: Attest build provenance
-    needs: [build, test]
+    needs: [ci, nixos, build, test]
     # GitHub attests public repositories only, unless the plan is Enterprise.
     if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-latest
@@ -112,8 +112,16 @@ jobs:
 
   release:
     name: Draft GitHub release
-    needs: [build, test, attest]
-    if: ${{ !cancelled() && needs.test.result == 'success' && (needs.attest.result == 'success' || needs.attest.result == 'skipped') }}
+    needs: [ci, nixos, build, test, attest]
+    # !cancelled() lets this run when attest is skipped, but it also turns off
+    # the default check that every needed job passed, so each is checked here.
+    if: >-
+      ${{ !cancelled()
+      && needs.ci.result == 'success'
+      && needs.nixos.result == 'success'
+      && needs.build.result == 'success'
+      && needs.test.result == 'success'
+      && (needs.attest.result == 'success' || needs.attest.result == 'skipped') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
