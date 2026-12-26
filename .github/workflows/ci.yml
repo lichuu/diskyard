@@ -39,14 +39,33 @@ jobs:
         working-directory: ui
         run: npm audit --audit-level=moderate
 
-  verify:
+  go:
+    name: Go vet, format, and race tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - name: Go vet, format, and race tests
+        run: |
+          go vet ./...
+          unformatted=$(gofmt -l cmd internal); echo "$unformatted"; test -z "$unformatted"
+          go test -race -count=1 ./...
+
+  build:
+    name: Build the console, binaries and Debian package
+    runs-on: ubuntu-latest
+    outputs:
+      deb_version: ${{ steps.version.outputs.deb_version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Version
+        id: version
         run: |
           echo "VERSION=$(packaging/version.sh)" >> "$GITHUB_ENV"
-          echo "DEB_VERSION=$(packaging/version.sh --deb)" >> "$GITHUB_ENV"
+          echo "deb_version=$(packaging/version.sh --deb)" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -54,11 +73,6 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
-      - name: Go vet, format, and race tests
-        run: |
-          go vet ./...
-          unformatted=$(gofmt -l cmd internal); echo "$unformatted"; test -z "$unformatted"
-          go test -race -count=1 ./...
       - name: Export OpenAPI 3.1, generate TS client, check, test & build UI
         run: |
           go run ./cmd/diskyard openapi > ui/openapi.json
@@ -70,20 +84,90 @@ jobs:
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o bin/diskyardd ./cmd/diskyardd
       - name: Build amd64 Debian package
         run: bash packaging/deb/build.sh --version "${VERSION}" --arch amd64 --bin-dir bin --out-dir dist
+      # A tar, because an artifact drops the executable bit.
+      - name: Pack the build for the test jobs
+        run: tar -cf ci-build.tar bin dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-build
+          path: ci-build.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  browser:
+    name: Browser tests
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ci-build
+      - name: Unpack the build
+        run: tar -xf ci-build.tar
+      - name: Install the UI's npm packages
+        working-directory: ui
+        run: npm ci --no-audit --no-fund
       - name: Browser regression tests against the built console
         working-directory: ui
         run: |
           npx playwright install --with-deps chromium
           npm run test:browser
-      - name: Real Debian container tests (clean .deb install, integration, removal)
+
+  container:
+    name: Debian container (${{ matrix.name }})
+    needs: build
+    runs-on: ubuntu-latest
+    strategy:
+      # One failure must not hide the result of the others.
+      fail-fast: false
+      matrix:
+        include:
+          - name: clean .deb install
+            run: bash test/deb_clean_install.sh "dist/diskyard_${DEB_VERSION}_amd64.deb"
+          - name: integration
+            run: bash test/integration.sh
+          - name: removal
+            run: bash test/package_removal.sh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ci-build
+      - name: Unpack the build
+        run: tar -xf ci-build.tar
+      - name: Real Debian container test
+        env:
+          DEB_VERSION: ${{ needs.build.outputs.deb_version }}
+        run: ${{ matrix.run }}
+
+  # The one job that says everything built and passed. Only then is the .deb
+  # published as verified.
+  verify:
+    needs: [go, build, browser, container]
+    # Without always() a failed job would skip this one, and a skipped job
+    # does not count as a failure.
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every build and test job succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
         run: |
-          bash test/deb_clean_install.sh "dist/diskyard_${DEB_VERSION}_amd64.deb"
-          bash test/integration.sh
-          bash test/package_removal.sh
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
+          jq -e 'length > 0 and all(.[]; .result == "success")' <<<"$NEEDS" >/dev/null
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ci-build
+      - name: Unpack the build
+        run: tar -xf ci-build.tar
       - name: Upload verified amd64 Debian package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: diskyard-amd64-deb
-          path: dist/diskyard_${{ env.DEB_VERSION }}_amd64.deb
+          path: dist/diskyard_${{ needs.build.outputs.deb_version }}_amd64.deb
           if-no-files-found: error
           retention-days: 14
