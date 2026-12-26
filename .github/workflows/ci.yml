@@ -62,8 +62,10 @@ jobs:
           go-version-file: go.mod
           check-latest: true
           cache: false
+      # A filled cache is never saved again: changing the build flags of the
+      # tests needs a new prefix.
       - name: Go cache key
-        run: echo "GO_CACHE_KEY=go-race-${RUNNER_OS}-${RUNNER_ARCH}-${ImageOS}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum') }}" >> "$GITHUB_ENV"
+        run: echo "GO_CACHE_KEY=go-race2-${RUNNER_OS}-${RUNNER_ARCH}-${ImageOS}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum') }}" >> "$GITHUB_ENV"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -74,7 +76,9 @@ jobs:
         run: |
           go vet ./...
           unformatted=$(gofmt -l cmd internal); echo "$unformatted"; test -z "$unformatted"
-          go test -race -count=1 ./...
+          # -race also checks pointer use; in the SQLite package that is a third of
+          # the CPU time of these tests, so only that package goes without.
+          go test -race -count=1 -gcflags='modernc.org/...=-d=checkptr=0' ./...
 
   build:
     name: Build the console, binaries and Debian package
