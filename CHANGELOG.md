@@ -5,6 +5,8 @@ of the version it builds as the release notes.
 
 ## 2.3.0
 
+### Protection
+
 - **Protection** starts with your shares: which are backed up, which are not,
   and whose backup check failed, is missing or is out of date. From there you
   can back a share up, run or add a check, restore, or say that a share needs
@@ -16,17 +18,20 @@ of the version it builds as the release notes.
 - A backup check that is older than the backup's settings, overdue, stopped
   or paused is called out of date. It used to say that the backup had not
   been checked.
-- A new backup job for a repository whose password is saved no longer needs
-  the password typed again.
-- The line under a backup job's name is short: a few folders, how many more,
-  and the provider or host they go to. The opened row lists every folder, the
-  repository's address and the program.
 - The opened row of a backup job shows how big its repository is, how it grew
   and about what it costs a month. On S3 and Backblaze B2 it includes the old
   versions that the provider keeps, and bills, after a prune. Repositories are
   measured after each backup, or with **Measure now**. The price is filled in
   for Backblaze B2 and can be set for any other storage. Also in the API, MCP
   and `diskyard backup size`, `measure` and `price`.
+- The line under a backup job's name is short: a few folders, how many more,
+  and the provider or host they go to. The opened row lists every folder, the
+  repository's address and the program.
+- A new backup job for a repository whose password is saved no longer needs
+  the password typed again.
+
+### Backups and restores
+
 - Rustic is enough for backups; restic is optional. Without restic, Rustic's
   own check now comes before a job's first prune, and checks, monitoring,
   browsing and restoring use Rustic. Backup jobs that use restic stay with it
@@ -34,32 +39,36 @@ of the version it builds as the release notes.
 - Rustic also reaches SFTP, REST server, Azure, Google Cloud Storage and Swift
   repositories, with the addresses and logins restic uses. SFTP needs an SSH
   key stored with the repository and refuses a host key that is not trusted.
+- Rustic must be 0.12.0 or later. With an older one, browsing, restoring,
+  checking and pruning now say so.
 - **Program** can be changed for monitoring jobs too, and with
   `diskyard job program`, the API and MCP.
 - Rustic's check could pass over damage to the index and snapshot files of a
   repository it had a good copy of in its cache. Each check now starts with an
   empty cache of its own.
-- Restoring with Rustic opens the repository fewer times, so a small restore
-  from a remote repository takes less time.
-- Going back to a folder you already opened in a backup shows it at once. It
-  used to be read from the repository again.
 - Rustic takes more exclude patterns: `?*`, `[^.]*`, `..` and several `**`.
 - A backup that holds file names that are not UTF-8 can be browsed and checked
   with Rustic.
 - Opening a folder of a backup with Rustic opens the repository once instead of
   twice, so browsing a remote repository is faster.
-- **Protection** reads the snapshots of every share only when its Snapshots tab
-  is open. It used to ask for all of them on every tab and at every change.
-- `diskyard doctor` says which backup programs are installed.
-- Rustic must be 0.12.0 or later. With an older one, browsing, restoring,
-  checking and pruning now say so.
-- On NixOS, Diskyard refuses to change files the NixOS configuration makes,
-  such as `/etc/fstab`, before it changes anything, and says what to set
-  there. Share users work with and without `users.mutableUsers`. The flake
-  provides a Rustic that is new enough.
+- Going back to a folder you already opened in a backup shows it at once. It
+  used to be read from the repository again.
+- Restoring with Rustic opens the repository fewer times, so a small restore
+  from a remote repository takes less time.
 - After restoring Diskyard's settings on another machine, the backup job they
   came from can run at once. It could be refused as already running for up to
   two minutes.
+- `diskyard doctor` says which backup programs are installed.
+
+### Shares and storage
+
+- Saving an SMB share no longer has the NFS server look up its clients' names
+  again. While the name server did not answer, each save took 20 seconds and
+  the clients that are given by name lost their NFS exports.
+- A folder rule can be activated when a tier is an ordinary folder on a
+  mounted Btrfs filesystem. It was refused with "not a valid btrfs
+  filesystem". A folder in a subvolume that is not mounted itself is still
+  refused, and the message says why.
 - An NVMe drive is held to the temperature limits it states for itself, not to
   the 70 °C for SSDs, which such drives reach in normal use. SSD limits you
   chose yourself stay in force; the switch is under **Alert limits**.
@@ -67,30 +76,35 @@ of the version it builds as the release notes.
   sync that names every changed file, shows the start and the end of it. The
   whole text used to be sent with every refresh of the Storage page, and
   pushed the earlier output out of the operation's log.
+
+### The console
+
 - The console works in more than six tabs of one browser over plain HTTP. The
   seventh used to stay empty, because every open tab kept a connection.
 - A change made while the console's live connection was interrupted shows up
   once it is back. It used to be missing until the next change or a reload.
-- The diskyard name and icon at the top of the sidebar lead to the Overview.
-- A Heartbeat destination tells Gatus what is wrong, and no longer needs a
-  failure address for it.
-- The state of backups and the snapshot lists load faster on a server with
-  Btrfs snapshots. Diskyard ran the `btrfs` command once for each snapshot.
-- The 24-hour view of **Activity** on the Overview downloads about a tenth of
-  what it did and appears sooner on a slow connection or an old device.
-  `GET /api/v1/metrics/history` takes `series` and `points` to ask for less.
-- Saving an SMB share no longer has the NFS server look up its clients' names
-  again. While the name server did not answer, each save took 20 seconds and
-  the clients that are given by name lost their NFS exports.
-- The Overview and the snapshot lists are faster on a server with many ZFS
-  datasets, such as one where Docker keeps its layers on ZFS.
-- A folder rule can be activated when a tier is an ordinary folder on a
-  mounted Btrfs filesystem. It was refused with "not a valid btrfs
-  filesystem". A folder in a subvolume that is not mounted itself is still
-  refused, and the message says why.
 - A storage operation that takes a moment, such as activating a folder rule,
   shows as done right after it ends. The page used to look only every two
   seconds.
+- The 24-hour view of **Activity** on the Overview downloads about a tenth of
+  what it did and appears sooner on a slow connection or an old device.
+  `GET /api/v1/metrics/history` takes `series` and `points` to ask for less.
+- **Protection** reads the snapshots of every share only when its Snapshots tab
+  is open. It used to ask for all of them on every tab and at every change.
+- The state of backups and the snapshot lists load faster on a server with
+  Btrfs snapshots. Diskyard ran the `btrfs` command once for each snapshot.
+- The Overview and the snapshot lists are faster on a server with many ZFS
+  datasets, such as one where Docker keeps its layers on ZFS.
+- The diskyard name and icon at the top of the sidebar lead to the Overview.
+
+### Alerts and NixOS
+
+- A Heartbeat destination tells Gatus what is wrong, and no longer needs a
+  failure address for it.
+- On NixOS, Diskyard refuses to change files the NixOS configuration makes,
+  such as `/etc/fstab`, before it changes anything, and says what to set
+  there. Share users work with and without `users.mutableUsers`. The flake
+  provides a Rustic that is new enough.
 
 ## 2.2.0
 
