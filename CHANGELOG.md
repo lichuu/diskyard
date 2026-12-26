@@ -39,6 +39,8 @@ of the version it builds as the release notes.
 - Rustic's check could pass over damage to the index and snapshot files of a
   repository it had a good copy of in its cache. Each check now starts with an
   empty cache of its own.
+- Restoring with Rustic opens the repository fewer times, so a small restore
+  from a remote repository takes less time.
 - Rustic takes more exclude patterns: `?*`, `[^.]*`, `..` and several `**`.
 - A backup that holds file names that are not UTF-8 can be browsed and checked
   with Rustic.
