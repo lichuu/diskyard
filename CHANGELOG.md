@@ -44,6 +44,8 @@ of the version it builds as the release notes.
 - Rustic takes more exclude patterns: `?*`, `[^.]*`, `..` and several `**`.
 - A backup that holds file names that are not UTF-8 can be browsed and checked
   with Rustic.
+- Opening a folder of a backup with Rustic opens the repository once instead of
+  twice, so browsing a remote repository is faster.
 - `diskyard doctor` says which backup programs are installed.
 - Rustic must be 0.12.0 or later. With an older one, browsing, restoring,
   checking and pruning now say so.

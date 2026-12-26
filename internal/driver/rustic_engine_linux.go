@@ -816,6 +816,63 @@ func (r *rusticRepo) List(ctx context.Context, snapshot, dir string, visit func(
 	return err
 }
 
+// browse is List for a caller that needs no more of dir itself than what it
+// is. List finds that in the folder above, in a run of its own, and each run
+// opens the repository again. browse lists dir first, and looks above only
+// when Rustic finds no such folder or its answer cannot tell: `rustic ls` of
+// a file prints the file, as it prints a folder that holds only a file of
+// the folder's own name. Any other failure, such as a repository out of
+// reach, is returned at once: List would only wait for it again.
+func (r *rusticRepo) browse(ctx context.Context, snapshot, dir string, visit func(snapshotEntry) bool) error {
+	if dir == "/" {
+		return r.List(ctx, snapshot, dir, visit)
+	}
+	isDir := false       // dir is a folder, and visit knows
+	var same *rusticNode // the first item, when it may be dir itself
+	pass := func(n rusticNode) bool {
+		if !isDir {
+			isDir = true
+			if !visit(snapshotEntry{Path: dir, Kind: entryDir}) {
+				return false
+			}
+		}
+		return visit(n.entry(dir))
+	}
+	err := r.ls(ctx, snapshot, dir, false, func(n rusticNode) bool {
+		if !isDir && same == nil && n.Path == path.Base(dir) && n.Type != "dir" {
+			same = &n
+			return true
+		}
+		if same != nil {
+			first := *same
+			same = nil
+			if !pass(first) {
+				return false
+			}
+		}
+		return pass(n)
+	})
+	switch {
+	case !isDir && (errors.Is(err, errNotInSnapshot) || err != nil && strings.Contains(err.Error(), "is not a directory")):
+		return r.List(ctx, snapshot, dir, visit)
+	case isDir || err != nil:
+		return err
+	case same == nil:
+		visit(snapshotEntry{Path: dir, Kind: entryDir})
+		return nil
+	}
+	self, ok, err := r.node(ctx, snapshot, dir)
+	if err != nil || !ok {
+		return err
+	}
+	if self.Type == "dir" {
+		pass(*same)
+		return nil
+	}
+	visit(self.entry(path.Dir(dir)))
+	return nil
+}
+
 func (r *rusticRepo) Walk(ctx context.Context, snapshot string, visit func(snapshotEntry) bool) error {
 	return r.ls(ctx, snapshot, "", true, func(n rusticNode) bool { return visit(n.entry("/")) })
 }

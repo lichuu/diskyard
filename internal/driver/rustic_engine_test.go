@@ -7,9 +7,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -310,6 +312,98 @@ func TestRusticListsAFolderAsResticDoes(t *testing.T) {
 	wantSnap := domain.BackupSnapshot{ID: rusticTestID[:8], Time: "2026-12-01T03:00:00.5+01:00", Hostname: "nas", Paths: []string{"/srv"}}
 	if len(snaps) != 1 || snaps[0].ID != wantSnap.ID || snaps[0].Time != wantSnap.Time || snaps[0].Tags != nil || !slices.Equal(snaps[0].Paths, wantSnap.Paths) {
 		t.Fatalf("snapshots %+v", snaps)
+	}
+}
+
+// Each run opens the repository again, which takes seconds on a remote one:
+// a folder takes one, unless what Rustic lists may be a file.
+func TestRusticBrowsesAFolderInOneRun(t *testing.T) {
+	// Answers as Rustic 0.12 does, see TestRealRusticBrowse.
+	dir := fakeTools(t, map[string]string{"rustic": `for a in "$@"; do last=$a; done
+echo "${last#*:}" >> "@DIR@/args"
+fail() { printf 'Message:\n%s\n\n' "$1" >&2; exit 1; }
+case "${last#*:}" in
+/) echo '[{"path":"srv","type":"dir"}]' ;;
+/srv) echo '[{"path":"docs","type":"dir"},{"path":"empty","type":"dir"},{"path":"f","type":"file","size":3},{"path":"link","type":"symlink"},{"path":"same","type":"dir"},{"path":"nest","type":"dir"},{"path":"first","type":"dir"},{"path":"cut","type":"dir"},{"path":"torn","type":"dir"},{"path":"gone","type":"dir"},{"path":"big","type":"dir"}]' ;;
+/srv/docs) echo '[{"path":"b.txt","type":"file","size":3},{"path":"zz","type":"dir"},{"path":"a.txt","type":"file","size":1}]' ;;
+/srv/empty) echo '[]' ;;
+/srv/f) echo '[{"path":"f","type":"file","size":3}]' ;;
+/srv/link) echo '[{"path":"link","type":"symlink"}]' ;;
+/srv/same|/srv/same/same) echo '[{"path":"same","type":"file","size":4}]' ;;
+/srv/nest) echo '[{"path":"nest","type":"dir"}]' ;;
+/srv/first) echo '[{"path":"first","type":"file","size":5},{"path":"second","type":"file","size":6}]' ;;
+/srv/cut) echo '[{"path":"x","type":"file","size":7},'; fail 'pack is damaged' ;;
+/srv/torn) echo '[{"path":"torn","type":"file","size":8},'; fail 'pack is damaged' ;;
+/srv/gone) fail 'tree is damaged' ;;
+/srv/big) awk 'BEGIN { printf "["; for (i = 0; i < ` + fmt.Sprint(domain.MaxBackupFiles+3) + `; i++) printf "%s{\"path\":\"f%05d\",\"type\":\"file\"}", i ? "," : "", i; print "]" }' ;;
+/srv/f/*|/srv/same/same/*) fail 'f is not a directory.' ;;
+/offline*) fail 'no connection' ;;
+*) fail 'Node x not found in tree.' ;;
+esac
+`})
+	t.Setenv("TMPDIR", t.TempDir())
+	notIn := func(p string) string { return p + " is not in snapshot " + rusticTestID }
+	for _, c := range []struct {
+		path string
+		want string // the names listed, or the error
+		runs []string
+	}{
+		{"/", "srv/", []string{"/"}},
+		{"/srv/docs", "zz/ a.txt:1 b.txt:3", []string{"/srv/docs"}},
+		{"/srv/empty", "", []string{"/srv/empty"}},
+		{"/srv/nest", "nest/", []string{"/srv/nest"}},
+		{"/srv/first", "first:5 second:6", []string{"/srv/first"}},
+		// A file, and a folder that Rustic lists as it lists a file.
+		{"/srv/f", "/srv/f is a file, not a folder", []string{"/srv/f", "/srv"}},
+		{"/srv/link", "/srv/link is a file, not a folder", []string{"/srv/link", "/srv"}},
+		{"/srv/same", "same:4", []string{"/srv/same", "/srv"}},
+		{"/srv/same/same", "/srv/same/same is a file, not a folder", []string{"/srv/same/same", "/srv/same"}},
+		// Nothing there.
+		{"/srv/nope", notIn("/srv/nope"), []string{"/srv/nope", "/srv"}},
+		{"/nope/deeper", notIn("/nope/deeper"), []string{"/nope/deeper", "/nope"}},
+		{"/srv/f/x", notIn("/srv/f/x"), []string{"/srv/f/x", "/srv/f"}},
+		// Damage, or no connection: said at once, not after another try.
+		{"/srv/cut", "rustic ls failed: exit status 1: pack is damaged", []string{"/srv/cut"}},
+		{"/srv/torn", "rustic ls failed: exit status 1: pack is damaged", []string{"/srv/torn"}},
+		{"/srv/gone", "rustic ls failed: exit status 1: tree is damaged", []string{"/srv/gone"}},
+		{"/offline/x", "rustic ls failed: exit status 1: no connection", []string{"/offline/x"}},
+	} {
+		if err := os.RemoveAll(filepath.Join(dir, "args")); err != nil {
+			t.Fatal(err)
+		}
+		res, err := NewLinux().ListBackupFiles(context.Background(), "/srv/repo", testCreds, "rustic", rusticTestID, c.path)
+		var names []string
+		for _, f := range res.Files {
+			if path.Dir(f.Path) != c.path {
+				t.Errorf("%s lists %s", c.path, f.Path)
+			}
+			if f.IsDir {
+				names = append(names, path.Base(f.Path)+"/")
+			} else {
+				names = append(names, fmt.Sprintf("%s:%d", path.Base(f.Path), f.SizeBytes))
+			}
+		}
+		got := strings.Join(names, " ")
+		if err != nil {
+			got = err.Error()
+		}
+		if got != c.want || res.Truncated {
+			t.Errorf("%s: %q, truncated %v, want %q", c.path, got, res.Truncated, c.want)
+		}
+		if runs := readLines(t, filepath.Join(dir, "args")); !slices.Equal(runs, c.runs) {
+			t.Errorf("%s: Rustic listed %q, want %q", c.path, runs, c.runs)
+		}
+	}
+
+	if err := os.RemoveAll(filepath.Join(dir, "args")); err != nil {
+		t.Fatal(err)
+	}
+	res, err := NewLinux().ListBackupFiles(context.Background(), "/srv/repo", testCreds, "rustic", rusticTestID, "/srv/big")
+	if err != nil || len(res.Files) != domain.MaxBackupFiles || !res.Truncated {
+		t.Errorf("a large folder: %d files, truncated %v, %v", len(res.Files), res.Truncated, err)
+	}
+	if runs := readLines(t, filepath.Join(dir, "args")); !slices.Equal(runs, []string{"/srv/big"}) {
+		t.Errorf("a large folder: Rustic listed %q", runs)
 	}
 }
 
