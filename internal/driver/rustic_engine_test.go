@@ -362,11 +362,11 @@ esac
 		{"/srv/nope", notIn("/srv/nope"), []string{"/srv/nope", "/srv"}},
 		{"/nope/deeper", notIn("/nope/deeper"), []string{"/nope/deeper", "/nope"}},
 		{"/srv/f/x", notIn("/srv/f/x"), []string{"/srv/f/x", "/srv/f"}},
-		// Damage: what was listed before it is not listed twice.
+		// Damage, or no connection: said at once, not after another try.
 		{"/srv/cut", "rustic ls failed: exit status 1: pack is damaged", []string{"/srv/cut"}},
-		{"/srv/torn", "rustic ls failed: exit status 1: pack is damaged", []string{"/srv/torn", "/srv", "/srv/torn"}},
-		{"/srv/gone", "rustic ls failed: exit status 1: tree is damaged", []string{"/srv/gone", "/srv", "/srv/gone"}},
-		{"/offline/x", "rustic ls failed: exit status 1: no connection", []string{"/offline/x", "/offline"}},
+		{"/srv/torn", "rustic ls failed: exit status 1: pack is damaged", []string{"/srv/torn"}},
+		{"/srv/gone", "rustic ls failed: exit status 1: tree is damaged", []string{"/srv/gone"}},
+		{"/offline/x", "rustic ls failed: exit status 1: no connection", []string{"/offline/x"}},
 	} {
 		if err := os.RemoveAll(filepath.Join(dir, "args")); err != nil {
 			t.Fatal(err)

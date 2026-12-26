@@ -12,7 +12,6 @@ package driver
 import (
 	"context"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -137,9 +136,12 @@ func TestRealRusticBrowse(t *testing.T) {
 			t.Errorf("%q:\nrustic %+v\nrestic %+v %s", c.path, got, want, fail)
 		}
 	}
-	bad := creds
-	bad.Password = "wrong"
-	if _, err := NewLinux().ListBackupFiles(ctx, repo, bad, "rustic", id, data); err == nil || errors.Is(err, errNotInSnapshot) {
-		t.Errorf("a wrong password: %v", err)
+
+	// A repository that does not open is tried once, and says what List says.
+	creds.Password = "wrong"
+	p := filepath.Join(data, "docs")
+	want := openEngine(t, "rustic", realRepo{"local", repo, creds}).List(ctx, id, p, func(snapshotEntry) bool { return true })
+	if _, fail, runs := browse("rustic", p); want == nil || fail != want.Error() || runs != 1 {
+		t.Errorf("a wrong password: %q after %d runs, want %v after one", fail, runs, want)
 	}
 }

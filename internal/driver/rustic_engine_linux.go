@@ -802,8 +802,10 @@ func (r *rusticRepo) List(ctx context.Context, snapshot, dir string, visit func(
 // browse is List for a caller that needs no more of dir itself than what it
 // is. List finds that in the folder above, in a run of its own, and each run
 // opens the repository again. browse lists dir first, and looks above only
-// when that fails or cannot tell: `rustic ls` of a file prints the file, as
-// it prints a folder that holds only a file of the folder's own name.
+// when Rustic finds no such folder or its answer cannot tell: `rustic ls` of
+// a file prints the file, as it prints a folder that holds only a file of
+// the folder's own name. Any other failure, such as a repository out of
+// reach, is returned at once: List would only wait for it again.
 func (r *rusticRepo) browse(ctx context.Context, snapshot, dir string, visit func(snapshotEntry) bool) error {
 	if dir == "/" {
 		return r.List(ctx, snapshot, dir, visit)
@@ -834,10 +836,10 @@ func (r *rusticRepo) browse(ctx context.Context, snapshot, dir string, visit fun
 		return pass(n)
 	})
 	switch {
-	case isDir || err != nil && ctx.Err() != nil:
-		return err
-	case err != nil:
+	case !isDir && (errors.Is(err, errNotInSnapshot) || err != nil && strings.Contains(err.Error(), "is not a directory")):
 		return r.List(ctx, snapshot, dir, visit)
+	case isDir || err != nil:
+		return err
 	case same == nil:
 		visit(snapshotEntry{Path: dir, Kind: entryDir})
 		return nil
