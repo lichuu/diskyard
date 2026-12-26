@@ -41,6 +41,8 @@ of the version it builds as the release notes.
   empty cache of its own.
 - Restoring with Rustic opens the repository fewer times, so a small restore
   from a remote repository takes less time.
+- Going back to a folder you already opened in a backup shows it at once. It
+  used to be read from the repository again.
 - Rustic takes more exclude patterns: `?*`, `[^.]*`, `..` and several `**`.
 - A backup that holds file names that are not UTF-8 can be browsed and checked
   with Rustic.
