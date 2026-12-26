@@ -14,6 +14,8 @@
 #   CGO_ENABLED=0 go test -c -tags realtools -o bin/placement-detach.test ./internal/driver
 #   .dev/swarm/testvm run detach . bash test/placement_detach_realtools.sh
 #
+# DYDET_FS=btrfs runs it on Btrfs instead of ext4.
+#
 # It mounts two spare disks (DYAGENT1, DYAGENT2), changes /etc/fstab and the
 # mount unit for its own folder only, and leaves the machine as it found it:
 # mounts stopped, fstab lines gone, folders removed, the two disks wiped.
@@ -46,7 +48,10 @@ trap cleanup EXIT
 echo "== two spare disks, formatted and mounted as the tiers"
 for i in 1 2; do
 	d=${DISKS[$((i - 1))]}
-	mkfs.ext4 -q -F -L "dydet$i" "$d"
+	case ${DYDET_FS:-ext4} in
+	btrfs) mkfs.btrfs -q -f -L "dydet$i" "$d" ;;
+	*) mkfs.ext4 -q -F -L "dydet$i" "$d" ;;
+	esac
 	mkdir -p "/mnt/dydet$i"
 	mount -L "dydet$i" "/mnt/dydet$i"
 	mkdir -p "/mnt/dydet$i/imports"

@@ -7,7 +7,7 @@ A rule is a mergerfs mount of the rule's folder over the folders of both tiers. 
 ## Requirements
 
 - mergerfs installed. Different keep-free amounts on the two tiers need mergerfs 2.31.0 or later; an older mergerfs refuses such a rule.
-- The tier folders on distinct mounted ext4, XFS or Btrfs filesystems inside the share roots.
+- The tier folders on distinct mounted ext4, XFS or Btrfs filesystems inside the share roots. A tier folder in a Btrfs subvolume needs that subvolume mounted itself.
 
 ## A rule's life
 

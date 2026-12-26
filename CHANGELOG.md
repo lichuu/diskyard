@@ -68,6 +68,10 @@ of the version it builds as the release notes.
 - The diskyard name and icon at the top of the sidebar lead to the Overview.
 - A Heartbeat destination tells Gatus what is wrong, and no longer needs a
   failure address for it.
+- A folder rule can be activated when a tier is an ordinary folder on a
+  mounted Btrfs filesystem. It was refused with "not a valid btrfs
+  filesystem". A folder in a subvolume that is not mounted itself is still
+  refused, and the message says why.
 
 ## 2.2.0
 

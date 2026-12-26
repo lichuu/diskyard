@@ -200,7 +200,22 @@ func observeAssignment(ctx context.Context, dirPath string, env identityEnv) (do
 		// btrfs is the only tool that lists them all and says which are gone.
 		out.PoolKind = "btrfs"
 		out.PoolID = out.FSUUID
-		observeBtrfsMembers(ctx, env, ix, &out, dir, src)
+		if !out.OwnMount {
+			// A subvolume below the mount is a filesystem tree of its own, with
+			// its own device number. Neither the mount nor the folder's inode
+			// says which one it is (a snapshot keeps every inode number), so
+			// another subvolume put in its place could not be told apart.
+			top, err := env.stat(out.MountPoint)
+			if err != nil {
+				out.Problem = "cannot read the mount point " + out.MountPoint + ": " + err.Error()
+				return out, nil
+			}
+			if top.Dev != st.Dev {
+				out.Problem = "it is in a Btrfs subvolume that is not mounted itself, so a snapshot put in its place could not be told apart; mount that subvolume and use the mounted folder"
+				return out, nil
+			}
+		}
+		observeBtrfsMembers(ctx, env, ix, &out, src)
 	case node.Type == "lvm":
 		out.PoolKind = "lvm"
 		observeLVMMembers(ctx, env, ix, &out, node)
@@ -423,11 +438,12 @@ func membersFromPoolNames(env identityEnv, ix deviceIndex, names []poolDevice) [
 	return out
 }
 
-// observeBtrfsMembers fills in the devices of the Btrfs filesystem mounted at
-// dir, from `btrfs filesystem show`, which is the only thing that lists every
-// device of a Btrfs filesystem and says which of them are missing.
-func observeBtrfsMembers(ctx context.Context, env identityEnv, ix deviceIndex, out *domain.ObservedAssignment, dir string, src string) {
-	stdout, err := env.runIf(ctx, "btrfs", "filesystem", "show", dir)
+// observeBtrfsMembers fills in the devices of the Btrfs filesystem out is on,
+// from `btrfs filesystem show`, which is the only thing that lists every
+// device of a Btrfs filesystem and says which of them are missing. It takes a
+// mount point, and refuses a folder inside one.
+func observeBtrfsMembers(ctx context.Context, env identityEnv, ix deviceIndex, out *domain.ObservedAssignment, src string) {
+	stdout, err := env.runIf(ctx, "btrfs", "filesystem", "show", out.MountPoint)
 	if err != nil {
 		out.Problem = "cannot read the Btrfs filesystem: " + err.Error()
 		return
@@ -435,7 +451,7 @@ func observeBtrfsMembers(ctx context.Context, env identityEnv, ix deviceIndex, o
 	pools, _ := parseBtrfsShow(stdout)
 	pool := btrfsPoolFor(pools, src, out.MountSource)
 	if pool == nil {
-		out.Problem = "`btrfs filesystem show` did not report a filesystem for " + dir
+		out.Problem = "`btrfs filesystem show` did not report a filesystem for " + out.MountPoint
 		return
 	}
 	out.PoolName = pool.Name
