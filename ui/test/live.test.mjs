@@ -1,0 +1,226 @@
+import test, { beforeEach, mock } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { connectLive } from '../src/lib/live.ts';
+
+let sources, page, told, connected, refused, disconnect, serverId;
+
+function event(type, id) {
+  return Object.assign(new Event(type), { lastEventId: `run-${id}` });
+}
+
+class FakeEventSource extends EventTarget {
+  static CLOSED = 2;
+  readyState = 0;
+  constructor() {
+    super();
+    sources.push(this);
+  }
+  opens() {
+    this.readyState = 1;
+    this.dispatchEvent(event('hello', serverId));
+  }
+  /** The connection breaks; a refused one is not tried again by the browser. */
+  fails(refused = false) {
+    this.readyState = refused ? 2 : 0;
+    this.onerror();
+  }
+  says(topic) {
+    this.dispatchEvent(event(topic, ++serverId));
+  }
+  close() {
+    this.readyState = 2;
+  }
+}
+
+const live = () => sources.filter((s) => s.readyState !== 2);
+
+function look(visible) {
+  page.hidden = !visible;
+  page.dispatchEvent(new Event('visibilitychange'));
+}
+
+function start({ hidden = false } = {}) {
+  page.hidden = hidden;
+  disconnect = connectLive({
+    onChange: (topic) => told.push(topic),
+    onConnected: (c) => connected.push(c),
+    onRefused: () => (refused += 1),
+  });
+}
+
+beforeEach(() => {
+  mock.timers.reset();
+  mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 });
+  sources = [];
+  told = [];
+  connected = [];
+  refused = 0;
+  serverId = 7;
+  page = new EventTarget();
+  globalThis.document = page;
+  globalThis.EventSource = FakeEventSource;
+});
+
+test('the first connection of a page being looked at asks for nothing more', () => {
+  start();
+  sources[0].opens();
+  mock.timers.tick(5000);
+  assert.deepEqual(told, []);
+  assert.deepEqual(connected, [true]);
+});
+
+test('one change is told at once, by its topic', () => {
+  start();
+  sources[0].opens();
+  sources[0].says('jobs');
+  mock.timers.tick(20);
+  assert.deepEqual(told, ['jobs']);
+});
+
+test('different topics close together are told as one change of everything', () => {
+  start();
+  sources[0].opens();
+  sources[0].says('shares');
+  sources[0].says('jobs');
+  mock.timers.tick(1000);
+  assert.deepEqual(told, ['']);
+});
+
+test('a burst is told a few times, and its last change is never left out', () => {
+  start();
+  sources[0].opens();
+  for (let i = 0; i < 20; i++) {
+    sources[0].says('jobs');
+    mock.timers.tick(100);
+  }
+  const during = told.length;
+  assert.ok(during >= 3 && during <= 5, `told ${during} times`);
+  sources[0].says('shares');
+  mock.timers.tick(500);
+  assert.notEqual(told.at(-1), 'jobs');
+});
+
+test('a hidden page holds no connection, and catches up once on what it missed', () => {
+  start();
+  sources[0].opens();
+  look(false);
+  assert.equal(live().length, 0);
+  mock.timers.tick(60_000);
+  assert.equal(sources.length, 1);
+  serverId += 3;
+  look(true);
+  assert.equal(live().length, 1);
+  assert.deepEqual(told, []);
+  sources[1].opens();
+  mock.timers.tick(5000);
+  assert.deepEqual(told, ['']);
+});
+
+test('a page shown again asks for nothing when nothing changed', () => {
+  start();
+  sources[0].opens();
+  sources[0].says('jobs');
+  mock.timers.tick(1000);
+  for (let i = 0; i < 20; i++) {
+    look(false);
+    look(true);
+    if (i % 3) live()[0].opens();
+    mock.timers.tick(100);
+  }
+  assert.equal(live().length, 1);
+  assert.deepEqual(told, ['jobs']);
+});
+
+test('a change that was not told yet when the page was hidden is told on return', () => {
+  start();
+  sources[0].opens();
+  sources[0].says('jobs');
+  look(false);
+  mock.timers.tick(5000);
+  assert.deepEqual(told, []);
+  look(true);
+  sources[1].opens();
+  mock.timers.tick(20);
+  assert.deepEqual(told, ['']);
+});
+
+test('a page hidden before its first connection was up catches up on return', () => {
+  start();
+  look(false);
+  look(true);
+  sources[1].opens();
+  mock.timers.tick(20);
+  assert.deepEqual(told, ['']);
+});
+
+test('a page opened in the background connects when it is first looked at', () => {
+  start({ hidden: true });
+  mock.timers.tick(5000);
+  assert.equal(sources.length, 0);
+  look(true);
+  sources[0].opens();
+  mock.timers.tick(20);
+  assert.deepEqual(told, ['']);
+});
+
+test('switching back and forth while much changes does not pile up', () => {
+  start();
+  sources[0].opens();
+  for (let i = 0; i < 20; i++) {
+    look(false);
+    serverId += 1;
+    look(true);
+    live()[0].opens();
+    mock.timers.tick(100);
+  }
+  assert.ok(told.length <= 5, `told ${told.length} times in 2 s`);
+});
+
+test('a lost connection is made up for when the browser has it back', () => {
+  start();
+  sources[0].opens();
+  sources[0].fails();
+  mock.timers.tick(5000);
+  assert.deepEqual(told, []);
+  assert.equal(sources.length, 1, 'the browser reconnects by itself');
+  sources[0].opens();
+  mock.timers.tick(20);
+  assert.deepEqual(told, ['']);
+  assert.deepEqual(connected, [true, false, true]);
+});
+
+test('a refused connection is tried again, less and less often', () => {
+  start();
+  sources[0].fails(true);
+  assert.equal(refused, 1);
+  mock.timers.tick(2999);
+  assert.equal(sources.length, 1);
+  mock.timers.tick(1);
+  assert.equal(sources.length, 2);
+  for (let i = 0; i < 10; i++) {
+    live()[0]?.fails(true);
+    mock.timers.tick(30_000);
+  }
+  const before = sources.length;
+  sources.at(-1).fails(true);
+  mock.timers.tick(29_999);
+  assert.equal(sources.length, before);
+  mock.timers.tick(1);
+  sources.at(-1).opens();
+  mock.timers.tick(20);
+  assert.deepEqual(told, ['']);
+});
+
+test('after disconnecting nothing connects or is told', () => {
+  start();
+  sources[0].opens();
+  sources[0].says('jobs');
+  disconnect();
+  look(false);
+  look(true);
+  mock.timers.tick(60_000);
+  assert.equal(sources.length, 1);
+  assert.equal(live().length, 0);
+  assert.deepEqual(told, []);
+});

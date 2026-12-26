@@ -14,7 +14,8 @@
     isReadOnlySession,
     type SessionLike,
   } from './lib/access';
-  import { clearAllDirty, confirmDiscard, installBeforeUnloadGuard, setDirty } from './lib/dirty.svelte';
+  import { clearAllDirty, confirmDiscard, hasUnsavedEdits, installBeforeUnloadGuard, setDirty } from './lib/dirty.svelte';
+  import { connectLive } from './lib/live';
   import {
     formatHash,
     makeRoute,
@@ -267,18 +268,25 @@
     if (session?.authenticated && !isMemberSelfService(session)) void refreshNotices();
   });
 
-  let es: EventSource | null = null;
+  let disconnect: (() => void) | null = null;
   function connectSSE() {
-    if (es) return;
-    es = new EventSource('/api/v1/events');
-    es.onopen = () => { sseConnected = true; };
-    es.onerror = () => { sseConnected = false; };
-    for (const topic of ['shares', 'users', 'storage', 'jobs', 'config']) {
-      es.addEventListener(topic, () => {
+    disconnect ??= connectLive({
+      onChange: (topic) => {
         liveTopic = topic;
         liveTick += 1;
-      });
-    }
+      },
+      onConnected: (connected) => { sseConnected = connected; },
+      onRefused: () => void checkSignedOut(),
+    });
+  }
+
+  // Signed out in another tab, or the session ran out. Unsaved edits stay on
+  // screen: they can still be saved after signing in again in another tab.
+  async function checkSignedOut() {
+    const res = await api.GET('/api/v1/session').catch(() => null);
+    if (!disconnect || !res?.data || res.data.authenticated || hasUnsavedEdits()) return;
+    session = res.data;
+    resetSessionUI();
   }
 
   async function submitAuth(e: SubmitEvent) {
@@ -332,8 +340,8 @@
   }
 
   function resetSessionUI(clearHash = false) {
-    es?.close();
-    es = null;
+    disconnect?.();
+    disconnect = null;
     sseConnected = false;
     paletteOpen = false;
     menuOpen = false;
@@ -347,6 +355,11 @@
     memberPassConfirm = '';
     route = { section: 'overview', tab: null };
     pendingNewShare = false;
+    try {
+      sessionStorage.removeItem('diskyard.overview');
+    } catch {
+      // Nothing kept, nothing to remove.
+    }
     clearAllDirty();
     resetNotices();
     resolveConfirm(false);
@@ -357,11 +370,6 @@
   }
 
   async function signOut() {
-    try {
-      sessionStorage.removeItem('diskyard.overview');
-    } catch {
-      // Nothing kept, nothing to remove.
-    }
     if (!(await confirmDiscard())) return;
     await api.POST('/api/v1/auth/logout');
     resetSessionUI(true);
@@ -397,7 +405,7 @@
     window.addEventListener('hashchange', onHashChange);
     checkSession();
     return () => {
-      es?.close();
+      disconnect?.();
       window.removeEventListener('hashchange', onHashChange);
       uninstallBeforeUnload();
     };
