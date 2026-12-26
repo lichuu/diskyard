@@ -17,10 +17,6 @@ export function clearAllDirty(): void {
   registry.clearAll();
 }
 
-export function hasUnsavedEdits(): boolean {
-  return registry.has();
-}
-
 /**
  * Resolves true when nothing matching `ids` (default: any form) is dirty, or
  * the user agreed to throw the edits away; their discard callbacks have run.

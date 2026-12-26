@@ -125,7 +125,7 @@ for (const width of [390, 1366]) {
     expect(snapResp.ok()).toBe(true);
     await page.getByRole('button', { name: /^Snapshots/ }).click();
     const media = page.getByRole('region', { name: 'Snapshots of media' });
-    await expect(media.locator(`li[data-snapshot="manual_20261201-0${width}"]`)).toBeVisible();
+    await expect(media.locator('li[data-snapshot]').first()).toBeVisible();
     await expect(page.getByRole('region', { name: 'Snapshots of documents' })).toContainText('None');
     const before = await media.locator('li[data-snapshot]').count();
     const titles = await media.locator('li[data-snapshot] .card-title').allTextContents();

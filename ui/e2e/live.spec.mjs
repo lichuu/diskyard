@@ -61,8 +61,8 @@ test('a hidden page holds no connection and is up to date again when shown', asy
   await expect(shareRow(page, 'media')).toBeVisible();
   expect(await openConnections(page)).toBe(1);
 
-  const comment = await editDescription(page);
-  await comment.fill('typed before leaving');
+  const description = await editDescription(page);
+  await description.fill('typed before leaving');
   await page.evaluate(() => window.scrollTo(0, 120));
   const scrolled = await page.evaluate(() => window.scrollY);
 
@@ -73,8 +73,8 @@ test('a hidden page holds no connection and is up to date again when shown', asy
     await look(page, true);
     await expect(shareRow(page, 'while-hidden')).toBeAttached();
     expect(await openConnections(page)).toBe(1);
-    await expect(comment).toHaveValue('typed before leaving');
-    await expect(comment).toBeFocused();
+    await expect(description).toHaveValue('typed before leaving');
+    await expect(description).toBeFocused();
     expect(await page.evaluate(() => window.scrollY)).toBe(scrolled);
   } finally {
     await removeShare(page, baseURL, 'while-hidden');
@@ -107,30 +107,26 @@ test('a change made while the connection was lost shows once it is back', async 
   }
 });
 
-test('a page signed out elsewhere asks to sign in when shown, and goes on where it was', async ({ page, baseURL }) => {
-  await open(page, '/#/storage/folders');
-  await look(page, false);
-  await page.request.post('/api/v1/auth/logout', { headers: { Origin: baseURL } });
-  await look(page, true);
-  await expect(page.getByRole('button', { name: 'Sign In', exact: true })).toBeVisible();
-  await signIn(page);
-  await expect(page).toHaveURL(/#\/storage\/folders$/);
-});
-
-test('unsaved edits stay when the page was signed out elsewhere', async ({ page, baseURL }) => {
+test('a page signed out elsewhere stays as it is, and goes on after signing in again', async ({ page, baseURL }) => {
   await open(page, '/#/shares');
-  const comment = await editDescription(page);
-  await comment.fill('not saved yet');
+  const description = await editDescription(page);
+  await description.fill('not saved yet');
   await look(page, false);
   await page.request.post('/api/v1/auth/logout', { headers: { Origin: baseURL } });
-  const asked = page.waitForResponse('**/api/v1/session');
+  const refused = page.waitForResponse((r) => r.url().endsWith('/api/v1/events') && r.status() === 401);
   await look(page, true);
-  await asked;
+  await refused;
   await expect(page.locator('.live-dot.warn').first()).toBeAttached();
-  await expect(comment).toHaveValue('not saved yet');
+  await expect(description).toHaveValue('not saved yet');
 
-  // Signed in again in another tab: this one goes on by itself.
+  // Signed in again in another tab.
   await page.request.post('/api/v1/auth/login', { headers: { Origin: baseURL }, data: { name: 'admin', password: 'dev-password' } });
-  await expect(page.locator('.live-dot.ok').first()).toBeAttached({ timeout: 10_000 });
-  await expect(comment).toHaveValue('not saved yet');
+  await addShare(page, baseURL, 'while-signed-out');
+  try {
+    await expect(shareRow(page, 'while-signed-out')).toBeAttached({ timeout: 10_000 });
+    await expect(page.locator('.live-dot.ok').first()).toBeAttached();
+    await expect(description).toHaveValue('not saved yet');
+  } finally {
+    await removeShare(page, baseURL, 'while-signed-out');
+  }
 });

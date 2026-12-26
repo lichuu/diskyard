@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import { connectLive } from '../src/lib/live.ts';
 
-let sources, page, told, connected, refused, disconnect, serverId;
+let sources, page, told, connected, disconnect, serverId;
 
 function event(type, id) {
   return Object.assign(new Event(type), { lastEventId: `run-${id}` });
@@ -45,7 +45,6 @@ function start({ hidden = false } = {}) {
   disconnect = connectLive({
     onChange: (topic) => told.push(topic),
     onConnected: (c) => connected.push(c),
-    onRefused: () => (refused += 1),
   });
 }
 
@@ -55,7 +54,6 @@ beforeEach(() => {
   sources = [];
   told = [];
   connected = [];
-  refused = 0;
   serverId = 7;
   page = new EventTarget();
   globalThis.document = page;
@@ -87,6 +85,16 @@ test('different topics close together are told as one change of everything', () 
   assert.deepEqual(told, ['']);
 });
 
+test('the change right after another one does not wait either', () => {
+  start();
+  sources[0].opens();
+  sources[0].says('jobs');
+  mock.timers.tick(100);
+  sources[0].says('shares');
+  mock.timers.tick(20);
+  assert.deepEqual(told, ['jobs', 'shares']);
+});
+
 test('a burst is told a few times, and its last change is never left out', () => {
   start();
   sources[0].opens();
@@ -94,10 +102,9 @@ test('a burst is told a few times, and its last change is never left out', () =>
     sources[0].says('jobs');
     mock.timers.tick(100);
   }
-  const during = told.length;
-  assert.ok(during >= 3 && during <= 5, `told ${during} times`);
+  assert.ok(told.length >= 4 && told.length <= 6, `told ${told.length} times`);
   sources[0].says('shares');
-  mock.timers.tick(500);
+  mock.timers.tick(1000);
   assert.notEqual(told.at(-1), 'jobs');
 });
 
@@ -174,7 +181,7 @@ test('switching back and forth while much changes does not pile up', () => {
     live()[0].opens();
     mock.timers.tick(100);
   }
-  assert.ok(told.length <= 5, `told ${told.length} times in 2 s`);
+  assert.ok(told.length <= 6, `told ${told.length} times in 2 s`);
 });
 
 test('a lost connection is made up for when the browser has it back', () => {
@@ -193,7 +200,6 @@ test('a lost connection is made up for when the browser has it back', () => {
 test('a refused connection is tried again, less and less often', () => {
   start();
   sources[0].fails(true);
-  assert.equal(refused, 1);
   mock.timers.tick(2999);
   assert.equal(sources.length, 1);
   mock.timers.tick(1);
@@ -210,6 +216,46 @@ test('a refused connection is tried again, less and less often', () => {
   sources.at(-1).opens();
   mock.timers.tick(20);
   assert.deepEqual(told, ['']);
+});
+
+test('a connection nothing comes through any more is replaced', () => {
+  start();
+  sources[0].opens();
+  for (let i = 0; i < 10; i++) {
+    mock.timers.tick(25_000);
+    sources[0].dispatchEvent(event('ping', serverId));
+  }
+  assert.equal(sources.length, 1, 'a quiet server that still says something is left alone');
+  mock.timers.tick(60_000);
+  assert.equal(sources.length, 2);
+  assert.equal(live().length, 1);
+  sources[1].opens();
+  mock.timers.tick(20);
+  assert.deepEqual(told, ['']);
+});
+
+test('while the server is away a page tries rarely, and one hidden not at all', () => {
+  start();
+  sources[0].opens();
+  for (let t = 0; t < 300; t++) {
+    if (sources.at(-1).readyState !== 2) sources.at(-1).fails(true);
+    mock.timers.tick(1000);
+  }
+  assert.ok(sources.length <= 15, `${sources.length} connections in 5 minutes`);
+  look(false);
+  const before = sources.length;
+  mock.timers.tick(300_000);
+  assert.equal(sources.length, before);
+  assert.deepEqual(told, []);
+});
+
+test('a browser that does not say whether a page is hidden stays connected', () => {
+  start({ hidden: null });
+  sources[0].opens();
+  sources[0].says('jobs');
+  mock.timers.tick(20);
+  assert.deepEqual(told, ['jobs']);
+  assert.equal(live().length, 1);
 });
 
 test('after disconnecting nothing connects or is told', () => {

@@ -101,7 +101,7 @@ func (b *EventBroker) ServeSSE(w http.ResponseWriter, r *http.Request, version s
 			if !signedIn() {
 				return
 			}
-			send(": ping\n\n")
+			send("event: ping\ndata: {}\n\n")
 		}
 	}
 }

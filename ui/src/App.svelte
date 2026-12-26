@@ -14,7 +14,7 @@
     isReadOnlySession,
     type SessionLike,
   } from './lib/access';
-  import { clearAllDirty, confirmDiscard, hasUnsavedEdits, installBeforeUnloadGuard, setDirty } from './lib/dirty.svelte';
+  import { clearAllDirty, confirmDiscard, installBeforeUnloadGuard, setDirty } from './lib/dirty.svelte';
   import { connectLive } from './lib/live';
   import {
     formatHash,
@@ -276,17 +276,7 @@
         liveTick += 1;
       },
       onConnected: (connected) => { sseConnected = connected; },
-      onRefused: () => void checkSignedOut(),
     });
-  }
-
-  // Signed out in another tab, or the session ran out. Unsaved edits stay on
-  // screen: they can still be saved after signing in again in another tab.
-  async function checkSignedOut() {
-    const res = await api.GET('/api/v1/session').catch(() => null);
-    if (!disconnect || !res?.data || res.data.authenticated || hasUnsavedEdits()) return;
-    session = res.data;
-    resetSessionUI();
   }
 
   async function submitAuth(e: SubmitEvent) {
@@ -355,11 +345,6 @@
     memberPassConfirm = '';
     route = { section: 'overview', tab: null };
     pendingNewShare = false;
-    try {
-      sessionStorage.removeItem('diskyard.overview');
-    } catch {
-      // Nothing kept, nothing to remove.
-    }
     clearAllDirty();
     resetNotices();
     resolveConfirm(false);
@@ -370,6 +355,11 @@
   }
 
   async function signOut() {
+    try {
+      sessionStorage.removeItem('diskyard.overview');
+    } catch {
+      // Nothing kept, nothing to remove.
+    }
     if (!(await confirmDiscard())) return;
     await api.POST('/api/v1/auth/logout');
     resetSessionUI(true);
