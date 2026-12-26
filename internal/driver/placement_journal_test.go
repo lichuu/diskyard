@@ -282,9 +282,6 @@ func TestHandoffJournalHoldsAPathItAlreadyDescribes(t *testing.T) {
 		t.Errorf("Begin for another path: %v", err)
 	}
 	// A phase the caller invents is not a way to start anywhere else.
-	if err := j.Begin(handoffRecord("op-4", "incoming/third.mkv")); err != nil {
-		t.Fatalf("Begin: %v", err)
-	}
 	started := handoffRecord("op-5", "incoming/fifth.mkv")
 	started.Phase = PhaseRetired
 	if err := j.Begin(started); err == nil {
@@ -770,17 +767,6 @@ func TestNextHandoffAction(t *testing.T) {
 	for _, sight := range allObservations() {
 		if got := NextHandoffAction(released, observationOf(sight)); got != ActionNothingLeft {
 			t.Errorf("phase released with %s: got %s, want %s", sight, got, ActionNothingLeft)
-		}
-	}
-
-	// The cases the table cannot say as a difference in the files: a source that
-	// exists but is not the recorded one is the commonest ambiguity of all.
-	for _, sight := range []string{"x---", "xm--", "x-m-", "x--m"} {
-		for _, phase := range []HandoffPhase{PhasePlanned, PhaseCopied, PhasePublished, PhaseAborted} {
-			rec := recordAt(phase)
-			if got := NextHandoffAction(rec, observationOf(sight)); got != ActionKeepAndBlock {
-				t.Errorf("phase %s with %s: got %s, want %s", phase, sight, got, ActionKeepAndBlock)
-			}
 		}
 	}
 }

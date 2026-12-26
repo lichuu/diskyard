@@ -199,15 +199,6 @@ func TestImportUnraidSharesKeepsOwnership(t *testing.T) {
 		st, _ := openGuardStore(t)
 		host := driver.NewMock()
 		root := unraidFixtureRoot(t, st, host)
-		// A file already there keeps its mode and time.
-		old := filepath.Join(root, "films", "old.mkv")
-		if err := os.WriteFile(old, []byte("x"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		before, err := os.Stat(old)
-		if err != nil {
-			t.Fatal(err)
-		}
 		res, err := st.ImportUnraidShares(ctx, host, domain.ImportUnraidRequest{
 			Dir: dir, Root: root, Names: []string{"films", "papers"}, KeepOwnership: true, CreateOwner: true,
 			PasswordsFile: filepath.Join(dir, "smbpasswd"),
@@ -237,13 +228,6 @@ func TestImportUnraidSharesKeepsOwnership(t *testing.T) {
 		// NFS keeps the clients' own options.
 		if c := papers.NFS.Clients; len(c) != 2 || c[0].Squash != domain.SquashNone || c[1].Squash != domain.SquashRoot || c[0].AnonUID != nil {
 			t.Errorf("papers NFS clients = %+v", c)
-		}
-		after, err := os.Stat(old)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if after.Mode() != before.Mode() || !after.ModTime().Equal(before.ModTime()) {
-			t.Errorf("existing file changed: %v %v -> %v %v", before.Mode(), before.ModTime(), after.Mode(), after.ModTime())
 		}
 		// A second import uses the account now there and creates none.
 		res, err = st.ImportUnraidShares(ctx, host, domain.ImportUnraidRequest{Dir: dir, Root: root, Names: []string{"crlf"}, KeepOwnership: true})

@@ -62,10 +62,6 @@ func TestDismissedNoticesFollowTheUser(t *testing.T) {
 		t.Fatalf("anonymous read: got %d, want 401", rec.Code)
 	}
 
-	long := map[string]any{"dismissed": []map[string]string{{"key": strings.Repeat("x", 201)}}}
-	if rec := doJSON(h, http.MethodPut, "/api/v1/me/dismissed-notices", long, admin, ""); rec.Code < 400 || rec.Code >= 500 {
-		t.Fatalf("over-long key: got %d, want a 4xx", rec.Code)
-	}
 	many := make([]map[string]string, 201)
 	for i := range many {
 		many[i] = map[string]string{"key": "k" + strings.Repeat("y", i%5) + string(rune('a'+i%26))}

@@ -51,7 +51,6 @@ for (const width of [390, 1366]) {
     await expect(kv.locator('dt', { hasText: 'Unallocated' }).locator('+ dd')).toHaveText('0 B');
     await expect(kv.locator('dt', { hasText: 'Metadata' }).locator('+ dd')).toHaveText('1.5 GiB of 2.0 GiB');
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
-    await page.screenshot({ path: `../.dev/browser-results/storage-balance-${width}.png`, fullPage: true });
 
     const button = pool.locator('.row-end > .btn.primary');
     await expect(button).toHaveText('Balance');

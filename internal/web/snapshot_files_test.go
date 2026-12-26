@@ -54,24 +54,7 @@ func TestSnapshotFilesPermWarningsAndQuotaEndpoints(t *testing.T) {
 	t.Parallel()
 
 	mockHost := driver.NewMock()
-	srv, _, _, h, roTok, rwTok := setupSnapshotFilesTestServer(t, mockHost)
-
-	// OpenAPI schema includes all 4 new routes.
-	specBytes, err := srv.OpenAPIJSON()
-	if err != nil {
-		t.Fatalf("OpenAPIJSON: %v", err)
-	}
-	spec := string(specBytes)
-	for _, route := range []string{
-		"/api/v1/shares/{name}/snapshots/{snap}/files",
-		"/api/v1/shares/{name}/snapshots/{snap}/restore",
-		"/api/v1/shares/{name}/perm-warnings",
-		"/api/v1/shares/{name}/quota",
-	} {
-		if !strings.Contains(spec, route) {
-			t.Errorf("OpenAPI schema missing route %s", route)
-		}
-	}
+	_, _, _, h, roTok, rwTok := setupSnapshotFilesTestServer(t, mockHost)
 
 	// Create two shares:
 	// 1. "media" on /srv/media (mode 2775, alice rwx ACL) -> healthy

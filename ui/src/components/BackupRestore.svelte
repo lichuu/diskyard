@@ -5,6 +5,7 @@
     backupBreadcrumbs,
     baseName,
     buildRestoreBody,
+    cleanPath,
     describeRestore,
     fmtSnapshotTime,
     isJobSnapshot,
@@ -21,6 +22,7 @@
   type Share = components['schemas']['Share'];
   type BackupSnapshot = components['schemas']['BackupSnapshot'];
   type SnapshotFile = components['schemas']['SnapshotFile'];
+  type Listing = { folder: string; files: SnapshotFile[]; truncated: boolean };
 
   let {
     job,
@@ -45,6 +47,9 @@
   let truncated = $state(false);
   let filesLoading = $state(false);
   let filesErr = $state('');
+  // A snapshot never changes, so a folder is read once, by snapshot and path.
+  let listings = new Map<string, Listing>();
+  let folderRequest = 0;
 
   // The item being restored: null until one is picked ('' = whole snapshot).
   let picked = $state<string | null>(null);
@@ -63,7 +68,9 @@
   async function loadSnapshots() {
     snapsLoading = true;
     snapsErr = '';
+    const source = loadedFor;
     const res = await api.GET('/api/v1/jobs/{id}/backups', { params: { path: { id: job.id } } });
+    if (source !== loadedFor) return;
     snapsLoading = false;
     if (res.error) {
       snapsErr = apiErr(res.error);
@@ -75,19 +82,37 @@
 
   async function openFolder(path: string) {
     if (!snap) return;
-    filesLoading = true;
+    const request = ++folderRequest;
+    const known = listings;
+    const key = `${snap.id}:${cleanPath(path)}`;
+    let listing = known.get(key);
     filesErr = '';
-    const res = await api.GET('/api/v1/jobs/{id}/backups/{snapshot}/files', {
-      params: { path: { id: job.id, snapshot: snap.id }, query: { path } },
-    });
-    filesLoading = false;
-    if (res.error) {
-      filesErr = apiErr(res.error);
-      return;
+    filesLoading = !listing;
+    if (!listing) {
+      const res = await api.GET('/api/v1/jobs/{id}/backups/{snapshot}/files', {
+        params: { path: { id: job.id, snapshot: snap.id }, query: { path } },
+      });
+      if (res.data) {
+        listing = { folder: res.data.path, files: res.data.files ?? [], truncated: Boolean(res.data.truncated) };
+        known.set(key, listing);
+      }
+      if (request !== folderRequest) return;
+      filesLoading = false;
+      if (!listing) {
+        filesErr = apiErr(res.error);
+        return;
+      }
     }
-    folder = res.data?.path ?? path;
-    files = res.data?.files ?? [];
-    truncated = Boolean(res.data?.truncated);
+    folder = listing.folder;
+    files = listing.files;
+    truncated = listing.truncated;
+  }
+
+  function closeSnapshot() {
+    folderRequest++;
+    filesLoading = false;
+    snap = null;
+    picked = null;
   }
 
   function openSnapshot(s: BackupSnapshot) {
@@ -128,12 +153,14 @@
 
   let loadedFor = '';
   $effect(() => {
-    const id = job.id;
-    if (id === loadedFor) return;
-    loadedFor = id;
+    // The job's settings name its repository.
+    const source = JSON.stringify([job.id, job.spec]);
+    if (source === loadedFor) return;
+    loadedFor = source;
     untrack(() => {
-      snap = null;
-      picked = null;
+      closeSnapshot();
+      listings = new Map();
+      snaps = [];
       showAll = false;
       void loadSnapshots();
     });
@@ -145,7 +172,7 @@
     <h3>{snap ? `Backup from ${fmtSnapshotTime(snap.time)}` : 'Restore from a backup'}</h3>
     <div class="row">
       {#if snap}
-        <button class="btn sm" type="button" onclick={() => { snap = null; picked = null; }}>All backups</button>
+        <button class="btn sm" type="button" onclick={closeSnapshot}>All backups</button>
       {/if}
       <button class="btn sm" type="button" onclick={onClose}>Close</button>
     </div>

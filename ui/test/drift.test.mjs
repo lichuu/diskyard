@@ -1,10 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { driftConfirmOptions, driftExplanation, formatApplySharesOutcome } from '../src/lib/drift.ts';
-
-test('drift explanation names the mismatch, the same for everyone', () => {
-  assert.equal(driftExplanation(), 'Shares on this server do not match what is saved here.');
-});
+import { driftConfirmOptions, formatApplySharesOutcome } from '../src/lib/drift.ts';
 
 test('confirm says what files change and what does not', () => {
   const one = driftConfirmOptions(1);

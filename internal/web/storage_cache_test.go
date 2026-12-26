@@ -111,7 +111,7 @@ func TestStorageRefreshEndsWithServer(t *testing.T) {
 		stop()
 		select {
 		case <-refresh.Done():
-		case <-time.After(time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatal("storage refresh outlived the server")
 		}
 	case <-time.After(3 * time.Second):

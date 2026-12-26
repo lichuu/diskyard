@@ -43,7 +43,7 @@ async function openDocs(page, width) {
 const article = (page) => page.locator('article.doc');
 
 for (const width of [1366, 390]) {
-  test(`docs pages, links, anchors and code at ${width}px`, async ({ page, context }, testInfo) => {
+  test(`docs pages, links, anchors and code at ${width}px`, async ({ page, context }) => {
     await context.grantPermissions(['clipboard-read', 'clipboard-write']);
     const seen = watchRequests(page);
     await page.setViewportSize({ width, height: 850 });
@@ -99,17 +99,6 @@ for (const width of [1366, 390]) {
     // An unknown page says so.
     await page.goto('/#/docs/no-such-page');
     await expect(article(page)).toContainText('There is no page no-such-page.');
-
-    // Screens for review, light and dark.
-    for (const scheme of ['light', 'dark']) {
-      await page.emulateMedia({ colorScheme: scheme });
-      for (const href of ['#/docs', '#/docs/configuration']) {
-        await page.goto('/' + href);
-        await expect(article(page).locator('h1')).toBeVisible();
-        const name = href === '#/docs' ? 'index' : href.split('/').pop();
-        await page.screenshot({ path: testInfo.outputPath(`docs-${name}-${width}-${scheme}.png`), fullPage: false });
-      }
-    }
 
     expect(seen.outside).toEqual([]);
     expect(seen.errors).toEqual([]);

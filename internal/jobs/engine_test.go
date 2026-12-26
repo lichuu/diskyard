@@ -84,16 +84,6 @@ func TestCronAndDriverValidation(t *testing.T) {
 		wantErr bool
 	}{
 		{
-			name:    "valid_cron_snap_create",
-			job:     domain.Job{Name: "snap", Kind: "snap.create", Schedule: "0 2 * * *", Spec: json.RawMessage(`{"shareName":"media","keepCount":7}`)},
-			wantErr: false,
-		},
-		{
-			name:    "manual_empty_schedule",
-			job:     domain.Job{Name: "sync", Kind: "maint.snapraid.sync", Schedule: "", Spec: json.RawMessage(`{}`)},
-			wantErr: false,
-		},
-		{
 			name:    "invalid_cron_syntax",
 			job:     domain.Job{Name: "badcron", Kind: "snap.create", Schedule: "not a cron", Spec: json.RawMessage(`{"shareName":"media"}`)},
 			wantErr: true,

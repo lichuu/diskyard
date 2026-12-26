@@ -196,3 +196,12 @@ func TestAdminManagesLocalAccounts(t *testing.T) {
 		t.Fatalf("demoting the last admin: %d, want 409", r.Code)
 	}
 }
+
+func TestApplyingSharesNeedsTheSharesScope(t *testing.T) {
+	srv, _ := newTestServer(t, false)
+	h, admin := srv.Handler(), setupAdmin(t, srv)
+	_, tok := createKey(t, h, admin, "reader", "read")
+	if r := doJSON(h, http.MethodPost, "/api/v1/shares/apply", nil, nil, tok); r.Code != http.StatusForbidden {
+		t.Fatalf("a key that only reads applied the shares: %d %s", r.Code, r.Body.String())
+	}
+}

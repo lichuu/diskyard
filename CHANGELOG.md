@@ -39,9 +39,15 @@ of the version it builds as the release notes.
 - Rustic's check could pass over damage to the index and snapshot files of a
   repository it had a good copy of in its cache. Each check now starts with an
   empty cache of its own.
+- Restoring with Rustic opens the repository fewer times, so a small restore
+  from a remote repository takes less time.
+- Going back to a folder you already opened in a backup shows it at once. It
+  used to be read from the repository again.
 - Rustic takes more exclude patterns: `?*`, `[^.]*`, `..` and several `**`.
 - A backup that holds file names that are not UTF-8 can be browsed and checked
   with Rustic.
+- Opening a folder of a backup with Rustic opens the repository once instead of
+  twice, so browsing a remote repository is faster.
 - `diskyard doctor` says which backup programs are installed.
 - Rustic must be 0.12.0 or later. With an older one, browsing, restoring,
   checking and pruning now say so.
@@ -55,6 +61,10 @@ of the version it builds as the release notes.
 - An NVMe drive is held to the temperature limits it states for itself, not to
   the 70 °C for SSDs, which such drives reach in normal use. SSD limits you
   chose yourself stay in force; the switch is under **Alert limits**.
+- A storage operation that fails with a very long error, such as a SnapRAID
+  sync that names every changed file, shows the start and the end of it. The
+  whole text used to be sent with every refresh of the Storage page, and
+  pushed the earlier output out of the operation's log.
 - The diskyard name and icon at the top of the sidebar lead to the Overview.
 - A Heartbeat destination tells Gatus what is wrong, and no longer needs a
   failure address for it.

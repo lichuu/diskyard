@@ -1,6 +1,6 @@
 import { test, expect } from './test.mjs';
 
-for (const width of [390, 1366]) {
+for (const width of [390]) {
   test(`placement preview stays read-only at ${width}px`, async ({ page }) => {
     const writes = [];
     page.on('request', r => {

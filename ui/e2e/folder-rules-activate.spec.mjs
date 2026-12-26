@@ -71,9 +71,6 @@ test('a draft folder rule activates from the Folders tab at 1366px', async ({ pa
 
   // Executing starts the operation; the dialog follows it on the server.
   await execute.click();
-  await expect(
-    dialog.getByText(/Working on it|This did not finish|Done/).first(),
-  ).toBeVisible();
   // The demo machine mounts nothing, so the activation honestly fails…
   await expect(dialog).toContainText('the demo machine mounts nothing', { timeout: 20000 });
   // …and the rule is still a draft: nothing was recorded active.

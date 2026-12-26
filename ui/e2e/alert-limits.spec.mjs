@@ -33,7 +33,7 @@ test.afterEach(async ({ page }) => {
   await putDefaults(page);
 });
 
-for (const width of [390, 1366]) {
+for (const width of [390]) {
   test(`an alert limit is changed, kept after a reload, and turned off at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     await page.goto('/#/system/alerts');

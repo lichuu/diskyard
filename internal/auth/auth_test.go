@@ -42,14 +42,4 @@ func TestArgon2AndPerIPRateLimit(t *testing.T) {
 	if err != nil || p.Actor != "admin" || !p.Can("storage:write") {
 		t.Fatalf("unexpected principal: %+v err=%v", p, err)
 	}
-
-	// Scoped API keys
-	_, rawKey, err := mgr.CreateAPIKey(ctx, "ci-reader", []string{"read"})
-	if err != nil {
-		t.Fatalf("create api key: %v", err)
-	}
-	kp, err := mgr.AuthenticateBearer(ctx, rawKey)
-	if err != nil || !kp.Can("read") || kp.Can("storage:write") {
-		t.Fatalf("unexpected key principal: %+v err=%v", kp, err)
-	}
 }

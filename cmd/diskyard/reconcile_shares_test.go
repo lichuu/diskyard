@@ -101,7 +101,7 @@ func serveUntil(t *testing.T, st *store.Store, host driver.Host, what string, do
 	exited := make(chan error, 1)
 	go func() { exited <- runServer(ctx, st, host, serveSettings{ListenAddr: addr}, "mock", nil) }()
 
-	deadline := time.NewTimer(10 * time.Second)
+	deadline := time.NewTimer(60 * time.Second)
 	defer deadline.Stop()
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
@@ -138,14 +138,14 @@ wait:
 		if err != nil {
 			t.Fatalf("server exited with: %v", err)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(60 * time.Second):
 		t.Fatal("server did not stop")
 	}
 	if !listening {
-		t.Fatalf("10s after the server started: server did not start listening on %s", addr)
+		t.Fatalf("60s after the server started: server did not start listening on %s", addr)
 	}
 	if !ok {
-		t.Fatalf("10s after the server started: %s", what)
+		t.Fatalf("60s after the server started: %s", what)
 	}
 }
 

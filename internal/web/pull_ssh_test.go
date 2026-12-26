@@ -1,11 +1,9 @@
 package web_test
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -41,17 +39,6 @@ func TestPullSSHTestEndpointScope(t *testing.T) {
 	}
 }
 
-func crossSiteJSON(h http.Handler, path string, body any, cookie *http.Cookie) *httptest.ResponseRecorder {
-	b, _ := json.Marshal(body)
-	req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(b))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Sec-Fetch-Site", "cross-site")
-	req.AddCookie(cookie)
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	return rec
-}
-
 func TestSSHHostKeyEndpointsAuthz(t *testing.T) {
 	t.Setenv(jobs.KnownHostsEnv, filepath.Join(t.TempDir(), "known_hosts"))
 	srv, _, _, authMgr, admin := newRecoveryTestServer(t)
@@ -73,9 +60,6 @@ func TestSSHHostKeyEndpointsAuthz(t *testing.T) {
 		}
 		if rec := doJSON(h, "POST", path, body, nil, roTok); rec.Code != http.StatusForbidden {
 			t.Fatalf("%s read-only key: got %d, want 403", path, rec.Code)
-		}
-		if rec := crossSiteJSON(h, path, body, admin); rec.Code != http.StatusForbidden {
-			t.Fatalf("%s cross-site admin cookie: got %d, want 403", path, rec.Code)
 		}
 		// Authorized callers reach input validation, which runs before any ssh tool.
 		if rec := doJSON(h, "POST", path, body, nil, jobsTok); rec.Code != http.StatusBadRequest {

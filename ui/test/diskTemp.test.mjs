@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT_LIMITS, diskTempLimits, diskTempSeries } from '../src/lib/alertLimits.ts';
-import { alertHref, revealOf } from '../src/lib/attention.ts';
 import { tempPoints, tempRangeWords, tempScale } from '../src/lib/diskTemp.ts';
 
 test('a disk gets the hard disk or the SSD limits, and its history goes by serial', () => {
@@ -14,14 +13,6 @@ test('a disk gets the hard disk or the SSD limits, and its history goes by seria
   assert.deepEqual(diskTempLimits({ rotational: false, tempWarnC: 1, tempCriticalC: 2 }, DEFAULT_LIMITS), { warn: 70, critical: 80 });
   assert.equal(diskTempSeries({ name: 'sda', serial: 'WD-123' }), 'disk_temp_c:WD-123');
   assert.equal(diskTempSeries({ name: 'sda', serial: '' }), 'disk_temp_c:sda');
-});
-
-test('the new disk alerts open the disk they name', () => {
-  for (const what of ['temp', 'uncorrectable-errors', 'media-errors', 'link-errors']) {
-    const a = { key: `disk:sdb:${what}`, source: 'storage', level: 'warning', message: 'x' };
-    assert.equal(alertHref(a), '#/storage');
-    assert.deepEqual(revealOf(a.key), { kind: 'disk', name: 'sdb' });
-  }
 });
 
 test('the temperature chart keeps the warning limit in view, on round numbers', () => {

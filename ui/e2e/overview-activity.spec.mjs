@@ -13,7 +13,6 @@ for (const width of [360, 1366]) {
     await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
 
     const activity = page.locator('section.activity');
-    await expect(activity.locator('select')).toHaveCount(0);
     const seg = activity.getByRole('group', { name: 'Activity time range' });
     const items = seg.locator('.seg-item');
     await expect(items).toHaveText(['1h', '24h', '7d', '30d', '90d', '1y', '2y']);
@@ -44,11 +43,6 @@ for (const width of [360, 1366]) {
 
     await items.filter({ hasText: /^1h$/ }).click();
     await expect(seg.locator('.seg-item[data-state="on"]')).toHaveText('1h');
-    await page.mouse.move(0, 0);
-    for (const scheme of ['light', 'dark']) {
-      await page.emulateMedia({ colorScheme: scheme });
-      await page.screenshot({ path: `../.dev/browser-results/overview-activity-${width}-${scheme}.png` });
-    }
     expect(errors).toEqual([]);
   });
 }

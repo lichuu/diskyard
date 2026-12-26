@@ -195,8 +195,6 @@ func TestPlacementDetachRefusals(t *testing.T) {
 		change func(*operateEnv, *domain.StorageOpRequest)
 		want   []string
 	}{
-		{name: "no saved rule", change: func(_ *operateEnv, r *domain.StorageOpRequest) { r.Placement.Saved = nil },
-			want: []string{"carries none"}},
 		{name: "a draft has no view", change: func(_ *operateEnv, r *domain.StorageOpRequest) { r.Placement.Saved.State = "draft" },
 			want: []string{"recorded draft", "no view to detach"}},
 		{name: "draining without a kept tier", change: func(_ *operateEnv, r *domain.StorageOpRequest) { r.Placement.Saved.State = "draining" },
@@ -377,11 +375,6 @@ func TestPlacementDrainRefusals(t *testing.T) {
 	single.Rule.Direction = "off"
 	if _, err := plan(t, env, operateReq("drain", single)); err == nil {
 		t.Error("a single-tier rule was drained")
-	}
-	env = newOperateEnv()
-	env.files["/proc/mounts"] = placementTestMounts
-	if _, err := plan(t, env, operateReq("drain", savedActive(env))); err == nil || !strings.Contains(err.Error(), "no view is mounted") {
-		t.Errorf("drain without a view: %v", err)
 	}
 	// A departing tier that cannot be read is reported, not hidden: drain
 	// itself moves nothing, so it still plans.

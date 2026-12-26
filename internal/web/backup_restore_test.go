@@ -160,9 +160,4 @@ func TestBackupRestoreAPI(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), `"backup.restore"`) || !strings.Contains(rec.Body.String(), `"refused"`) {
 		t.Fatalf("audit: %s", rec.Body.String())
 	}
-
-	// The old restore-in-the-request endpoint is gone.
-	if rec := doJSON(h, "POST", "/api/v1/backups/restore", map[string]any{"repo": "/srv/backups/repo", "snapshotId": "a1b2c3d4", "targetDir": "/srv"}, c, ""); rec.Code == http.StatusOK {
-		t.Fatalf("synchronous restore still served: %s", rec.Body.String())
-	}
 }

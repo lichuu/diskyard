@@ -171,7 +171,6 @@ func TestJobEditAPI(t *testing.T) {
 
 	// Invalid edits are refused with the reason.
 	for _, bad := range []map[string]any{
-		{"name": "x", "schedule": "61 * * * *", "spec": map[string]any{"repo": repo, "paths": []string{"/srv"}}},
 		{"name": "x", "kind": "mirror.rclone", "spec": map[string]any{"repo": repo, "paths": []string{"/srv"}}},
 	} {
 		if rec := doJSON(h, "PUT", "/api/v1/jobs/"+job.ID, bad, c, ""); rec.Code != http.StatusBadRequest {

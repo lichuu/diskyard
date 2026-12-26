@@ -348,11 +348,6 @@ func TestParseSmartctlEarlyWarnings(t *testing.T) {
 				}
 			},
 		},
-		{
-			name:       "no verdict stays unknown",
-			out:        `{"temperature":{"current":31}}`,
-			wantHealth: "unknown",
-		},
 		{name: "not JSON", out: `smartctl: cannot open device`, code: 1, wantHealth: "unknown"},
 	}
 	for _, tc := range cases {

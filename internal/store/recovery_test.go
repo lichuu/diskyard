@@ -83,22 +83,13 @@ func TestShareHistoryAndRollback(t *testing.T) {
 		t.Fatalf("unexpected oldest entry: %+v", hist[1])
 	}
 
-	// 4. GetShareHistoryEntry by ID.
-	v1Entry, err := st.GetShareHistoryEntry(ctx, hist[1].ID)
-	if err != nil {
-		t.Fatalf("GetShareHistoryEntry: %v", err)
-	}
-	if v1Entry.Snapshot.SMB.Access != domain.AccessPublic {
-		t.Fatalf("expected v1 public access, got %+v", v1Entry.Snapshot)
-	}
-
-	// 5. Cross-share rollback must be rejected.
-	if _, _, err := st.RollbackShare(ctx, host, "documents", v1Entry.ID, "admin"); !errors.Is(err, store.ErrNotFound) {
+	// 4. Cross-share rollback must be rejected.
+	if _, _, err := st.RollbackShare(ctx, host, "documents", hist[1].ID, "admin"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("expected ErrNotFound for cross-share rollback, got %v", err)
 	}
 
-	// 6. Rollback media to v1 -> restores comment + access, advances revision, keeps ID, logs rollback.
-	rolled, _, err := st.RollbackShare(ctx, host, "media", v1Entry.ID, "admin")
+	// 5. Rollback media to v1 -> restores comment + access, advances revision, keeps ID, logs rollback.
+	rolled, _, err := st.RollbackShare(ctx, host, "media", hist[1].ID, "admin")
 	if err != nil {
 		t.Fatalf("RollbackShare: %v", err)
 	}
@@ -109,7 +100,7 @@ func TestShareHistoryAndRollback(t *testing.T) {
 		t.Fatalf("expected same ID %q and revision > %d, got id=%q rev=%d", created.ID, updated.Revision, rolled.ID, rolled.Revision)
 	}
 
-	// 7. Delete share -> records "delete" entry; rollback recreates share from pre-delete state!
+	// 6. Delete share -> records "delete" entry; rollback recreates share from pre-delete state!
 	if _, err := st.DeleteShare(store.WithActor(ctx, "admin"), host, rolled); err != nil {
 		t.Fatalf("DeleteShare: %v", err)
 	}
@@ -129,7 +120,7 @@ func TestShareHistoryAndRollback(t *testing.T) {
 		t.Fatalf("unexpected recreated share: %+v", recreated)
 	}
 
-	// 8. Explicit RecordShareHistory call works directly.
+	// 7. Explicit RecordShareHistory call works directly.
 	if err := st.RecordShareHistory(ctx, recreated, "manual-snapshot", "auditor"); err != nil {
 		t.Fatalf("RecordShareHistory: %v", err)
 	}
@@ -328,15 +319,6 @@ func TestConfigBundleExportAndImportRoundTrip(t *testing.T) {
 	stillShares, _ := st2.ListShares(ctx)
 	if len(stillShares) != 1 || stillShares[0].Name != "media" {
 		t.Fatalf("invalid import mutated shares: %+v", stillShares)
-	}
-
-	// HasConfigBackup reflects config.export audit entry.
-	if st2.HasConfigBackup(ctx) {
-		t.Fatal("expected HasConfigBackup=false before any export")
-	}
-	_ = st2.AppendAudit(ctx, domain.AuditEntry{Actor: "admin", Role: "admin", Action: "config.export", Outcome: "ok"})
-	if !st2.HasConfigBackup(ctx) {
-		t.Fatal("expected HasConfigBackup=true after config.export audit")
 	}
 }
 

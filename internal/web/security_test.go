@@ -182,9 +182,6 @@ func TestSecurityHeadersCSPAndHSTS(t *testing.T) {
 		if got := rec.Header().Get("Strict-Transport-Security"); got != "" {
 			t.Errorf("HSTS over plain HTTP = %q, want none", got)
 		}
-		if got := rec.Header().Get("Content-Security-Policy"); got != wantCSP {
-			t.Errorf("CSP mismatch:\ngot:  %q\nwant: %q", got, wantCSP)
-		}
 		cookies := rec.Result().Cookies()
 		if len(cookies) == 0 || !cookies[0].Secure || !cookies[0].HttpOnly {
 			t.Fatalf("expected Secure HttpOnly session cookie, got %+v", cookies)

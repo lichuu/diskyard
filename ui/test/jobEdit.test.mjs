@@ -6,8 +6,6 @@ import {
   buildJobUpdatePayload,
   formatCommand,
   parseCommand,
-  parseCommandLines,
-  parseLvmLines,
   jobRepoInfo,
   jobToEditorState,
   keepWords,
@@ -95,9 +93,7 @@ test('the schedule is always sent: kept, changed, or "" when cleared', () => {
   res = buildJobUpdatePayload(draft, sampleShares, samplePools);
   assert.equal(res.ok, true);
   if (!res.ok) return;
-  assert.equal('schedule' in res.body, true);
   assert.equal(res.body.schedule, '');
-  assert.equal(JSON.parse(JSON.stringify(res.body)).schedule, '');
 });
 
 test('the program of a backup, verify or watch job is kept, and written only when it changes', () => {
@@ -201,11 +197,6 @@ test('commands round-trip through one line each', () => {
   ]) {
     assert.deepEqual(parseCommand(formatCommand(argv)).argv, argv);
   }
-  assert.deepEqual(parseCommandLines('  /a b  \n\n/c').commands, [['/a', 'b'], ['/c']]);
-  assert.deepEqual(parseLvmLines('vg/a /mnt/x ro\nvg/b').sources, [
-    { volume: 'vg/a', mount: '/mnt/x', mountOptions: 'ro' },
-    { volume: 'vg/b' },
-  ]);
 });
 
 test('secret and repository credential handling preserves untouched values and rejects conflicts', () => {

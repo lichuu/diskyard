@@ -160,7 +160,8 @@ pkgs.testers.runNixOSTest {
 
     with subtest("Diskyard shows the disks, the pool and SnapRAID"):
       # The report from before the disks were formatted is kept for a while.
-      check_storage(api.wait_storage("the disks in use", lambda rep: sum(d["available"] for d in rep["disks"]) == 1))
+      # No restart here: the page must also catch up by itself.
+      check_storage(api.wait_storage("the disks in use", lambda rep: sum(d["available"] for d in rep["disks"]) == 1, restart=False))
 
     with subtest("the sync job writes both parities"):
       api.run_job(sync_job)

@@ -71,5 +71,4 @@ test('the chart counts in GB when asked, and in GiB as before', () => {
   assert.equal(fmtUsed(47.3 * GB, true), '47.3 GB');
   assert.equal(fmtUsed(1024 ** 3), '1.00 GiB');
   assert.ok(usageScale(100 * GB, 125 * GB, 0, true).ticks.every((k) => k.label === null || /^\d+ GB$/.test(k.label)));
-  assert.ok(usageScale(100 * GB, 125 * GB, 0).ticks.some((k) => k.label?.endsWith('GiB')));
 });

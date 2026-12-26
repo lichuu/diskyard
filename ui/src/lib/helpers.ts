@@ -1,73 +1,5 @@
 // Pure UI helpers — zero runtime dependencies so Node unit tests can import directly.
 
-export interface NFSClientLike {
-  host: string;
-  readOnly: boolean;
-  squash: string;
-  async: boolean;
-  anonUid?: number;
-  anonGid?: number;
-}
-
-export interface SMBConfigLike {
-  enabled: boolean;
-  browseable: boolean;
-  access: string;
-  users?: Record<string, string>;
-  forceUser?: string;
-  forceGroup?: string;
-  createMask?: string;
-  directoryMask?: string;
-  extra?: Record<string, string>;
-  recycleBin: boolean;
-  recycleRetentionDays?: number;
-  timeMachine: boolean;
-  timeMachineMaxGb?: number;
-  windowsAcls: boolean;
-  audit: boolean;
-  previousVersions?: boolean;
-  previousVersionsBackend?: string;
-}
-
-export interface NFSConfigLike {
-  enabled: boolean;
-  fsid?: number;
-  clients?: NFSClientLike[] | null;
-}
-
-export interface ShareLike {
-  id?: string;
-  name: string;
-  path: string;
-  comment?: string;
-  revision?: number;
-  updatedAt?: string;
-  smb: SMBConfigLike;
-  nfs: NFSConfigLike;
-}
-
-export interface ShareEditorState {
-  id: string;
-  revision: number;
-  name: string;
-  path: string;
-  comment: string;
-  quotaGb?: number;
-  smbEnabled: boolean;
-  browseable: boolean;
-  access: string;
-  usersText: string;
-  recycleBin: boolean;
-  recycleRetentionDays: number;
-  timeMachine: boolean;
-  timeMachineMaxGb: number;
-  windowsAcls: boolean;
-  audit: boolean;
-  previousVersions?: boolean;
-  nfsEnabled: boolean;
-  nfsClients: NFSClientLike[];
-}
-
 export interface MetricPointLike {
   ts: number;
   mean: number;
@@ -198,102 +130,6 @@ export function latestMetricVal(
 ): string {
   if (!pts || pts.length === 0) return '—';
   return `${pts[pts.length - 1].mean.toFixed(1)} ${unit}`;
-}
-
-export function parseUsersText(text: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const pair of text.split(',').map((s) => s.trim()).filter(Boolean)) {
-    const [u, perm = 'rw'] = pair.split(':').map((s) => s.trim());
-    if (u) out[u] = perm || 'rw';
-  }
-  return out;
-}
-
-export function shareToEditorState(sh: ShareLike): ShareEditorState {
-  return {
-    id: sh.id ?? '',
-    revision: sh.revision ?? 0,
-    name: sh.name,
-    path: sh.path,
-    comment: sh.comment || '',
-    quotaGb: 0,
-    smbEnabled: sh.smb.enabled,
-    browseable: sh.smb.browseable,
-    access: sh.smb.access || 'public',
-    usersText: Object.entries(sh.smb.users ?? {})
-      .map(([u, p]) => `${u}:${p}`)
-      .join(', '),
-    recycleBin: sh.smb.recycleBin,
-    recycleRetentionDays: sh.smb.recycleRetentionDays ?? 0,
-    timeMachine: sh.smb.timeMachine,
-    timeMachineMaxGb: sh.smb.timeMachineMaxGb ?? 0,
-    windowsAcls: sh.smb.windowsAcls,
-    audit: sh.smb.audit,
-    previousVersions: Boolean(sh.smb.previousVersions),
-    nfsEnabled: sh.nfs.enabled,
-    nfsClients: (sh.nfs.clients ?? []).map((c) => ({ ...c })),
-  };
-}
-
-export function isShareAccessUserScoped(access: string): boolean {
-  return access !== 'public' && access !== 'readonly';
-}
-
-/**
- * Build a Share payload from editor state while preserving ALL untouched SMB fields
- * (forceUser, forceGroup, createMask, directoryMask, extra), share identity/revision,
- * and ALL NFS fields/clients (fsid, multiple clients, readOnly, squash, async, anonUid/anonGid).
- */
-export function buildDraftShare(
-  draft: ShareEditorState,
-  base?: ShareLike | null,
-): ShareLike {
-  let parsedUsers: Record<string, string> | undefined;
-  if (draft.smbEnabled && isShareAccessUserScoped(draft.access)) {
-    parsedUsers = parseUsersText(draft.usersText);
-  }
-  const baseSmb = base?.smb;
-  const baseNfs = base?.nfs;
-  const preservedExtra = baseSmb?.extra ? { ...baseSmb.extra } : undefined;
-  const recycleEnabled = draft.recycleBin && !draft.timeMachine;
-  const previousVersions =
-    (draft.previousVersions !== undefined
-      ? Boolean(draft.previousVersions)
-      : Boolean(baseSmb?.previousVersions)) && !draft.timeMachine;
-
-  return {
-    id: draft.id || base?.id || undefined,
-    name: draft.name.trim(),
-    path: draft.path.trim(),
-    comment: draft.comment.trim(),
-    revision: draft.revision,
-    smb: {
-      enabled: draft.smbEnabled,
-      browseable: draft.browseable,
-      access: draft.access,
-      users: parsedUsers,
-      forceUser: baseSmb?.forceUser,
-      forceGroup: baseSmb?.forceGroup,
-      createMask: baseSmb?.createMask,
-      directoryMask: baseSmb?.directoryMask,
-      extra: preservedExtra,
-      recycleBin: recycleEnabled,
-      recycleRetentionDays: recycleEnabled ? Number(draft.recycleRetentionDays) : 0,
-      timeMachine: draft.timeMachine,
-      timeMachineMaxGb: draft.timeMachine ? Number(draft.timeMachineMaxGb) : 0,
-      windowsAcls: draft.windowsAcls,
-      audit: draft.audit,
-      previousVersions,
-      previousVersionsBackend: baseSmb?.previousVersionsBackend,
-    },
-    nfs: {
-      enabled: draft.nfsEnabled,
-      fsid: baseNfs?.fsid,
-      clients: draft.nfsEnabled
-        ? draft.nfsClients.map((c) => ({ ...c, host: c.host.trim() }))
-        : undefined,
-    },
-  };
 }
 
 /**
@@ -664,16 +500,6 @@ export function filterPaletteItems<
   });
 }
 
-export function backupSource(spec: unknown, shares: ReadonlyArray<{ id?: string; name: string; path: string }>): string {
-  if (!spec || typeof spec !== 'object') return 'Source unavailable';
-  if ('shareId' in spec && spec.shareId) {
-    const share = shares.find((s) => s.id === spec.shareId);
-    return share ? `Follows ${share.name} · ${share.path}` : 'Source share unavailable';
-  }
-  if ('paths' in spec && Array.isArray(spec.paths)) return `Fixed path · ${spec.paths.join(', ')}`;
-  return 'Source unavailable';
-}
-
 export function shareChangeMessage(
   share: { id: string; name: string; path: string },
   jobs: readonly JobLike[],
@@ -705,18 +531,6 @@ export function shareChangeMessage(
     linked.length && `Jobs that will be removed: ${linked.join(', ')}.`,
     fixed.length && `Fixed-path backups that will continue: ${fixed.join(', ')}.`,
   ].filter(Boolean).join('\n\n');
-}
-
-/**
- * True when a signed-in browser session has no admin console access and should
- * only see the member self-service page. Non-admin SSO logins are issued the
- * "viewer" role with no scopes (internal/auth CompleteOIDC), so every console
- * API call would 403; "member" is accepted too for forward compatibility.
- */
-export function isSelfServiceSession(
-  session: { authenticated?: boolean; role?: string } | null | undefined,
-): boolean {
-  return Boolean(session?.authenticated) && (session?.role ?? '') !== 'admin';
 }
 
 /**

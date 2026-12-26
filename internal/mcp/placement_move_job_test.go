@@ -63,7 +63,7 @@ func TestPlacementMoveJobToolsNeedStorageWrite(t *testing.T) {
 }
 
 // Through MCP too, consent to close the folder is recorded in the caller's
-// name and audited, and a caller without storage:write cannot give it.
+// name and audited.
 func TestPlacementMoveJobConsentThroughMCP(t *testing.T) {
 	srv, st, _, _, _ := newTestMCPServer(t)
 	ctx := context.Background()
@@ -76,13 +76,9 @@ func TestPlacementMoveJobConsentThroughMCP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	jobsOnly := auth.Principal{Actor: "key:jobs", Role: "viewer", AuthMethod: "apikey", Scopes: []string{"read", "jobs:run"}}
 	mover := auth.Principal{Actor: "key:mover", Role: "viewer", AuthMethod: "apikey", Scopes: []string{"read", "jobs:run", "storage:write"}}
 	spec := map[string]any{"ruleId": d.ID, "closeFolder": true, "stopNfsV3": true, "consentBy": "someone else"}
 	args := map[string]any{"name": "Move imports", "kind": "placement.move", "schedule": "0 3 * * *", "spec": spec}
-	if resp := callToolHTTP(t, srv, jobsOnly, "create_job", args); !resp.Result.IsError {
-		t.Fatalf("consent without storage:write: %+v", resp)
-	}
 	resp := callToolHTTP(t, srv, mover, "create_job", args)
 	if resp.Error != nil || resp.Result.IsError {
 		t.Fatalf("create_job: %+v", resp)

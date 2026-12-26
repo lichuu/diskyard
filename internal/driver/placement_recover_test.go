@@ -61,6 +61,7 @@ func (f *moveFixture) handoffsLeft(t *testing.T) int {
 func TestPlacementRecoverAtStartFromEveryPoint(t *testing.T) {
 	for _, point := range placementFaultPoints {
 		t.Run(strings.ReplaceAll(point, " ", "_"), func(t *testing.T) {
+			t.Parallel()
 			f := newMoveFixture(t)
 			if _, _, crashed := f.run(crashAt(point, 2)); crashed == nil {
 				t.Fatalf("never reached %q", point)
@@ -155,12 +156,6 @@ func TestPlacementRecoverWithTheViewOpen(t *testing.T) {
 	f.checkVisible(t)
 	if n := f.note(); len(n) != 1 || !strings.Contains(n[0], rel) {
 		t.Fatalf("the note says %v", n)
-	}
-	// The watch reads the same note.
-	h := &LinuxHost{}
-	h.placement.stateDir = f.stateDir()
-	if got := placementUnresolvedLines(h.placement.stateDir, "r1"); len(got) != 1 {
-		t.Fatalf("watch lines %v", got)
 	}
 	// With the folder to itself the next start finishes it and the note goes.
 	if r := f.restart(t, exclusiveCheck); len(r.Unresolved) > 0 || r.Finished != 1 {

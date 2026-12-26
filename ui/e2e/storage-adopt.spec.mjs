@@ -67,7 +67,6 @@ for (const width of [390, 1366]) {
     await expect(card).toContainText('Read-only at /mnt/disk3');
     await expect(card.locator('.row-end > .btn')).toHaveText(['Mount read-write']);
     expect(await menuEntries(page, card)).toEqual({ names: ['Unmount'], danger: [] });
-    await page.screenshot({ path: `../.dev/browser-results/storage-adopt-looking-${width}.png`, fullPage: true });
 
     // Stage two: Btrfs asks about compression; the plan says it writes.
     await card.getByRole('button', { name: 'Mount read-write', exact: true }).click();

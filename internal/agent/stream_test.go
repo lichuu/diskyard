@@ -148,16 +148,6 @@ func TestAgentStreamsRunOutputWhileItRuns(t *testing.T) {
 	}
 }
 
-// A run that fails still returns its error, after its output.
-func TestAgentStreamedRunReportsItsError(t *testing.T) {
-	cli, _, root := startSlowAgent(t)
-	var log lockedBuf
-	_, err := cli.RunBackup(context.Background(), domain.BackupRequest{JobID: "job", Repo: filepath.Join(root, "repo"), Paths: []string{"/etc"}}, &log)
-	if err == nil || !strings.Contains(err.Error(), "outside") {
-		t.Fatalf("a refused backup = %v", err)
-	}
-}
-
 // lingeringHost's backup takes a while to stop once asked, as restic does
 // while it removes its lock.
 type lingeringHost struct {

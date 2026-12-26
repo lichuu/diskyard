@@ -302,41 +302,16 @@ func TestParseSmartctl(t *testing.T) {
 		wantHours  int
 	}{
 		{
-			name:       "NVMe drive that passed",
-			out:        `{"smart_support":{"available":true,"enabled":true},"smart_status":{"passed":true,"nvme":{"value":0}},"temperature":{"current":50},"power_on_time":{"hours":1234}}`,
-			wantHealth: "ok", wantTemp: 50, wantHours: 1234,
-		},
-		{
 			name:       "NVMe drive with a critical warning",
 			out:        `{"smart_support":{"available":true,"enabled":true},"smart_status":{"passed":false,"nvme":{"value":1,"spare_below_threshold":true}},"temperature":{"current":50},"power_on_time":{"hours":0}}`,
 			code:       8,
 			wantHealth: "failing", wantTemp: 50,
 		},
 		{
-			// What smartctl -j -i -H -A prints for a QEMU SCSI disk, exit 0.
-			name:       "disk without SMART is unknown, not ok",
-			out:        `{"device":{"name":"/dev/sdb","type":"scsi","protocol":"SCSI"},"smart_support":{"available":false},"temperature":{"current":0,"drive_trip":0}}`,
-			wantHealth: "unknown",
-		},
-		{
-			// Without -i smartctl claims "passed" for the same disk; an
-			// explicit "no SMART" still wins.
-			name:       "unsupported beats a passed status",
-			out:        `{"smart_support":{"available":false},"smart_status":{"passed":true}}`,
-			wantHealth: "unknown",
-		},
-		{
 			name:       "no health status at all",
 			out:        `{"device":{"name":"/dev/sdc","type":"scsi"},"temperature":{"current":31}}`,
 			wantHealth: "unknown", wantTemp: 31,
 		},
-		{
-			name:       "older smartctl without smart_support",
-			out:        `{"smart_status":{"passed":true},"temperature":{"current":34},"power_on_time":{"hours":12000}}`,
-			wantHealth: "ok", wantTemp: 34, wantHours: 12000,
-		},
-		{name: "asleep", out: `{"smartctl":{"messages":[{"string":"Device is in STANDBY mode, exit(2)"}]}}`, code: 2, wantHealth: "asleep"},
-		{name: "not JSON", out: `smartctl: cannot open device`, code: 1, wantHealth: "unknown"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

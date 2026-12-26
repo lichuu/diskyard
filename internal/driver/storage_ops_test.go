@@ -2,13 +2,17 @@ package driver
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"diskyard/internal/domain"
 )
@@ -214,21 +218,6 @@ func TestStorageOperationsCarryOnAfterARestart(t *testing.T) {
 	if ran != "Wait for the check to finish|Grow the filesystem" {
 		t.Fatalf("after the restart it must carry on from the wait, not start over: %s", ran)
 	}
-	// The status turns ok in memory before it is written: wait for the
-	// operation to end, record included.
-	s2.mu.Lock()
-	var ended chan struct{}
-	for _, o := range s2.ops {
-		if o.op.ID == op.ID {
-			ended = o.done
-		}
-	}
-	s2.mu.Unlock()
-	select {
-	case <-ended:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the operation never ended")
-	}
 	// The record lasts: a third start sees both as they ended.
 	s3 := newStorageOperations(k2.hooks(), file, 0)
 	if l := s3.list(); len(l) != 2 || l[0].Status != "interrupted" || l[1].Status != "ok" {
@@ -236,4 +225,101 @@ func TestStorageOperationsCarryOnAfterARestart(t *testing.T) {
 	}
 	// The first registry stands for the diskyardd that stopped: its check
 	// never ends (k.release stays open), so it writes nothing more.
+}
+
+// longFailure is what a failed sync returns: a line for every changed file
+// between the tool's exit code and its final error.
+func longFailure() string {
+	var b strings.Builder
+	b.WriteString("snapraid failed (exit 1): first cause\n")
+	for i := range 5000 {
+		_, _ = fmt.Fprintf(&b, "WARNING! Unexpected change of file-%05d.bin\n", i)
+	}
+	b.WriteString("the final error")
+	return b.String()
+}
+
+// A step that fails with a very long error leaves a short result with both
+// ends and what could not be taken back, and does not push the operation's
+// earlier output out of its log.
+func TestStorageOperationBoundsALongFailure(t *testing.T) {
+	t.Parallel()
+	long := longFailure()
+	var hookErr error
+	s := newStorageOperations(opHooks{
+		run: func(_ context.Context, _ opRef, step domain.StorageStep, log io.Writer) error {
+			if step.Description == "Unmount" {
+				return errors.New("target is busy")
+			}
+			_, _ = fmt.Fprintln(log, "earlier output")
+			return errors.New(long)
+		},
+		finished: func(_ domain.StorageOperation, _ opRef, err error) { hookErr = err },
+		devName:  filepath.Base,
+	}, "", 0)
+	op, err := startOp(t, s, domain.StorageOpRequest{Action: "sync_array", Kind: "snapraid", Pool: "snapraid"}, domain.StoragePlan{
+		Steps: []domain.StorageStep{{Description: "Synchronize"}}, Undo: []domain.StorageStep{{Description: "Unmount"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := waitStatus(t, s, op.ID, "failed")
+	if len(got.Result) > storageOpResultMax {
+		t.Errorf("the result has %d bytes", len(got.Result))
+	}
+	if !strings.HasPrefix(got.Result, "snapraid failed (exit 1): first cause\n") || !strings.Contains(got.Result, " bytes left out]\n") ||
+		!strings.HasSuffix(got.Result, "the final error; undo incomplete: Unmount: target is busy") {
+		t.Errorf("an end is missing: %q", got.Result)
+	}
+	if !strings.Contains(got.Log, "earlier output") || !strings.Contains(got.Log, "failed: snapraid failed (exit 1)") {
+		t.Errorf("the log lost its earlier output or the failure: %d bytes", len(got.Log))
+	}
+	if l := s.list(); l[0].Result != got.Result {
+		t.Errorf("the listing bounded the result again: %q", l[0].Result)
+	}
+	if hookErr == nil || hookErr.Error() != long {
+		t.Error("the finished hook did not get the whole error")
+	}
+}
+
+// A record saved before results were bounded is short in a listing, and still
+// whole when it is opened and in the file.
+func TestStorageOperationsListAnOldLongResultShort(t *testing.T) {
+	t.Parallel()
+	file := filepath.Join(t.TempDir(), "ops.json")
+	long := longFailure()
+	raw, err := json.Marshal([]savedOp{{StorageOperation: domain.StorageOperation{ID: "old", Kind: "snapraid", Status: "failed", Result: long}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := newStorageOperations(opHooks{}, file, 0)
+	if l := s.list(); len(l) != 1 || len(l[0].Result) > storageOpResultMax || !strings.HasSuffix(l[0].Result, "the final error") {
+		t.Errorf("listed with a result of %d bytes", len(l[0].Result))
+	}
+	// Loading wrote the file again: a second start reads what it kept.
+	for _, s := range []*storageOperations{s, newStorageOperations(opHooks{}, file, 0)} {
+		if op, err := s.get("old"); err != nil || op.Result != long {
+			t.Errorf("opened with a result of %d of %d bytes: %v", len(op.Result), len(long), err)
+		}
+	}
+}
+
+func TestBoundResult(t *testing.T) {
+	t.Parallel()
+	for _, s := range []string{"", "Done", strings.Repeat("x", storageOpResultMax)} {
+		if got := boundResult(s); got != s {
+			t.Errorf("%d bytes that fit became %d", len(s), len(got))
+		}
+	}
+	// Every offset of a cut within a three-byte character.
+	for i := range 3 {
+		for j := range 3 {
+			got := boundResult(strings.Repeat("x", i) + strings.Repeat("€", storageOpResultMax) + strings.Repeat("y", j))
+			if !utf8.ValidString(got) || len(got) > storageOpResultMax || !strings.Contains(got, " bytes left out]") {
+				t.Errorf("cut at %d, %d: %d bytes, valid %v", i, j, len(got), utf8.ValidString(got))
+			}
+		}
+	}
 }

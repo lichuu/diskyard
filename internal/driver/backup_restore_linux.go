@@ -45,8 +45,12 @@ func (h *LinuxHost) ListBackupFiles(ctx context.Context, repo string, creds doma
 		return res, err
 	}
 	defer r.Close()
+	list := r.List
+	if rustic, ok := r.(*rusticRepo); ok {
+		list = rustic.browse
+	}
 	found, isDir := dir == "/", true
-	err = r.List(ctx, snapshotID, dir, func(n snapshotEntry) bool {
+	err = list(ctx, snapshotID, dir, func(n snapshotEntry) bool {
 		if n.Path == dir {
 			found, isDir = true, n.Kind == entryDir
 			return isDir

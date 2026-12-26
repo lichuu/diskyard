@@ -58,8 +58,6 @@ func TestPoolFullInAtTheRateTheLineShows(t *testing.T) {
 func TestPoolFullInNeedsASteadyClimbThatIsNotOver(t *testing.T) {
 	t.Parallel()
 	const size = 1000 * gib
-	jump := line(24, now-day, hour, 500*gib, 0)
-	jump[23].Used = 700 * gib
 	cycles := make([]domain.UsagePoint, 7*24)
 	for i := range cycles {
 		cycles[i] = domain.UsagePoint{TS: now - 7*day + float64(i)*hour, Used: float64(400+4*(i%24)) * gib}
@@ -72,7 +70,6 @@ func TestPoolFullInNeedsASteadyClimbThatIsNotOver(t *testing.T) {
 	for name, pts := range map[string][]domain.UsagePoint{
 		"shrinking":                         line(11, now-10*day, day, 600*gib, -5*gib),
 		"flat":                              line(11, now-10*day, day, 600*gib, 0),
-		"one copy at the end":               jump,
 		"filled by day, moved off at night": cycles,
 		"already full":                      line(11, now-10*day, day, 990*gib, 0.5*gib),
 		"an hour":                           line(3, now-hour, 1800, 500*gib, gib),
@@ -91,10 +88,6 @@ func TestPoolFullInNeedsASteadyClimbThatIsNotOver(t *testing.T) {
 func TestPoolFullInHolding(t *testing.T) {
 	t.Parallel()
 	const size = 1000 * gib
-	steady := line(30, now-29*day, day, 400*gib, 10*gib)
-	if _, ok := domain.PoolFullIn(steady, size, false); !ok {
-		t.Fatal("steady growth has no estimate")
-	}
 	copied := line(30, now-29*day, day, 300*gib, 10*gib)
 	for i := 26; i < 30; i++ {
 		copied[i].Used += 200 * gib

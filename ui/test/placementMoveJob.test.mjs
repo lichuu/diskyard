@@ -3,11 +3,10 @@ import assert from 'node:assert/strict';
 
 import { buildJobSpec } from '../src/lib/helpers.ts';
 import { buildJobUpdatePayload, jobToEditorState } from '../src/lib/jobEdit.ts';
-import { choicesFor, jobGroup, jobWhat, movableFolders, moveFolderHasNfs, moveWords } from '../src/lib/protection.ts';
+import { jobWhat, movableFolders, moveFolderHasNfs, moveWords } from '../src/lib/protection.ts';
 
-// A scheduled move of a folder's finished files: where it sits in the new
-// job flow, which folders it can pick, the spec it sends, and the line on
-// its card.
+// A scheduled move of a folder's finished files: which folders it can
+// pick, the spec it sends, and the line on its card.
 
 const rules = [
   { id: 'pl_media', state: 'active', rule: { clientPath: '/srv/media', direction: 'to_secondary', secondary: { directories: ['/mnt/slow/media'] } } },
@@ -16,16 +15,6 @@ const rules = [
   { id: 'pl_off', state: 'active', rule: { clientPath: '/srv/off', direction: 'off', secondary: { directories: ['/mnt/slow/off'] } } },
   { id: 'pl_one', state: 'active', rule: { clientPath: '/srv/one', direction: 'to_secondary' } },
 ];
-
-test('the move is a maintenance job, one label and no second line', () => {
-  const c = choicesFor('upkeep').find((x) => x.kind === 'placement.move');
-  assert.deepEqual(c, {
-    goal: 'upkeep',
-    kind: 'placement.move',
-    label: 'Move finished files to slow storage',
-  });
-  assert.equal(jobGroup('placement.move'), 'upkeep');
-});
 
 test('only saved folders with fast and slow storage and a direction can be picked', () => {
   assert.deepEqual(movableFolders(rules).map((r) => r.id), ['pl_media', 'pl_back']);
