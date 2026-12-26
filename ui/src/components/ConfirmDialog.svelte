@@ -33,7 +33,7 @@
 <svelte:window onkeydown={onKeydown} />
 
 {#if uiState.confirm}
-  {@const dlg = uiState.confirm}
+  {const dlg = $derived(uiState.confirm)}
   <div
     class="modal-backdrop"
     role="presentation"

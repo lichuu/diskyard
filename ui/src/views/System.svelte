@@ -723,7 +723,7 @@
     </div>
 
     {#if routeForm !== null}
-      <form class="card stack panel" onsubmit={saveAlertRoute} use:trackDirty={{ id: 'alert-route', label: 'the alert destination' }}>
+      <form class="card stack panel" onsubmit={saveAlertRoute} {@attach trackDirty({ id: 'alert-route', label: 'the alert destination' })}>
         <div class="card-top">
           <h2>{editingRoute ? `Edit ${editingRoute.name}` : 'New destination'}</h2>
           <button class="btn sm" type="button" onclick={closeRouteForm}>Cancel</button>
@@ -733,7 +733,7 @@
           <legend class="field-title">Type</legend>
           <div class="choices kinds">
             {#each DESTINATION_KINDS as k (k.value)}
-              <label class="choice" class:picked={arKind === k.value}>
+              <label class={['choice', { picked: arKind === k.value }]}>
                 <input type="radio" name="ar-kind" value={k.value} bind:group={arKind} />
                 <span>{k.label}</span>
               </label>
@@ -809,7 +809,7 @@
       </li>
       {#if admin}
         {#each alertRoutes as r (r.id)}
-          {@const health = destinationHealth(r)}
+          {const health = $derived(destinationHealth(r))}
           <li class="card">
             <div class="card-top">
               <span class="card-title">{r.name}</span>
@@ -850,7 +850,7 @@
     {/if}
 
     {#if keyForm}
-      <form class="card stack panel" onsubmit={createKey} use:trackDirty={{ id: 'api-key', label: 'the new API key' }}>
+      <form class="card stack panel" onsubmit={createKey} {@attach trackDirty({ id: 'api-key', label: 'the new API key' })}>
         <div class="card-top">
           <h2>New API key</h2>
           <button class="btn sm" type="button" onclick={closeKeyForm}>Cancel</button>
@@ -859,10 +859,10 @@
         <fieldset class="bare">
           <legend class="field-title">Access</legend>
           <div class="segmented" role="radiogroup" aria-label="Access">
-            <label class:picked={newKeyScope === 'read'}>
+            <label class={{ picked: newKeyScope === 'read' }}>
               <input type="radio" name="key-scope" value="read" bind:group={newKeyScope} />Read
             </label>
-            <label class:picked={newKeyScope === 'admin'}>
+            <label class={{ picked: newKeyScope === 'admin' }}>
               <input type="radio" name="key-scope" value="admin" bind:group={newKeyScope} />Read and write
             </label>
           </div>
@@ -909,9 +909,9 @@
 {:else}
   <ul class="rows audit-rows" aria-label="History">
     {#each audit as a (a.id)}
-      {@const open = !!openAudit[a.id]}
-      {@const detailId = `audit-${a.id}`}
-      <li class="row" class:open data-audit={a.id}>
+      {const open = $derived(!!openAudit[a.id])}
+      {const detailId = $derived(`audit-${a.id}`)}
+      <li class={['row', { open }]} data-audit={a.id}>
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (the toggle button is the keyboard way in) -->
         <div class="row-line" onclick={(e) => auditLineClick(e, a.id)}>
           <button class="row-toggle" type="button" aria-expanded={open} aria-controls={detailId} aria-label="{open ? 'Close' : 'Open'} {a.action}{a.target ? ` on ${a.target}` : ''}" onclick={() => toggleAudit(a.id)}>

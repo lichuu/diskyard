@@ -62,8 +62,8 @@
   {:else}
     <ul class="rows apps" aria-label="Connected apps">
       {#each apps as grant (grant.id)}
-        {@const display = oauthGrantDisplayName(grant)}
-        {@const expired = oauthGrantStatus(grant).tone === 'bad'}
+        {const display = $derived(oauthGrantDisplayName(grant))}
+        {const expired = $derived(oauthGrantStatus(grant).tone === 'bad')}
         <li class="row" data-app={display.title}>
           <div class="row-line">
             <span aria-hidden="true"></span>

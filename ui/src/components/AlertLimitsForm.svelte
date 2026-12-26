@@ -95,7 +95,7 @@
   onsubmit={save}
   {oninput}
   onchange={oninput}
-  use:trackDirty={{ id: DIRTY_ID, label: 'the alert limits', onDiscard: reset }}
+  {@attach trackDirty({ id: DIRTY_ID, label: 'the alert limits', onDiscard: reset })}
 >
   <h2 id="alert-limits-h">Alert limits</h2>
   <table class="limits">

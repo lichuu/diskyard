@@ -34,7 +34,7 @@
         </label>
       {/if}
       {#each options as r (r.id)}
-        <label class="choice" class:picked={value === r.id}>
+        <label class={['choice', { picked: value === r.id }]}>
           <input type="radio" {name} checked={value === r.id} onchange={() => (value = r.id)} />
           <span class="choice-text"><span>{path(r)}</span>{#if r.state && r.state !== 'active'}<span class="muted small">{r.state}</span>{/if}</span>
         </label>

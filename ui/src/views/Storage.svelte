@@ -987,8 +987,8 @@
 </script>
 
 {#snippet diskPick(d: Disk, type: 'checkbox' | 'radio', group: string, checked: boolean, onchange: () => void, off: boolean, note: string)}
-  {@const h = diskHealth(d)}
-  <label class="choice disk-pick" class:picked={checked} class:off>
+  {const h = $derived(diskHealth(d))}
+  <label class={['choice disk-pick', { picked: checked, off }]}>
     <input {type} name={group} value={d.path} {checked} {onchange} disabled={planningBusy || off} />
     <span class="pick-text">
       <strong>{d.model || d.name}</strong>
@@ -999,9 +999,9 @@
 {/snippet}
 
 {#snippet memberPick(m: PoolMember, id: string, group: string, shown: string)}
-  {@const tone = memberTone(m.state)}
-  {@const errs = (m.readErr ?? 0) + (m.writeErr ?? 0) + (m.cksumErr ?? 0)}
-  <label class="choice" class:picked={actionTargetMember === id}>
+  {const tone = $derived(memberTone(m.state))}
+  {const errs = $derived((m.readErr ?? 0) + (m.writeErr ?? 0) + (m.cksumErr ?? 0))}
+  <label class={['choice', { picked: actionTargetMember === id }]}>
     <input type="radio" name={group} value={id} bind:group={actionTargetMember} disabled={planningBusy} required />
     <span class="pick-text">
       <strong class="path">{shown}</strong>
@@ -1017,7 +1017,7 @@
     <span class="field-title" id="{name}-title">Filesystem</span>
     <div class="segmented" role="radiogroup" aria-labelledby="{name}-title">
       {#each STORAGE_FILESYSTEMS as fs (fs)}
-        <label class:picked={(name === 'create-fs' ? createFs : actionFs) === fs}>
+        <label class={{ picked: (name === 'create-fs' ? createFs : actionFs) === fs }}>
           {#if name === 'create-fs'}
             <input type="radio" {name} value={fs} bind:group={createFs} disabled={planningBusy} />
           {:else}
@@ -1032,12 +1032,12 @@
 
 {#snippet poolActionForm()}
   {#if activePoolAction}
-    {@const { action, pool } = activePoolAction}
+    {const { action, pool } = $derived(activePoolAction)}
     <form
       class="stack action-form"
-      use:intoView
+      {@attach intoView}
       onsubmit={submitPoolAction}
-      use:trackDirty={{ id: 'storage-pool-action', label: 'the pool action', onDiscard: () => { activePoolAction = null; } }}
+      {@attach trackDirty({ id: 'storage-pool-action', label: 'the pool action', onDiscard: () => { activePoolAction = null; } })}
     >
       <div class="between">
         <h3>{actionTitle(action, pool)}</h3>
@@ -1047,11 +1047,11 @@
       {#if action === 'add_disk'}
         {#if pool.kind === 'mergerfs'}
           <div class="choices">
-            <label class="choice" class:picked={actionMergerfsAddMode === 'branch'}>
+            <label class={['choice', { picked: actionMergerfsAddMode === 'branch' }]}>
               <input type="radio" name="mergerfs-add-mode" value="branch" bind:group={actionMergerfsAddMode} disabled={planningBusy} />
               <span>An existing folder</span>
             </label>
-            <label class="choice" class:picked={actionMergerfsAddMode === 'disk'}>
+            <label class={['choice', { picked: actionMergerfsAddMode === 'disk' }]}>
               <input type="radio" name="mergerfs-add-mode" value="disk" bind:group={actionMergerfsAddMode} disabled={planningBusy} />
               <span>A blank disk, formatted</span>
             </label>
@@ -1072,8 +1072,8 @@
               <span class="field-title">Layout</span>
               <div class="choices">
                 {#each actionLayouts as l (l)}
-                  {@const w = layoutWords(pool.kind, l)}
-                  <label class="choice" class:picked={actionLayout === l}>
+                  {const w = $derived(layoutWords(pool.kind, l))}
+                  <label class={['choice', { picked: actionLayout === l }]}>
                     <input type="radio" name="action-layout" value={l} bind:group={actionLayout} disabled={planningBusy} />
                     <span>{w.label}</span>
                   </label>
@@ -1240,12 +1240,12 @@
         </div>
       {:else if action === 'fix_array'}
         <div class="choices">
-          <label class="choice" class:picked={actionFixScope === 'bad'}>
+          <label class={['choice', { picked: actionFixScope === 'bad' }]}>
             <input type="radio" name="fix-scope" value="bad" bind:group={actionFixScope} disabled={planningBusy} />
             <span>Fix the blocks the last scrub found</span>
           </label>
           {#if actionMemberCandidates.length > 0}
-            <label class="choice" class:picked={actionFixScope === 'disk'}>
+            <label class={['choice', { picked: actionFixScope === 'disk' }]}>
               <input type="radio" name="fix-scope" value="disk" bind:group={actionFixScope} disabled={planningBusy} />
               <span>Rebuild a disk from parity</span>
             </label>
@@ -1294,7 +1294,7 @@
         <span class="field-title" id="adopt-compression-{d.name}-title">Compression</span>
         <div class="segmented" role="radiogroup" aria-labelledby="adopt-compression-{d.name}-title">
           {#each BTRFS_COMPRESSION as c (c.value)}
-            <label class:picked={adoptCompression === c.value}>
+            <label class={{ picked: adoptCompression === c.value }}>
               <input type="radio" name="adopt-compression-{d.name}" value={c.value} bind:group={adoptCompression} disabled={planningBusy} />
               {c.label}
             </label>
@@ -1396,16 +1396,16 @@
       {:else}
         <ul class="rows pool-rows">
           {#each sortedPools as p (p.kind + '/' + p.name)}
-            {@const key = `pool:${p.name}`}
-            {@const isOpen = !!openRows[key]}
-            {@const title = placeName(p)}
-            {@const flags = poolActions(p)}
-            {@const h = poolHealth(p)}
-            {@const main = poolMainAction(p, flags)}
-            {@const urgent = (h.tone !== 'on' && !p.activity && (main === 'replace_disk' || main === 'readd_disk' || main === 'fix')) || main === 'balance' ? main : null}
-            {@const menu = poolMoreActions(flags, urgent)}
-            {@const fill = poolFill(p, fmtBytes)}
-            <li class="row" class:open={isOpen} id="pool-{p.name}" data-pool={p.name} tabindex="-1">
+            {const key = $derived(`pool:${p.name}`)}
+            {const isOpen = $derived(!!openRows[key])}
+            {const title = $derived(placeName(p))}
+            {const flags = $derived(poolActions(p))}
+            {const h = $derived(poolHealth(p))}
+            {const main = $derived(poolMainAction(p, flags))}
+            {const urgent = $derived((h.tone !== 'on' && !p.activity && (main === 'replace_disk' || main === 'readd_disk' || main === 'fix')) || main === 'balance' ? main : null)}
+            {const menu = $derived(poolMoreActions(flags, urgent))}
+            {const fill = $derived(poolFill(p, fmtBytes))}
+            <li class={['row', { open: isOpen }]} id="pool-{p.name}" data-pool={p.name} tabindex="-1">
               <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
               <div class="row-line" onclick={(e) => lineClick(e, key)}>
                 <button class="row-toggle" type="button" aria-expanded={isOpen} aria-controls="pool-{p.name}-detail" aria-label="Details of {title}" onclick={() => toggleRow(key)}>
@@ -1455,8 +1455,8 @@
                       <dd>
                         <ul class="members" aria-label="Disks in {title}">
                           {#each p.members ?? [] as m (m.name + (m.path ?? ''))}
-                            {@const tone = memberTone(m.state)}
-                            {@const errs = (m.readErr ?? 0) + (m.writeErr ?? 0) + (m.cksumErr ?? 0)}
+                            {const tone = $derived(memberTone(m.state))}
+                            {const errs = $derived((m.readErr ?? 0) + (m.writeErr ?? 0) + (m.cksumErr ?? 0))}
                             <li title={m.path || m.name}>
                               <span>{memberDiskWords(p, m)}</span>
                               {#if tone}<span class="badge state {tone}">{m.state}</span>{/if}
@@ -1480,7 +1480,7 @@
   {/if}
 
   {#if !isReadOnly && importOpen}
-    <form class="stack panel" use:intoView onsubmit={submitImportPool} use:trackDirty={{ id: 'storage-import-pool', label: 'the pool import' }}>
+    <form class="stack panel" {@attach intoView} onsubmit={submitImportPool} {@attach trackDirty({ id: 'storage-import-pool', label: 'the pool import' })}>
       <div class="between">
         <h2>Import a ZFS pool</h2>
         <button class="btn sm" type="button" onclick={() => (importOpen = false)}>Close</button>
@@ -1517,7 +1517,7 @@
         class="stack"
         id="create-pool"
         onsubmit={submitCreatePool}
-        use:trackDirty={{ id: 'storage-create-pool', label: 'the new pool', onDiscard: () => { createOpen = false; createKind = ''; } }}
+        {@attach trackDirty({ id: 'storage-create-pool', label: 'the new pool', onDiscard: () => { createOpen = false; createKind = ''; } })}
       >
         <div class="flow-bar">
           {#if createStep > 1}
@@ -1529,7 +1529,7 @@
             <span></span>
           {/if}
           <span class="flow-steps" role="img" aria-label="Step {createStep} of 2">
-            {#each [1, 2] as n}<span class:done={n <= createStep}></span>{/each}
+            {#each [1, 2] as n}<span class={{ done: n <= createStep }}></span>{/each}
           </span>
           <button class="flow-close" type="button" aria-label="Close" onclick={closePoolForm}>
             <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m3.5 3.5 9 9m0-9-9 9" /></svg>
@@ -1571,8 +1571,8 @@
               <span class="field-title">Layout</span>
               <div class="choices">
                 {#each createLayouts as l (l)}
-                  {@const w = layoutWords(createKind, l)}
-                  <label class="choice" class:picked={createLayout === l}>
+                  {const w = $derived(layoutWords(createKind, l))}
+                  <label class={['choice', { picked: createLayout === l }]}>
                     <input type="radio" name="create-layout" value={l} bind:group={createLayout} disabled={planningBusy} />
                     <span>{w.label}</span>
                   </label>
@@ -1611,7 +1611,7 @@
                 <span class="field-title">Parity disks, Pick 1 to 6, each as big as the largest data disk</span>
                 <div class="choices">
                   {#each availableDisks as d (d.path)}
-                    {@const usedAsData = selectedDevs.includes(d.path)}
+                    {const usedAsData = $derived(selectedDevs.includes(d.path))}
                     {@render diskPick(d, 'checkbox', 'create-parity', createParityDevs.includes(d.path), () => toggleCreateParityDev(d.path), usedAsData, usedAsData ? 'data' : '')}
                   {/each}
                 </div>
@@ -1668,19 +1668,19 @@
       {:else}
         {#each diskGroups as g (g.group)}
           <h3 class="group-h" id="disks-{g.group}">{g.label}</h3>
-          <ul class="rows disk-rows" class:quiet={g.group === 'system'} aria-labelledby="disks-{g.group}">
+          <ul class={['rows disk-rows', { quiet: g.group === 'system' }]} aria-labelledby="disks-{g.group}">
             {#each g.disks as { disk: d, role } (d.path)}
-              {@const key = `disk:${d.name}`}
-              {@const isOpen = !!openRows[key]}
-              {@const badge = diskBadge(d)}
-              {@const system = isSystemDisk(d)}
-              {@const wipeable = !isReadOnly && !system && canWipeDisk(d, allPools)}
-              {@const main = diskMainAction(d)}
-              {@const urgent = main === 'look' || main === 'start_using' ? main : null}
-              {@const menu = [...(main && main !== urgent ? [main] : []), ...diskMoreActions(d, wipeable, diskInArray(d, poolRefs))]}
-              {@const files = diskFiles(d)}
-              {@const temps = tempHistory[diskTempSeries(d)]?.points ?? []}
-              <li class="row" class:open={isOpen} id="disk-{d.name}" data-disk={d.name} tabindex="-1">
+              {const key = $derived(`disk:${d.name}`)}
+              {const isOpen = $derived(!!openRows[key])}
+              {const badge = $derived(diskBadge(d))}
+              {const system = $derived(isSystemDisk(d))}
+              {const wipeable = $derived(!isReadOnly && !system && canWipeDisk(d, allPools))}
+              {const main = $derived(diskMainAction(d))}
+              {const urgent = $derived(main === 'look' || main === 'start_using' ? main : null)}
+              {const menu = $derived([...(main && main !== urgent ? [main] : []), ...diskMoreActions(d, wipeable, diskInArray(d, poolRefs))])}
+              {const files = $derived(diskFiles(d))}
+              {const temps = $derived(tempHistory[diskTempSeries(d)]?.points ?? [])}
+              <li class={['row', { open: isOpen }]} id="disk-{d.name}" data-disk={d.name} tabindex="-1">
                 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
                 <div class="row-line" onclick={(e) => lineClick(e, key)}>
                   <button class="row-toggle" type="button" aria-expanded={isOpen} aria-controls="disk-{d.name}-detail" aria-label="Details of {d.model || d.name} ({d.name})" onclick={() => toggleRow(key)}>
@@ -1737,7 +1737,7 @@
                       {/each}
                     </dl>
                     {#if temps.length > 1}
-                      {@const t1 = Date.now() / 1000}
+                      {const t1 = $derived(Date.now() / 1000)}
                       <TempChart
                         points={temps}
                         t0={Math.max(t1 - 86400, Math.min(temps[0].ts, t1 - 3 * 3600))}
@@ -1781,9 +1781,9 @@
     {:else}
       <ul class="rows mount-rows">
         {#each mounts as m (m.id || m.name)}
-          {@const key = `mount:${m.id || m.name}`}
-          {@const isOpen = !!openRows[key]}
-          <li class="row" class:open={isOpen} data-mount={m.name}>
+          {const key = $derived(`mount:${m.id || m.name}`)}
+          {const isOpen = $derived(!!openRows[key])}
+          <li class={['row', { open: isOpen }]} data-mount={m.name}>
             <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
             <div class="row-line" onclick={(e) => lineClick(e, key)}>
               <button class="row-toggle" type="button" aria-expanded={isOpen} aria-controls="mount-{m.id || m.name}-detail" aria-label="Details of {m.name}" onclick={() => toggleRow(key)}>
@@ -1818,17 +1818,17 @@
     {/if}
 
     {#if !isReadOnly && mountFormOpen}
-      <form class="stack panel" use:intoView onsubmit={addRemoteMount} use:trackDirty={{ id: 'storage-remote-mount', label: 'the remote mount' }}>
+      <form class="stack panel" {@attach intoView} onsubmit={addRemoteMount} {@attach trackDirty({ id: 'storage-remote-mount', label: 'the remote mount' })}>
         <div class="between">
           <h2>Add a remote mount</h2>
           <button class="btn sm" type="button" onclick={() => (mountFormOpen = false)}>Close</button>
         </div>
         <div class="segmented" role="radiogroup" aria-label="Protocol">
-          <label class:picked={rmProto === 'nfs'}>
+          <label class={{ picked: rmProto === 'nfs' }}>
             <input type="radio" name="rm-proto" value="nfs" bind:group={rmProto} disabled={remoteSaving} />
             NFS
           </label>
-          <label class:picked={rmProto === 'smb'}>
+          <label class={{ picked: rmProto === 'smb' }}>
             <input type="radio" name="rm-proto" value="smb" bind:group={rmProto} disabled={remoteSaving} />
             SMB
           </label>

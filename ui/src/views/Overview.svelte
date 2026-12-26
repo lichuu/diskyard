@@ -374,8 +374,8 @@
     {#if metrics}
       <div class="tiles">
         {#each charts as ch}
-          {@const pts = metrics.series?.[ch.key]}
-          {@const poly = svgPoints(pts)}
+          {const pts = $derived(metrics.series?.[ch.key])}
+          {const poly = $derived(svgPoints(pts))}
             <div class="tile">
               <div class="tile-head">
                 <span class="muted">{ch.label}</span>
@@ -418,8 +418,8 @@
       {:else}
         <ul class="lines">
           {#each space.rows as row, i}
-            {@const fill = poolFill(row.pool, fmtBytes)}
-            {@const used = usages[i]}
+            {const fill = $derived(poolFill(row.pool, fmtBytes))}
+            {const used = $derived(usages[i])}
             <li class="pool">
               <div class="between">
                 <span><strong>{row.title}</strong> {#if row.pool.mountpoint && !row.pool.mountpoint.endsWith(`/${row.title}`)}<span class="path muted small">{row.pool.mountpoint}</span>{/if}</span>
@@ -433,7 +433,7 @@
               {#if row.parts.length > 0}
                 <ul class="parts">
                   {#each row.parts as part}
-                    {@const pf = poolFill(part.pool, fmtBytes)}
+                    {const pf = $derived(poolFill(part.pool, fmtBytes))}
                     <li>
                       <span>{part.title}</span>
                       <div class="meter thin {pf.cls}" role="meter" aria-label="{part.title} used" aria-valuemin="0" aria-valuemax="100" aria-valuenow={pf.pct}>

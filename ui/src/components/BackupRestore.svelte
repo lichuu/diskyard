@@ -245,7 +245,7 @@
           <thead><tr><th>Name</th><th>Size</th><th>Modified</th><th></th></tr></thead>
           <tbody>
             {#each files as f (f.path)}
-              <tr class:picked={picked === f.path}>
+              <tr class={{ picked: picked === f.path }}>
                 <td>
                   {#if f.isDir}
                     <button type="button" class="btn sm" onclick={() => openFolder(f.path)}>{f.name}/</button>
@@ -270,11 +270,11 @@
         <h3>Restore {picked ? baseName(picked) : 'everything'}</h3>
         {#if picked}<span class="path muted small">{picked}</span>{/if}
         <div class="choices">
-          <label class="choice" class:picked={mode === 'new'}>
+          <label class={['choice', { picked: mode === 'new' }]}>
             <input type="radio" name="restore-mode" value="new" bind:group={mode} />
             <span class="choice-text"><span>Into a new folder</span><span class="muted small">Nothing is overwritten</span></span>
           </label>
-          <label class="choice" class:picked={mode === 'inplace'}>
+          <label class={['choice', { picked: mode === 'inplace' }]}>
             <input type="radio" name="restore-mode" value="inplace" bind:group={mode} />
             <span class="choice-text"><span>Over the original</span><span class="muted small">The current version is kept beside it</span></span>
           </label>

@@ -42,10 +42,10 @@
 
 {#if actions.length > 0}
   <details class="more" bind:this={box} bind:open>
-    <summary class="btn" class:sm>{label}</summary>
+    <summary class={['btn', { sm }]}>{label}</summary>
     <div class="menu">
       {#each actions as a (a.id)}
-        <button class="menu-item" class:danger={a.danger} type="button" aria-label={a.label} {disabled} onclick={() => pick(a.id)}>
+        <button class={['menu-item', { danger: a.danger }]} type="button" aria-label={a.label} {disabled} onclick={() => pick(a.id)}>
           <span>{a.label}</span>
         </button>
       {/each}
