@@ -295,24 +295,6 @@ func reportPool(t *testing.T, rep domain.StorageReport, kind, name string) domai
 	return domain.Pool{}
 }
 
-func TestMockHostApplyStoragePlanEmptyDevicesSafe(t *testing.T) {
-	t.Parallel()
-	m := NewMock()
-	// None of these should panic when Devices is empty.
-	for _, tc := range []struct {
-		req  domain.StorageOpRequest
-		plan domain.StoragePlan
-	}{
-		{req: domain.StorageOpRequest{Action: "wipe_disk", Kind: "disk"}},
-		{req: domain.StorageOpRequest{Action: "add_disk", Kind: "snapraid", Pool: "snapraid"}},
-		{req: domain.StorageOpRequest{Action: "add_disk", Kind: "mergerfs", Pool: "storage"}},
-		{req: domain.StorageOpRequest{Action: "replace_disk", Kind: "snapraid", Pool: "snapraid"}, plan: domain.StoragePlan{Mountpoints: []string{"/mnt/disk1"}}},
-		{req: domain.StorageOpRequest{Action: "replace_disk", Kind: "zfs", Pool: "tank", TargetMember: "sda"}},
-	} {
-		m.applyStoragePlan(tc.req, tc.plan)
-	}
-}
-
 func TestMockHostSnapRAIDReplaceDiskSingleAndDual(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

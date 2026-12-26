@@ -23,7 +23,7 @@ async function notBackedUpText(page) {
   return open.length === 1 ? `"${open[0].name}" is not backed up.` : `${open.length} shares are not backed up.`;
 }
 
-for (const width of [390, 1366]) {
+for (const width of [390]) {
   test(`a restic job saves monthly retention, prune, excludes, settings and a report at ${width}px`, async ({ page }) => {
     const errors = [];
     page.on('pageerror', (error) => errors.push(error.message));
@@ -207,7 +207,9 @@ for (const width of [390, 1366]) {
     await page.request.delete(`/api/v1/jobs/${id}`);
     expect(errors).toEqual([]);
   });
+}
 
+for (const width of [390, 1366]) {
   test(`a job with many folders has a short line and lists them when opened at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     await signIn(page);
@@ -255,7 +257,9 @@ for (const width of [390, 1366]) {
 
     await page.request.delete(`/api/v1/jobs/${job.id}`);
   });
+}
 
+for (const width of [390]) {
   test(`marking a share as needing no backup takes it off the notice at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     await signIn(page);

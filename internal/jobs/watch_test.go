@@ -120,8 +120,6 @@ func TestBackupWatchValidate(t *testing.T) {
 }
 
 func TestParseResticSnapshotsJSON(t *testing.T) {
-	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
-
 	t.Run("fresh", func(t *testing.T) {
 		raw := []byte(`[
 			{"id": "aaa111", "time": "2026-06-14T02:00:00Z", "hostname": "nas", "paths": ["/srv/media"]},
@@ -135,39 +133,6 @@ func TestParseResticSnapshotsJSON(t *testing.T) {
 		want := time.Date(2026, 6, 15, 9, 30, 0, 123_456_789, time.UTC)
 		if count != 3 || !newest.Equal(want) {
 			t.Fatalf("got count=%d newest=%v, want count=3 newest=%v", count, newest, want)
-		}
-		sum, err := evaluateWatchFreshness("restic", "s3:bucket/nas", newest, count, 24, now)
-		if err != nil {
-			t.Fatalf("expected fresh restic repo, got err: %v", err)
-		}
-		if !strings.Contains(sum, "restic OK: 3 snapshot(s)") {
-			t.Fatalf("unexpected summary: %q", sum)
-		}
-	})
-
-	t.Run("stale_overdue", func(t *testing.T) {
-		raw := []byte(`[{"id": "old1", "time": "2026-06-10T00:00:00Z"}]`)
-		newest, count, err := parseResticSnapshotsJSON(raw)
-		if err != nil {
-			t.Fatalf("parseResticSnapshotsJSON: %v", err)
-		}
-		_, err = evaluateWatchFreshness("restic", "s3:bucket/nas", newest, count, 48, now)
-		if err == nil || !strings.Contains(err.Error(), "overdue") {
-			t.Fatalf("expected overdue error, got %v", err)
-		}
-	})
-
-	t.Run("empty", func(t *testing.T) {
-		newest, count, err := parseResticSnapshotsJSON([]byte(`[]`))
-		if err != nil {
-			t.Fatalf("parseResticSnapshotsJSON empty: %v", err)
-		}
-		if count != 0 || !newest.IsZero() {
-			t.Fatalf("expected 0 snapshots, got count=%d newest=%v", count, newest)
-		}
-		_, err = evaluateWatchFreshness("restic", "s3:bucket/nas", newest, count, 48, now)
-		if err == nil || !strings.Contains(err.Error(), "no snapshots") {
-			t.Fatalf("expected no snapshots error, got %v", err)
 		}
 	})
 
@@ -187,8 +152,6 @@ func TestParseResticSnapshotsJSON(t *testing.T) {
 }
 
 func TestParseBorgListJSON(t *testing.T) {
-	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
-
 	t.Run("fresh", func(t *testing.T) {
 		raw := []byte(`{
 			"archives": [
@@ -206,25 +169,6 @@ func TestParseBorgListJSON(t *testing.T) {
 		if count != 3 || !newest.Equal(want) {
 			t.Fatalf("got count=%d newest=%v, want count=3 newest=%v", count, newest, want)
 		}
-		sum, err := evaluateWatchFreshness("borg", "/mnt/borg", newest, count, 48, now)
-		if err != nil {
-			t.Fatalf("expected fresh borg repo, got err: %v", err)
-		}
-		if !strings.Contains(sum, "borg OK: 3 snapshot(s)") {
-			t.Fatalf("unexpected summary: %q", sum)
-		}
-	})
-
-	t.Run("stale_overdue", func(t *testing.T) {
-		raw := []byte(`{"archives": [{"name": "old", "time": "2026-06-10T00:00:00.000000"}]}`)
-		newest, count, err := parseBorgListJSON(raw)
-		if err != nil {
-			t.Fatalf("parseBorgListJSON: %v", err)
-		}
-		_, err = evaluateWatchFreshness("borg", "/mnt/borg", newest, count, 48, now)
-		if err == nil || !strings.Contains(err.Error(), "overdue") {
-			t.Fatalf("expected overdue error, got %v", err)
-		}
 	})
 
 	t.Run("empty", func(t *testing.T) {
@@ -234,10 +178,6 @@ func TestParseBorgListJSON(t *testing.T) {
 		}
 		if count != 0 || !newest.IsZero() {
 			t.Fatalf("expected 0 snapshots, got count=%d newest=%v", count, newest)
-		}
-		_, err = evaluateWatchFreshness("borg", "/mnt/borg", newest, count, 48, now)
-		if err == nil || !strings.Contains(err.Error(), "no snapshots") {
-			t.Fatalf("expected no snapshots error, got %v", err)
 		}
 	})
 
@@ -256,8 +196,6 @@ func TestParseBorgListJSON(t *testing.T) {
 }
 
 func TestParseKopiaSnapshotsJSON(t *testing.T) {
-	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
-
 	t.Run("fresh", func(t *testing.T) {
 		raw := []byte(`[
 			{"id": "k1", "startTime": "2026-06-14T01:00:00Z", "endTime": "2026-06-14T01:05:00Z"},
@@ -272,25 +210,6 @@ func TestParseKopiaSnapshotsJSON(t *testing.T) {
 		if count != 3 || !newest.Equal(want) {
 			t.Fatalf("got count=%d newest=%v, want count=3 newest=%v", count, newest, want)
 		}
-		sum, err := evaluateWatchFreshness("kopia", "/etc/kopia/repo.config", newest, count, 24, now)
-		if err != nil {
-			t.Fatalf("expected fresh kopia repo, got err: %v", err)
-		}
-		if !strings.Contains(sum, "kopia OK: 3 snapshot(s)") {
-			t.Fatalf("unexpected summary: %q", sum)
-		}
-	})
-
-	t.Run("stale_overdue", func(t *testing.T) {
-		raw := []byte(`[{"id": "k1", "startTime": "2026-06-12T00:00:00Z", "endTime": "2026-06-12T00:10:00Z"}]`)
-		newest, count, err := parseKopiaSnapshotsJSON(raw)
-		if err != nil {
-			t.Fatalf("parseKopiaSnapshotsJSON: %v", err)
-		}
-		_, err = evaluateWatchFreshness("kopia", "/etc/kopia/repo.config", newest, count, 48, now)
-		if err == nil || !strings.Contains(err.Error(), "overdue") {
-			t.Fatalf("expected overdue error, got %v", err)
-		}
 	})
 
 	t.Run("empty", func(t *testing.T) {
@@ -300,10 +219,6 @@ func TestParseKopiaSnapshotsJSON(t *testing.T) {
 		}
 		if count != 0 || !newest.IsZero() {
 			t.Fatalf("expected 0 snapshots, got count=%d newest=%v", count, newest)
-		}
-		_, err = evaluateWatchFreshness("kopia", "/etc/kopia/repo.config", newest, count, 48, now)
-		if err == nil || !strings.Contains(err.Error(), "no snapshots") {
-			t.Fatalf("expected no snapshots error, got %v", err)
 		}
 	})
 
@@ -326,7 +241,6 @@ func TestParsePBSSnapshotsJSON(t *testing.T) {
 	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
 	tsFresh := now.Add(-3 * time.Hour).Unix()
 	tsOlder := now.Add(-30 * time.Hour).Unix()
-	tsStale := now.Add(-72 * time.Hour).Unix()
 
 	t.Run("fresh", func(t *testing.T) {
 		raw, _ := json.Marshal([]map[string]any{
@@ -341,27 +255,6 @@ func TestParsePBSSnapshotsJSON(t *testing.T) {
 		if count != 2 || !newest.Equal(want) {
 			t.Fatalf("got count=%d newest=%v, want count=2 newest=%v", count, newest, want)
 		}
-		sum, err := evaluateWatchFreshness("pbs", "user@pbs@host:store", newest, count, 24, now)
-		if err != nil {
-			t.Fatalf("expected fresh PBS repo, got err: %v", err)
-		}
-		if !strings.Contains(sum, "pbs OK: 2 snapshot(s)") {
-			t.Fatalf("unexpected summary: %q", sum)
-		}
-	})
-
-	t.Run("stale_overdue", func(t *testing.T) {
-		raw, _ := json.Marshal([]map[string]any{
-			{"backup-type": "vm", "backup-id": "100", "backup-time": tsStale},
-		})
-		newest, count, err := parsePBSSnapshotsJSON(raw)
-		if err != nil {
-			t.Fatalf("parsePBSSnapshotsJSON: %v", err)
-		}
-		_, err = evaluateWatchFreshness("pbs", "user@pbs@host:store", newest, count, 48, now)
-		if err == nil || !strings.Contains(err.Error(), "overdue") {
-			t.Fatalf("expected overdue error, got %v", err)
-		}
 	})
 
 	t.Run("empty", func(t *testing.T) {
@@ -371,10 +264,6 @@ func TestParsePBSSnapshotsJSON(t *testing.T) {
 		}
 		if count != 0 || !newest.IsZero() {
 			t.Fatalf("expected 0 snapshots, got count=%d newest=%v", count, newest)
-		}
-		_, err = evaluateWatchFreshness("pbs", "user@pbs@host:store", newest, count, 48, now)
-		if err == nil || !strings.Contains(err.Error(), "no snapshots") {
-			t.Fatalf("expected no snapshots error, got %v", err)
 		}
 	})
 

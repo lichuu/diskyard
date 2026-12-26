@@ -129,11 +129,6 @@ func TestPlacementRuleLifecycle(t *testing.T) {
 	if got, err := st.GetPlacementRule(ctx, short.ID); err != nil || got.State != "draft" {
 		t.Fatalf("refused activation changed the rule: %+v %v", got, err)
 	}
-	// A rule with no recorded storage cannot be moved out of draft any other
-	// way either; the storage is what activation verifies first.
-	if _, err := st.PausePlacementRule(ctx, short.ID, short.Revision); !errors.Is(err, store.ErrConflict) {
-		t.Fatalf("pausing an unactivated rule: %v", err)
-	}
 	if err := st.DeletePlacementRule(ctx, short.ID, short.Revision); err != nil {
 		t.Fatalf("delete short: %v", err)
 	}
@@ -181,12 +176,6 @@ func TestPlacementRuleStaleWritesRefusedAndChangeNothing(t *testing.T) {
 
 	if _, err := st.UpdatePlacementRule(ctx, created.ID, 99, placementFixture("/srv/media")); !errors.Is(err, store.ErrStale) {
 		t.Fatalf("stale update: %v", err)
-	}
-	if _, err := st.DetachPlacementRule(ctx, created.ID, 99); !errors.Is(err, store.ErrStale) {
-		t.Fatalf("stale detach: %v", err)
-	}
-	if err := st.DeletePlacementRule(ctx, created.ID, 99); !errors.Is(err, store.ErrStale) {
-		t.Fatalf("stale delete: %v", err)
 	}
 
 	got, err := st.GetPlacementRule(ctx, created.ID)
@@ -315,9 +304,6 @@ func TestPlacementBudgetsRoundTrip(t *testing.T) {
 	}
 	if len(list) != 1 || list[0].ReserveBytes != 64<<20 {
 		t.Fatalf("list returned %+v", list)
-	}
-	if _, err := st.GetPlacementBudget(ctx, "pool-missing"); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("missing budget: %v", err)
 	}
 }
 

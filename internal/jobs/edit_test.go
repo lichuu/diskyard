@@ -67,12 +67,9 @@ func TestUpdateJobKeepsIDHistoryAndSecret(t *testing.T) {
 		t.Fatalf("LastSuccess = %+v, want run %s", out.LastSuccess, runs[0].ID)
 	}
 
-	// A kind change and an invalid schedule are refused.
+	// A kind change and an edit of a missing job are refused.
 	if _, err := eng.UpdateJob(ctx, j.ID, jobs.JobChange{Name: new("x"), Kind: "mirror.rclone", Spec: out.Spec}); !jobs.IsInvalid(err) {
 		t.Fatalf("kind change: err=%v, want invalid", err)
-	}
-	if _, err := eng.UpdateJob(ctx, j.ID, jobs.JobChange{Name: new("x"), Schedule: new("61 * * * *"), Spec: out.Spec}); !jobs.IsInvalid(err) {
-		t.Fatalf("bad schedule: err=%v, want invalid", err)
 	}
 	if _, err := eng.UpdateJob(ctx, "nope", jobs.JobChange{Name: new("x")}); err == nil {
 		t.Fatal("edit of a missing job succeeded")

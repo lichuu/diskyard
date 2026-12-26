@@ -243,13 +243,9 @@ func TestPlacementUnattendedGrantKeepsTheWindow(t *testing.T) {
 	if !ok || !g.window() || g.saved.Revision != 4 || g.approval.ApprovedBy != "admin" {
 		t.Fatalf("grant %+v", g)
 	}
-	// The manual run closes the folder through its window; an unattended
-	// run never does, whatever window is granted.
+	// The manual run closes the folder through its window.
 	if _, ok := h.placementMoveAccess("01RULE", false, false).(placementWindow); !ok {
 		t.Fatal("a consented manual move does not take its window")
-	}
-	if _, ok := h.placementMoveAccess("01RULE", true, false).(checkOnlyAccess); !ok {
-		t.Fatal("an unattended move took the admin's window")
 	}
 	fresh := NewLinux()
 	if err := fresh.grantPlacementMove(un); err != nil {

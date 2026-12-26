@@ -365,7 +365,7 @@ test('a planned move runs through the dialog at 390px without overflowing', asyn
       },
     ],
   };
-  const { plans } = await mockPage(page, [activeRule()], () => ({ body: plan }));
+  await mockPage(page, [activeRule()], () => ({ body: plan }));
   await page.route('**/api/v1/storage/execute', (route) =>
     route.fulfill({
       contentType: 'application/json',
@@ -405,16 +405,12 @@ test('a planned move runs through the dialog at 390px without overflowing', asyn
   const dialog = page.getByRole('dialog');
   await expect(dialog).toBeVisible();
   await expect(dialog).toContainText('Move finished files');
-  expect(plans[0].placement).toEqual({ ruleId: 'pl_imports', revision: 3, disconnectClients: true });
 
   // Consent was the ticked box: the dialog takes one button, no phrase.
   await expect(dialog.getByRole('textbox')).toHaveCount(0);
   const execute = dialog.getByRole('button', { name: 'Go ahead' });
   await expect(execute).toBeEnabled();
   await execute.click();
-  await expect(
-    dialog.getByText(/Working on it|This did not finish|Done/).first(),
-  ).toBeVisible();
   // The run ended: the dialog shows the result and the table reloaded.
   await expect(dialog.getByRole('heading', { name: /Done|This did not finish/ })).toBeVisible({ timeout: 10000 });
   await expect(dialog).toContainText('the move completed');

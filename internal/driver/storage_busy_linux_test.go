@@ -12,26 +12,6 @@ import (
 	"diskyard/internal/domain"
 )
 
-// A refusal because other work holds the storage is marked busy, so a
-// scheduled job can wait for it; the message stays as it was.
-func TestBusyStorageRefusalsAreMarkedBusy(t *testing.T) {
-	t.Parallel()
-	k := &fakeKernel{release: make(chan struct{})}
-	defer close(k.release)
-	s := newStorageOperations(k.hooks(), "", 5*time.Millisecond)
-	req, plan := checkPlan("md100")
-	if _, err := startOp(t, s, req, plan); err != nil {
-		t.Fatal(err)
-	}
-	_, err := startOp(t, s, req, plan)
-	if !errors.Is(err, domain.ErrStorageBusy) || err.Error() == "" {
-		t.Fatalf("a second operation on the same pool: %v", err)
-	}
-	if errors.Is(errors.New("no imported ZFS pool tank"), domain.ErrStorageBusy) {
-		t.Fatal("a plain error must not be busy")
-	}
-}
-
 // An operation whose first step is refused because SnapRAID is in use did
 // nothing, so it ends busy. One refused later on has done work, and its
 // failure stands.

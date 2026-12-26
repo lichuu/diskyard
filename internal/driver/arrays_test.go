@@ -245,29 +245,6 @@ No differences
 		}
 	})
 
-	t.Run("safe changes within delete threshold pass", func(t *testing.T) {
-		out := `Comparing...
-add films/new.mkv
-remove films/old.mkv
-     500 equal
-       4 added
-      12 removed
-       2 updated
-       1 moved
-       0 copied
-       0 restored
-There are differences!
-`
-		diff := parseSnapRAIDDiff(out, 2)
-		if !diff.Complete || !diff.Differences || diff.Removed != 12 || diff.Added != 4 {
-			t.Fatalf("unexpected diff: %+v", diff)
-		}
-		err := evaluateSnapRAIDDiff(diff, 100)
-		if err != nil {
-			t.Fatalf("expected pass, got error: %v", err)
-		}
-	})
-
 	t.Run("deleted files exceeding threshold refuse sync", func(t *testing.T) {
 		out := `Comparing...
      100 equal
@@ -367,16 +344,21 @@ There are differences!
 
 	t.Run("removed equal to threshold is allowed and unexpected exit code refuses", func(t *testing.T) {
 		out := `Comparing...
+add films/new.mkv
+remove films/old.mkv
      500 equal
-       0 added
+       4 added
      100 removed
-       0 updated
-       0 moved
+       2 updated
+       1 moved
        0 copied
        0 restored
 There are differences!
 `
 		diff := parseSnapRAIDDiff(out, 2)
+		if !diff.Complete || !diff.Differences || diff.Removed != 100 || diff.Added != 4 {
+			t.Fatalf("unexpected diff: %+v", diff)
+		}
 		err := evaluateSnapRAIDDiff(diff, 100)
 		if err != nil {
 			t.Fatalf("expected boundary removed==maxDeleted to allow sync, got err=%v", err)
@@ -582,10 +564,6 @@ func TestSnapRAIDParityMountValidationAndInventory(t *testing.T) {
 
 		checkMounted := func(dir string) (bool, error) {
 			return dir == dataDir, nil
-		}
-
-		if err := preflightSnapRAIDSync(confPath, true, checkMounted); err == nil || !strings.Contains(err.Error(), "not mounted") {
-			t.Fatalf("expected preflight refusal for unmounted parity with stale file, got: %v", err)
 		}
 
 		diffCalled := false

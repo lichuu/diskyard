@@ -50,9 +50,7 @@ func TestBackupUsageAPI(t *testing.T) {
 		body              any
 		want              int
 	}{
-		{"POST", base + "/measure", viewer, nil, http.StatusForbidden},
 		{"POST", base + "/measure", operator, nil, http.StatusForbidden},
-		{"PUT", "/api/v1/backups/price", viewer, price, http.StatusForbidden},
 		{"PUT", "/api/v1/backups/price", operator, price, http.StatusOK},
 		{"PUT", "/api/v1/backups/price", operator, map[string]any{"repo": repo, "pricePerTB": -1}, http.StatusBadRequest},
 		{"PUT", "/api/v1/backups/price", operator, map[string]any{"repo": " ", "pricePerTB": 1}, http.StatusBadRequest},

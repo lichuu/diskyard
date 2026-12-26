@@ -20,7 +20,7 @@ func TestStreamRunReleasesDestinationOnPanic(t *testing.T) {
 			panic("driver failed")
 		})
 	}()
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	release, err := s.dests.take(ctx, "repo", io.Discard)
 	if err != nil {

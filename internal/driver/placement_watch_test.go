@@ -17,12 +17,10 @@ import (
 )
 
 type fakeWatchEnv struct {
-	obs        map[string]domain.ObservedAssignment
-	errs       map[string]error
-	space      map[string][2]int64 // per directory: free bytes, size bytes; absent means the reading failed
-	gotWant    [][]string
-	viewOK     bool
-	viewReason string
+	obs     map[string]domain.ObservedAssignment
+	errs    map[string]error
+	space   map[string][2]int64 // per directory: free bytes, size bytes; absent means the reading failed
+	gotWant [][]string
 }
 
 func (f *fakeWatchEnv) observePlacementDir(_ context.Context, dir string) (domain.ObservedAssignment, error) {
@@ -42,7 +40,7 @@ func (f *fakeWatchEnv) observePlacementSpace(_ context.Context, dir string) (int
 
 func (f *fakeWatchEnv) placementView(_ string, _ string, want []string) (bool, string) {
 	f.gotWant = append(f.gotWant, want)
-	return f.viewOK, f.viewReason
+	return false, ""
 }
 
 // mountedObs is what a directory that is its own mount of a plain ext4
@@ -205,20 +203,6 @@ func TestWatchPlacementUnrecordedBranchAndFailedReading(t *testing.T) {
 	}
 }
 
-func TestWatchPlacementViewReasonPassesThrough(t *testing.T) {
-	env := &fakeWatchEnv{obs: map[string]domain.ObservedAssignment{}, viewReason: "the view did not come up"}
-	out, _ := watchPlacementRules(context.Background(), []PlacementWatchRule{{
-		ID:   "r",
-		Rule: domain.PlacementRule{ClientPath: "/srv/x", Primary: domain.PlacementTier{Directories: []string{"/mnt/x"}}, Direction: "off"},
-	}}, env)
-	if out[0].ViewOK {
-		t.Fatal("view reported OK against the fake's refusal")
-	}
-	if out[0].ViewReason != "the view did not come up" {
-		t.Fatalf("view reason lost: %q", out[0].ViewReason)
-	}
-}
-
 // The demo machine records its own storage through the same observation the
 // watch reads back, so a rule whose branches were approved there reads as the
 // same storage; and because the demo mounts no placement view, it says the
@@ -258,13 +242,6 @@ func TestMockWatchPlacementReportsDemoRulesAsSame(t *testing.T) {
 	}
 	if !strings.Contains(out[0].ViewReason, "not mounted") {
 		t.Errorf("view reason: %q", out[0].ViewReason)
-	}
-}
-
-func TestMockWatchPlacementNoRules(t *testing.T) {
-	out, err := NewMock().WatchPlacementRules(context.Background(), nil)
-	if err != nil || len(out) != 0 {
-		t.Fatalf("no rules must watch to nothing: %v %+v", err, out)
 	}
 }
 

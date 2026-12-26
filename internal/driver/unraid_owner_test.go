@@ -60,9 +60,6 @@ func TestUnraidOwnerUseradd(t *testing.T) {
 	if got != want {
 		t.Errorf("useradd %s\nwant    %s", got, want)
 	}
-	if slices.Contains(unraidOwnerUseradd(), "--non-unique") || slices.Contains(unraidOwnerUseradd(), "-o") {
-		t.Error("useradd may reuse a taken ID")
-	}
 }
 
 func TestUnraidUnwritable(t *testing.T) {

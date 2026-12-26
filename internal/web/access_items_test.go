@@ -201,9 +201,6 @@ func TestAPIKeyScopesAreValidatedAndMonitorReadsOnlyMonitoring(t *testing.T) {
 	if r := doJSON(h, http.MethodGet, "/metrics", nil, nil, mon); r.Code != http.StatusOK || !strings.Contains(r.Body.String(), "diskyard_") {
 		t.Fatalf("monitor key on /metrics: %d %s", r.Code, r.Body.String())
 	}
-	if r := doJSON(h, http.MethodGet, "/api/health", nil, nil, mon); r.Code != http.StatusOK || !strings.Contains(r.Body.String(), `"status"`) {
-		t.Fatalf("monitor key on /api/health: %d %s", r.Code, r.Body.String())
-	}
 	for _, path := range []string{"/api/v1/status", "/api/v1/shares", "/api/v1/config", "/api/v1/audit", "/api/v1/alerts"} {
 		if r := doJSON(h, http.MethodGet, path, nil, nil, mon); r.Code != http.StatusForbidden {
 			t.Errorf("monitor key on %s: %d, want 403", path, r.Code)

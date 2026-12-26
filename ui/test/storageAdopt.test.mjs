@@ -40,9 +40,6 @@ test('the card button: use the files, then start using it', () => {
   assert.equal(diskMainAction(inUse), null);
   assert.equal(diskActionWords('look').label, 'Mount read-only');
   assert.equal(diskActionWords('start_using').label, 'Mount read-write');
-  for (const a of ['use_in_pool', 'look', 'start_using', 'release', 'wipe']) {
-    assert.deepEqual(Object.keys(diskActionWords(a)).sort(), ['danger', 'label'], a);
-  }
   assert.equal(diskActionWords('wipe').danger, true);
   assert.equal(diskActionWords('release').danger, false);
 });

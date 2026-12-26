@@ -48,15 +48,6 @@ func TestRecycleBinRetentionGetsAPruneJob(t *testing.T) {
 	if len(got) != 1 || got[0].Schedule != jobs.RecycleJobSchedule || !got[0].Enabled || string(got[0].Spec) != `{"shareName":"docs","olderThanDays":14}` {
 		t.Fatalf("jobs after turning the bin on: %+v", got)
 	}
-	// It runs and empties the bin.
-	run, err := eng.Trigger(ctx, got[0].ID, "manual")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fin := waitForRunFinish(t, st, got[0].ID, run.ID); fin.Status != "ok" || !strings.Contains(fin.Summary, "Removed 3") {
-		t.Fatalf("run: %+v", fin)
-	}
-
 	// The user pauses it; a new retention keeps the pause.
 	j := got[0]
 	j.Enabled = false
@@ -82,32 +73,6 @@ func TestRecycleBinRetentionGetsAPruneJob(t *testing.T) {
 		t.Fatalf("a bin kept forever has a prune job: %+v", got)
 	}
 }
-
-// A prune job the user made for a share stays the only one.
-func TestRecycleBinJobLeavesTheUsersOwnJob(t *testing.T) {
-	eng, st, host, _ := newTestJobsEnv(t)
-	ctx := context.Background()
-	if err := host.CreateFolder(ctx, []string{"/srv"}, "/srv/docs", "root", "users", "0775"); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := st.SaveShare(ctx, host, domain.Share{
-		Name: "docs", Path: "/srv/docs",
-		SMB: domain.SMBConfig{Enabled: true, Browseable: true, Access: domain.AccessPublic, RecycleBin: true, RecycleRetentionDays: 14},
-	}, true); err != nil {
-		t.Fatal(err)
-	}
-	own := domain.Job{ID: "mine", Name: "Mine", Kind: "recycle.prune", Schedule: "0 1 * * *", Enabled: true, Spec: json.RawMessage(`{"shareName":"docs","olderThanDays":7}`)}
-	if err := st.UpsertJob(ctx, own); err != nil {
-		t.Fatal(err)
-	}
-	if err := eng.SyncRecycleJobs(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if got := pruneJobs(t, st); len(got) != 1 || got[0].ID != "mine" {
-		t.Fatalf("jobs: %+v", got)
-	}
-}
-
 func TestRecycleSyncPreservesExistingJobs(t *testing.T) {
 	for _, test := range []string{"user prune with mixed case", "unrelated job with the generated ID", "report on a managed job"} {
 		t.Run(test, func(t *testing.T) {

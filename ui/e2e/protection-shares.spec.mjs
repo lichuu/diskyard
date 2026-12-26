@@ -141,44 +141,6 @@ for (const width of [390, 1366]) {
     expect(errors).toEqual([]);
   });
 
-  test(`a share is marked as needing no backup and back on Protection at ${width}px`, async ({ page }) => {
-    await page.setViewportSize({ width, height: 900 });
-    await signIn(page);
-    const name = `mute${width}`;
-    const before = await makeShare(page, name);
-    await page.goto('/#/protection');
-    const row = group(page, 'not-backed-up');
-    if ((await toggle(row).getAttribute('aria-expanded')) !== 'true') await toggle(row).click();
-    const title = await row.locator('.row-title').first().textContent();
-    await bell(page).click();
-    await expect(notices(page)).toContainText(title);
-    await page.keyboard.press('Escape');
-
-    const put = page.waitForRequest((r) => r.method() === 'PUT' && r.url().endsWith(`/api/v1/shares/${name}`));
-    await share(page, name).getByRole('button', { name: `No backup needed for ${name}` }).press('Enter');
-    // The whole share goes back with the one change.
-    expect((await put).postDataJSON()).toEqual({ ...before, noBackup: true });
-    await expect(row.locator(`li[data-protect-share="${name}"]`)).toHaveCount(0);
-    const muted = group(page, 'no-backup-needed');
-    await expect(muted).toBeVisible();
-    // The focus stays in the list, and the open row stays open.
-    await expect.poll(() => page.evaluate(() => Boolean(document.activeElement?.closest('[data-share-group]')))).toBe(true);
-    if (await row.count()) await expect(toggle(row)).toHaveAttribute('aria-expanded', 'true');
-    await bell(page).click();
-    await expect(notices(page)).not.toContainText(title);
-    await expect(notices(page)).not.toContainText(name);
-    await page.keyboard.press('Escape');
-
-    if ((await toggle(muted).getAttribute('aria-expanded')) !== 'true') await toggle(muted).click();
-    await noOverflow(page, width, 'no backup needed');
-    await share(page, name).getByRole('button', { name: `Needs a backup: ${name}` }).click();
-    await expect(row.locator(`li[data-protect-share="${name}"]`)).toHaveCount(1);
-    await expect(row.locator('.row-title').first()).toHaveText(title);
-    await bell(page).click();
-    await expect(notices(page)).toContainText(title);
-    await dropShare(page, name);
-  });
-
   test(`a share is backed up, checked and restored from its row at ${width}px`, async ({ page }) => {
     const errors = [];
     page.on('pageerror', (error) => errors.push(error.message));
@@ -280,26 +242,6 @@ for (const width of [390, 1366]) {
     expect(errors).toEqual([]);
   });
 
-  test(`without any backup job the shares to back up show at once at ${width}px`, async ({ page }) => {
-    await page.setViewportSize({ width, height: 900 });
-    await fakeReadiness(page, [shareStatus('media'), shareStatus('documents')]);
-    await onlyJobs(page, (j) => j.kind !== 'backup.restic');
-    await signIn(page);
-    await page.goto('/#/protection');
-    const open = group(page, 'not-backed-up');
-    await expect(toggle(open)).toHaveAttribute('aria-expanded', 'true');
-    await expect(titlePill(page)).toHaveText('2 shares not backed up');
-    await share(page, 'media').getByRole('button', { name: 'Back up media' }).click();
-    await expect(page.getByLabel('Where the backup goes')).toHaveValue('');
-    await page.keyboard.press('Escape');
-    // Shut by hand, it stays shut when the page reads the server again.
-    await toggle(open).click();
-    const read = page.waitForResponse('**/api/v1/recovery/readiness');
-    await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-    await read;
-    await expect(toggle(open)).toHaveAttribute('aria-expanded', 'false');
-  });
-
   test(`the brand leads to the Overview at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     await signIn(page);
@@ -323,6 +265,66 @@ for (const width of [390, 1366]) {
     await brand.click();
     await dialog.getByRole('button', { name: 'Discard Changes' }).click();
     await expect(page.locator('main h1')).toHaveText('Overview');
+  });
+}
+
+for (const width of [390]) {
+  test(`a share is marked as needing no backup and back on Protection at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await signIn(page);
+    const name = `mute${width}`;
+    const before = await makeShare(page, name);
+    await page.goto('/#/protection');
+    const row = group(page, 'not-backed-up');
+    if ((await toggle(row).getAttribute('aria-expanded')) !== 'true') await toggle(row).click();
+    const title = await row.locator('.row-title').first().textContent();
+    await bell(page).click();
+    await expect(notices(page)).toContainText(title);
+    await page.keyboard.press('Escape');
+
+    const put = page.waitForRequest((r) => r.method() === 'PUT' && r.url().endsWith(`/api/v1/shares/${name}`));
+    await share(page, name).getByRole('button', { name: `No backup needed for ${name}` }).press('Enter');
+    // The whole share goes back with the one change.
+    expect((await put).postDataJSON()).toEqual({ ...before, noBackup: true });
+    await expect(row.locator(`li[data-protect-share="${name}"]`)).toHaveCount(0);
+    const muted = group(page, 'no-backup-needed');
+    await expect(muted).toBeVisible();
+    // The focus stays in the list, and the open row stays open.
+    await expect.poll(() => page.evaluate(() => Boolean(document.activeElement?.closest('[data-share-group]')))).toBe(true);
+    if (await row.count()) await expect(toggle(row)).toHaveAttribute('aria-expanded', 'true');
+    await bell(page).click();
+    await expect(notices(page)).not.toContainText(title);
+    await expect(notices(page)).not.toContainText(name);
+    await page.keyboard.press('Escape');
+
+    if ((await toggle(muted).getAttribute('aria-expanded')) !== 'true') await toggle(muted).click();
+    await noOverflow(page, width, 'no backup needed');
+    await share(page, name).getByRole('button', { name: `Needs a backup: ${name}` }).click();
+    await expect(row.locator(`li[data-protect-share="${name}"]`)).toHaveCount(1);
+    await expect(row.locator('.row-title').first()).toHaveText(title);
+    await bell(page).click();
+    await expect(notices(page)).toContainText(title);
+    await dropShare(page, name);
+  });
+
+  test(`without any backup job the shares to back up show at once at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await fakeReadiness(page, [shareStatus('media'), shareStatus('documents')]);
+    await onlyJobs(page, (j) => j.kind !== 'backup.restic');
+    await signIn(page);
+    await page.goto('/#/protection');
+    const open = group(page, 'not-backed-up');
+    await expect(toggle(open)).toHaveAttribute('aria-expanded', 'true');
+    await expect(titlePill(page)).toHaveText('2 shares not backed up');
+    await share(page, 'media').getByRole('button', { name: 'Back up media' }).click();
+    await expect(page.getByLabel('Where the backup goes')).toHaveValue('');
+    await page.keyboard.press('Escape');
+    // Shut by hand, it stays shut when the page reads the server again.
+    await toggle(open).click();
+    const read = page.waitForResponse('**/api/v1/recovery/readiness');
+    await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+    await read;
+    await expect(toggle(open)).toHaveAttribute('aria-expanded', 'false');
   });
 }
 

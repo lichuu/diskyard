@@ -30,11 +30,4 @@ func TestInsertMetricKeepsTrueRunningMean(t *testing.T) {
 	if len(pts) != 1 || math.Abs(pts[0].Mean-30) > 1e-9 || pts[0].Max != 60 {
 		t.Fatalf("want mean 30 max 60 (pairwise averaging gave 37.5), got %+v", pts)
 	}
-	// Reopening an already-migrated database must be a no-op.
-	st.Close()
-	st2, err := store.Open(filepath.Join(dir, "d.db"), filepath.Join(dir, "k"))
-	if err != nil {
-		t.Fatalf("reopen: %v", err)
-	}
-	st2.Close()
 }

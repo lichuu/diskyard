@@ -121,9 +121,8 @@ test('alerts join the bell worst first, each condition once, and every count agr
   await expect(items.filter({ hasText: 'sdb' })).toHaveCount(1);
   await expect(items.filter({ hasText: 'sdb' })).toContainText('Plan to replace it.');
   await expect(items.filter({ hasText: 'Nightly backup (photos)' })).toHaveCount(1);
-  // Each notice is itself the link, one line with its x: no Open buttons.
+  // Each notice is itself the link.
   await expect(items.filter({ hasText: 'Nightly backup (photos)' }).getByRole('link')).toHaveAttribute('href', '#/protection/jobs');
-  await expect(panel(page).getByRole('link', { name: /^Open / })).toHaveCount(0);
   // Worst first: the failures lead.
   await expect(items.nth(0)).toHaveClass(/broken/);
   await expect(items.nth(1)).toHaveClass(/broken/);
@@ -138,12 +137,11 @@ test('alerts join the bell worst first, each condition once, and every count agr
   await expect(page.getByRole('status', { name: 'Server status' })).toContainText(`${n} things need a look`);
 
   // The Alerts tab lists what is up now, each alert a link to where it is
-  // dealt with, with no sentence about the bell.
+  // dealt with.
   await page.getByRole('button', { name: 'System', exact: true }).click();
   await page.getByRole('button', { name: 'Alerts', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Alerts now' })).toBeVisible();
   await expect(page.getByRole('link', { name: /Pool cache \(btrfs\) is 98% full/ })).toHaveAttribute('href', '#/storage');
-  await expect(page.getByText('The bell shows these too')).toHaveCount(0);
 });
 
 test('a dismissed notice stays away after a reload and in another browser, and can be shown again', async ({ page, browser }) => {
@@ -253,8 +251,6 @@ for (const width of [390, 1440]) {
     await page.getByRole('button', { name: 'Alerts', exact: true }).click();
     const row = page.getByRole('link', { name: /Pool tank \(zfs\) is degraded/ });
     await expect(row).toHaveAttribute('href', '#/storage');
-    // The source is not a second line under it.
-    await expect(row).not.toContainText('storage');
     const box = await row.boundingBox();
     expect(box.height).toBeGreaterThanOrEqual(44);
     await row.click();

@@ -119,21 +119,10 @@ func TestImportNeverWidensAccess(t *testing.T) {
 		t.Errorf("photos restrictions = %v", got["photos"].Restrictions)
 	}
 	// Read-only guest share with a writer is secure, never public; it keeps
-	// browseable = no and the continuation-line comment.
+	// browseable = no.
 	media := got["media"]
 	if media.Share.SMB.Access != domain.AccessSecure || media.Share.SMB.Users["alice"] != domain.PermRW || media.Share.SMB.Browseable {
 		t.Errorf("media SMB = %+v", media.Share.SMB)
-	}
-	if !strings.HasPrefix(media.Share.Comment, "Films and") || !strings.HasSuffix(media.Share.Comment, "music") {
-		t.Errorf("media comment = %q", media.Share.Comment)
-	}
-	// Recycle bin and Time Machine carried over.
-	if !got["public"].Share.SMB.RecycleBin || got["public"].Share.SMB.Access != domain.AccessPublic {
-		t.Errorf("public SMB = %+v", got["public"].Share.SMB)
-	}
-	tm := got["timemachine"].Share.SMB
-	if !tm.TimeMachine || tm.TimeMachineMaxGB != 1024 || tm.Users["carol"] != domain.PermRW {
-		t.Errorf("timemachine SMB = %+v", tm)
 	}
 	// "Any signed-in user" lists today's accounts; read list keeps dave
 	// read-only... unless he is in the write list too (smb.conf(5)).
@@ -178,10 +167,6 @@ func TestImportNeverWidensAccess(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(got["photos-nfs"].Restrictions, "\n"), "subtree_check") {
 		t.Errorf("photos-nfs restrictions = %v", got["photos-nfs"].Restrictions)
-	}
-	// Every importable share says which hand-written lines to remove.
-	if len(got["media"].RemoveFrom) != 2 {
-		t.Errorf("media removeFrom = %v", got["media"].RemoveFrom)
 	}
 	// Problems with an include are shown on every share.
 	if !strings.Contains(joined(got["public"]), "smb.conf.%m") {

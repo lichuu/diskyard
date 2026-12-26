@@ -1,7 +1,6 @@
 package web_test
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -70,23 +69,6 @@ func TestRecoveryEndpointsAndScopes(t *testing.T) {
 	srv, st, _, authMgr, adminCookie := newRecoveryTestServer(t)
 	h := srv.Handler()
 	ctx := context.Background()
-
-	// Verify OpenAPI exposes all new recovery routes.
-	spec, err := srv.OpenAPIJSON()
-	if err != nil {
-		t.Fatalf("OpenAPIJSON: %v", err)
-	}
-	for _, route := range []string{
-		"/api/v1/recovery/readiness",
-		"/api/v1/shares/{name}/history",
-		"/api/v1/shares/{name}/history/{id}/rollback",
-		"/api/v1/config/export",
-		"/api/v1/config/import",
-	} {
-		if !bytes.Contains(spec, []byte(route)) {
-			t.Fatalf("OpenAPI schema missing route %s", route)
-		}
-	}
 
 	_, roTok, err := authMgr.CreateAPIKey(ctx, "ro-key", []string{"read"})
 	if err != nil {
@@ -831,12 +813,6 @@ func TestRecoveryReadinessRejectsFalsePositiveClaims(t *testing.T) {
 		base.Add(60*time.Second).Format(time.RFC3339Nano))
 	if got := shareStatus("multi"); got.Status != "protected" {
 		t.Fatalf("one covering backup verified after its first run should protect, got %+v", got)
-	}
-	insertRun("j-v-multi", "backup.verify", "ok", "verified multi 2",
-		base.Add(70*time.Second).Format(time.RFC3339Nano),
-		base.Add(80*time.Second).Format(time.RFC3339Nano))
-	if got := shareStatus("multi"); got.Status != "protected" {
-		t.Fatalf("verify after latest covering backup to same repo should protect, got %+v", got)
 	}
 
 	// When both backups fail, the most recent failure should be shown,

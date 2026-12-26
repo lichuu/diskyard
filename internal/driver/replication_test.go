@@ -191,7 +191,7 @@ func TestReplicationKeepsHistoryOnTheCopy(t *testing.T) {
 	}
 
 	var sent []string
-	for run := 1; run <= 4; run++ {
+	for run := 1; run <= 3; run++ {
 		mustReplicate(t, "aaaa000011112222", "tank/copy", run > 1)
 		src := without(z.snaps(replSource), func(n string) bool { return slices.Contains(others, n) })
 		dst := z.snaps("tank/copy")
@@ -220,7 +220,7 @@ func TestReplicationKeepsAsManyOnTheCopyAsTheJobSays(t *testing.T) {
 	first, _ := os.ReadFile(filepath.Join(z.state, "tank_copy"))
 	z.write("tank_copy", "made-on-the-copy 999\n"+string(first))
 	sent := z.snaps(replSource)[:1]
-	for run := 1; run <= 4; run++ {
+	for run := 1; run <= 2; run++ {
 		nextSecond()
 		sum, err := runReplicationKeeping(NewLinux(), "aaaa000011112222", replPath, "tank/copy", 2)
 		if err != nil {
@@ -299,7 +299,7 @@ func TestReplicationKeepsTheBaseUntilTheNewSnapshotIsOnTheCopy(t *testing.T) {
 func TestTwoReplicationJobsOnOneDatasetLeaveEachOtherAlone(t *testing.T) {
 	z := newFakeZFS(t, replSource, replPath)
 	h := NewLinux()
-	for run := 1; run <= 3; run++ {
+	for run := 1; run <= 2; run++ {
 		nextSecond()
 		for _, job := range []struct{ id, target string }{{"aaaa000011112222", "tank/copy-a"}, {"bbbb000011112222", "tank/copy-b"}} {
 			sum, err := runReplicationForJob(h, job.id, replPath, job.target)

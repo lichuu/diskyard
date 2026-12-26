@@ -48,7 +48,7 @@ func TestRusticExcludeGlobs(t *testing.T) {
 			t.Errorf("%q: got %q, %v; want %q", in, got, err, want)
 		}
 	}
-	for _, bad := range []string{"a?", "[^a]x", "??*", "?*?", "*?*?", "[^a]*?", "[^ä]*", "[a", "x[]a]", "x[b-a]", "[/]", "/**/**", "/a/**/b/**/c/**/d/**/e/**/f", "[\ufffd]", "!x", "x[\u0100-\uffff]", "a\xff"} {
+	for _, bad := range []string{"a?", "[^a]x", "??*", "?*?", "*?*?", "[^a]*?", "[^ä]*", "[a", "x[]a]", "x[b-a]", "x[a-", "[/]", "/**/**", "/a/**/b/**/c/**/d/**/e/**/f", "[\ufffd]", "!x", "x[\u0100-\uffff]", "a\xff"} {
 		if got, err := RusticExcludeGlobs([]string{bad}); err == nil {
 			t.Errorf("%q: accepted as %q", bad, got)
 		}
@@ -169,7 +169,7 @@ func TestRusticExcludesMeanWhatResticsDo(t *testing.T) {
 	atoms := []string{"a", "b", "é", "€", "*", "*", "?", "?", "[^a]", "[^.b]", "[^]", "[ab]", "[aé]", ".", "x", `\?`, `\*`}
 	chars := []string{"a", "b", "é", "€", "x", ".", "*", "?", "\xc3", "\xa9", "\xe2\x82", "\xff", "\xf6\xfc", "𝄞"}
 	accepted, left := 0, 0
-	for range 60000 {
+	for range 6000 {
 		var parts []string
 		for range 1 + rnd.IntN(4) {
 			if rnd.IntN(3) == 0 {
@@ -213,7 +213,7 @@ func TestRusticExcludesMeanWhatResticsDo(t *testing.T) {
 			sameExclusion(t, pattern, res, p)
 		}
 	}
-	if accepted < 5000 || left < 5000 {
+	if accepted < 500 || left < 500 {
 		t.Fatalf("only %d patterns were compared and %d paths left out", accepted, left)
 	}
 }

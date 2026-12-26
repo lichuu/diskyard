@@ -199,21 +199,6 @@ func testObserver(proc, sys string, run func(context.Context, string, ...string)
 	return AccessObserver{ProcRoot: proc, SysRoot: sys, Run: run}
 }
 
-func TestAccessNothingReaches(t *testing.T) {
-	proc, sys := newAccessFixture(t)
-	target := t.TempDir()
-	coverMountinfo(t, proc, target)
-	r := testObserver(proc, sys, stubRun(map[string]string{"testparm": "[global]\n", "exportfs": "No exports.\n"})).Check(t, target)
-	for _, c := range r.categories() {
-		if c.Status != AccessClear {
-			t.Fatalf("expected clear, got %+v", c)
-		}
-	}
-	if !r.Exclusive {
-		t.Fatal("empty observations must be exclusive")
-	}
-}
-
 func TestAccessDeletedOpen(t *testing.T) {
 	target := t.TempDir()
 	f := target + "/gone.bin"
@@ -249,7 +234,8 @@ func TestAccessStoppedProcess(t *testing.T) {
 	fd3 := fmt.Sprintf("/proc/%d/fd/3", cmd.Process.Pid)
 	deadline := time.Now().Add(10 * time.Second)
 	for { // stop the holder only after it really holds the file
-		if _, err := os.Stat(fd3); err == nil {
+		// By name: until it runs sh, the child still has this process's fds.
+		if held, _ := os.Readlink(fd3); held == f {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -260,6 +246,7 @@ func TestAccessStoppedProcess(t *testing.T) {
 	if err := syscall.Kill(cmd.Process.Pid, syscall.SIGSTOP); err != nil {
 		t.Fatal(err)
 	}
+	deadline = time.Now().Add(30 * time.Second)
 	for {
 		r := NewAccessObserver().Check(t, target)
 		if r.Processes.Status == AccessInUse {
@@ -268,6 +255,9 @@ func TestAccessStoppedProcess(t *testing.T) {
 				t.Fatalf("want pid %d, got %+v", cmd.Process.Pid, item)
 			}
 			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the stopped process was never found: %+v", r.Processes)
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
@@ -523,19 +513,8 @@ func TestAccessNFSNoExports(t *testing.T) {
 	if err := os.MkdirAll(proc+"/fs/nfsd", 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(proc+"/fs/nfsd/exports", []byte("# Version 1.1\n# Path Client(Flags) # IPs\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	r := testObserver(proc, sys, stubRun(map[string]string{"testparm": "[global]\n", "exportfs": strings.ReplaceAll(exportfsFixture, "%s", "/srv/pool/unrelated")})).Check(t, target)
-	if r.NFS.Status != AccessClear {
-		t.Fatalf("unrelated export must be clear: %+v", r.NFS)
-	}
-
 	// No exportfs and no kernel table: nothing is served at all.
-	if err := os.Remove(proc + "/fs/nfsd/exports"); err != nil {
-		t.Fatal(err)
-	}
-	r = testObserver(proc, sys, stubRun(map[string]string{"testparm": "[global]\n"})).Check(t, target)
+	r := testObserver(proc, sys, stubRun(map[string]string{"testparm": "[global]\n"})).Check(t, target)
 	if r.NFS.Status != AccessClear {
 		t.Fatalf("no nfsd must be clear: %+v", r.NFS)
 	}

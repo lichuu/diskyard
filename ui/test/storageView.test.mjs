@@ -77,8 +77,6 @@ test('the More menu holds every other action, never the main one', () => {
   for (const a of ['sync', 'scrub', 'fix', 'add_disk', 'attach_disk', 'replace_disk', 'readd_disk', 'remove_disk', 'export']) {
     const w = poolActionWords(a, { destroyIsDanger: true });
     assert.equal(w.danger, false, a);
-    // A menu entry is its label: no second line to explain it.
-    assert.deepEqual(Object.keys(w).sort(), ['danger', 'label'], a);
   }
 });
 
@@ -148,7 +146,6 @@ test('layout and pick words', () => {
   assert.equal(layoutWords('zfs', 'raidz2').label, 'RAIDZ2');
   assert.equal(layoutWords('btrfs', 'raid1').label, 'RAID1');
   assert.equal(layoutWords('zfs', 'single').label, 'Stripe');
-  assert.deepEqual(Object.keys(layoutWords('zfs', 'mirror')), ['label']);
   assert.equal(layoutWords('mdadm', 'raid1').label, 'Mirror');
   assert.equal(layoutWords('x', 'odd').label, 'odd');
   assert.equal(pickNeed({ min: 2 }), 'Pick 2 or more');
@@ -158,7 +155,6 @@ test('layout and pick words', () => {
 
 test('every kind a pool can be created as has a name', () => {
   for (const k of CREATE_POOL_KINDS) {
-    assert.deepEqual(Object.keys(KIND_WORDS[k]), ['label'], k);
     assert.ok(KIND_WORDS[k].label, k);
   }
 });

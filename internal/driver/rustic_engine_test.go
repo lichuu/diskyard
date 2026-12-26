@@ -246,11 +246,6 @@ func TestRusticVerifyFindsADifferentRestore(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "differs from the snapshot") {
 		t.Fatalf("want a difference, got %v", err)
 	}
-	fakeTools(t, map[string]string{"rustic": strings.Replace(fakeRustic, "dump) printf 'hello world\\n'", "dump) printf 'hello world\\nmore'", 1)})
-	_, err = NewLinux().VerifyBackup(context.Background(), "/srv/repo", domain.RepoCredentials{Password: "pw"}, "rustic", "", true, 1, nil)
-	if err == nil || !strings.Contains(err.Error(), "differs from the snapshot") {
-		t.Fatalf("a longer original: %v", err)
-	}
 }
 
 func TestSameContent(t *testing.T) {

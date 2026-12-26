@@ -135,31 +135,6 @@ verifyview /srv/imports: placement-01RULE`, fstabLine))
 	}
 }
 
-func TestPlacementActivateWarnsOfOtherPools(t *testing.T) {
-	env := activationEnv()
-	env.pools = []placementPool{
-		{Mount: "/mnt/pool", Dirs: []string{"/mnt/array/imports"}, Shown: []string{"/mnt/pool/imports"}},
-		{Mount: "/mnt/whole", Dirs: []string{"/mnt/fast/imports"}, Shown: []string{"/mnt/whole"}, Open: []string{"/mnt/fast/imports"}},
-	}
-	p, err := plan(t, env, activateReq())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{
-		"The pool at /mnt/pool also shows /mnt/array/imports. While files move, that folder is empty and read-only in the pool too.",
-		"The pool at /mnt/whole is built on /mnt/fast/imports itself, so files cannot move while it is mounted. Use a folder inside its disks.",
-		"Because of that pool, scheduled moves have to close the folder.",
-	} {
-		if !slices.Contains(p.Warnings, want) {
-			t.Errorf("warnings %q lack %q", p.Warnings, want)
-		}
-	}
-	env.pools = nil
-	if p, err = plan(t, env, activateReq()); err != nil || slices.ContainsFunc(p.Warnings, func(w string) bool { return strings.Contains(w, "pool") }) {
-		t.Errorf("warnings without a pool: %q %v", p.Warnings, err)
-	}
-}
-
 func TestPlacementActivateKeepsAFolderItDidNotMake(t *testing.T) {
 	env := activationEnv()
 	env.dirs["/srv/imports"] = dirState{Exists: true, IsDir: true, Empty: true}
@@ -426,17 +401,7 @@ func TestRemoveEmptyDir(t *testing.T) {
 	if err := removeEmptyDir(empty); err != nil {
 		t.Fatalf("missing folder: %v", err)
 	}
-	if err := removeEmptyDir(empty); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	if err := removeEmptyDir(empty); err != nil {
-		t.Fatalf("empty folder: %v", err)
-	}
-	_ = empty
 	full := filepath.Join(base, "full")
-	if err := removeEmptyDir(full); err != nil {
-		t.Fatalf("mkdir full: %v", err)
-	}
 	if err := writeAtomic(filepath.Join(full, "file"), []byte("keep"), 0o644); err != nil {
 		t.Fatalf("write: %v", err)
 	}

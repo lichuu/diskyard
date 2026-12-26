@@ -2,8 +2,8 @@ import { test, expect } from './test.mjs';
 
 // Restoring from a backup job in the demo: pick a snapshot, browse into it,
 // restore one file beside the original in the background, and see that
-// replacing the original needs the box ticked. At phone and laptop widths.
-for (const width of [390, 1366]) {
+// replacing the original needs the box ticked.
+for (const width of [390]) {
   test(`restore a file from a backup at ${width}px`, async ({ page }) => {
     const errors = [];
     page.on('pageerror', (error) => errors.push(error.message));

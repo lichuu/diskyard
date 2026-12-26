@@ -491,6 +491,7 @@ func TestPlacementMoveToPrimaryUsesTheSameCode(t *testing.T) {
 func TestPlacementMoveCrashAtEveryPoint(t *testing.T) {
 	for _, point := range placementFaultPoints {
 		t.Run(strings.ReplaceAll(point, " ", "_"), func(t *testing.T) {
+			t.Parallel()
 			f := newMoveFixture(t)
 			_, _, crashed := f.run(crashAt(point, 2))
 			if crashed == nil {
@@ -531,6 +532,7 @@ func TestPlacementMoveCrashThenReplacement(t *testing.T) {
 	replacement := []byte("a new version saved while the mover was down")
 	for _, point := range placementFaultPoints {
 		t.Run(strings.ReplaceAll(point, " ", "_"), func(t *testing.T) {
+			t.Parallel()
 			f := newMoveFixture(t)
 			if _, _, crashed := f.run(crashAt(point, 2)); crashed == nil {
 				t.Fatalf("never reached %q", point)
@@ -659,6 +661,7 @@ func TestPlacementMoveJournalFailureAtEachTransition(t *testing.T) {
 	for _, at := range []string{"create", "dirsync"} {
 		for n := 1; n <= 6; n++ {
 			t.Run(at+"_"+string(rune('0'+n)), func(t *testing.T) {
+				t.Parallel()
 				f := newMoveFixture(t)
 				deps := f.deps(nil)
 				deps.journal = func(dir string) (*HandoffJournal, error) {

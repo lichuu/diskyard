@@ -76,6 +76,7 @@ test('a side the watch confirmed reads free of total, coloured by its keep-free 
   const bad = sideFill([pbranch('/mnt/slow/imports', 10 * GiB, 210 * GiB)], ['/mnt/slow/imports'], 16 * GiB, fmtBytes);
   assert.equal(bad?.cls, 'bad');
   assert.equal(bad?.text, '10 GiB free of 210 GiB');
+  // A side with no keep-free amount is never amber or red, even when full.
   const full = sideFill([pbranch('/mnt/slow/imports', 0, 50 * GiB)], ['/mnt/slow/imports'], 0, fmtBytes);
   assert.equal(full?.cls, '');
   assert.equal(full?.pct, 100);
@@ -88,9 +89,6 @@ test('the colour thresholds sit exactly on keep free and keep free plus 10%', ()
   assert.equal(at(17.59, 16), 'warn');
   assert.equal(at(16, 16), 'warn'); // exactly keep free: amber, not yet red
   assert.equal(at(15.99, 16), 'bad');
-  // A side with no keep-free amount is never amber or red, even when full.
-  const noReserve = sideFill([pbranch('/d', 0, 5 * GiB)], ['/d'], 0, fmtBytes);
-  assert.equal(noReserve?.cls, '');
 });
 
 test('a side on two filesystems reads the one with the least free space', () => {

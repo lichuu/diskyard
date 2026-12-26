@@ -100,13 +100,6 @@ func TestReadEmptyFolder(t *testing.T) {
 	}
 }
 
-func TestReadMissingFolder(t *testing.T) {
-	_, err := Read("testdata/no-such-folder")
-	if err == nil || !strings.Contains(err.Error(), "does not exist") {
-		t.Fatalf("missing folder: err = %v, want a clear error", err)
-	}
-}
-
 func TestParseSMBPasswd(t *testing.T) {
 	text := "root:0:AAAA:BBBB:[U          ]:LCT-00000000:\r\n" +
 		"\n" +

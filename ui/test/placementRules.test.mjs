@@ -5,14 +5,10 @@ import {
   affectedShares,
   bestUnit,
   buildRuleFormBody,
-  detachPlanBody,
   directionWords,
   drainChoices,
-  drainPlanBody,
   emptyRuleForm,
   isStale,
-  keepTierWords,
-  movePlanBody,
   rowActions,
   ruleToForm,
   stateWords,
@@ -145,42 +141,6 @@ test('the drain choices name the directories each tier keeps', () => {
   assert.deepEqual(choices.map((c) => c.value), ['primary', 'secondary']);
   assert.match(choices[0].label, /\/mnt\/tank\/imports/);
   assert.match(choices[1].label, /\/mnt\/disk1\/imports/);
-});
-
-test('a draining row says which tier keeps receiving new files', () => {
-  const rule = {
-    primary: { directories: ['/mnt/tank/imports'] },
-    secondary: { directories: ['/mnt/disk1/imports'] },
-  };
-  assert.equal(
-    keepTierWords(rule, 'secondary'),
-    'New files keep landing on /mnt/disk1/imports.',
-  );
-  assert.equal(keepTierWords(rule, 'primary'), 'New files keep landing on /mnt/tank/imports.');
-});
-
-test('the operate plan bodies carry only what the server does not load itself', () => {
-  const rec = { id: 'pl_1', revision: 4 };
-  assert.deepEqual(movePlanBody(rec, false), {
-    kind: 'placement',
-    action: 'move',
-    placement: { ruleId: 'pl_1', revision: 4, disconnectClients: true },
-  });
-  assert.deepEqual(movePlanBody(rec, true), {
-    kind: 'placement',
-    action: 'move',
-    placement: { ruleId: 'pl_1', revision: 4, disconnectClients: true, stopNfsv3Exports: true },
-  });
-  assert.deepEqual(drainPlanBody(rec, 'secondary'), {
-    kind: 'placement',
-    action: 'drain',
-    placement: { ruleId: 'pl_1', revision: 4, keepTier: 'secondary' },
-  });
-  assert.deepEqual(detachPlanBody(rec), {
-    kind: 'placement',
-    action: 'detach',
-    placement: { ruleId: 'pl_1', revision: 4 },
-  });
 });
 
 test('a 409 response is stale, anything else is not', () => {

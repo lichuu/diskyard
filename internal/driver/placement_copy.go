@@ -31,7 +31,7 @@ var ErrPlacementSourceChanged = errors.New("placement: source changed during cop
 const placementCopyChunk = 1 << 20
 
 // placementCopyHook runs between copy chunks. Tests inject a source
-// change, a write failure and a cancellation. Always nil in production.
+// change and a cancellation. Always nil in production.
 var placementCopyHook func() error
 
 // PlacementFileIdentity identifies a file by the facts a staged copy is
