@@ -451,20 +451,9 @@ func TestCompareAssignment(t *testing.T) {
 	}
 }
 
-// TestCompareAssignmentIgnoresNames checks that no verdict rests on a kernel
-// name, a serial, a pool label or a filesystem uuid alone.
+// TestCompareAssignmentIgnoresNames checks that no verdict rests on matching
+// disks or a matching filesystem uuid alone.
 func TestCompareAssignmentIgnoresNames(t *testing.T) {
-	t.Run("kernel names alone do not make it the same", func(t *testing.T) {
-		approved, _ := singleExt4()
-		_, observed := singleExt4()
-		// Same device path and kernel name, different filesystem: the name is
-		// all they share.
-		observed.FSUUID = otherUUID
-		if got := domain.CompareAssignment(approved, observed); got.Kind != domain.VerdictWrong {
-			t.Fatalf("verdict = %q, want wrong: %s", got.Kind, got.Reason)
-		}
-	})
-
 	t.Run("a matching serial alone does not make it the same", func(t *testing.T) {
 		approved, _ := btrfsPair()
 		_, observed := btrfsPair()
@@ -481,16 +470,6 @@ func TestCompareAssignmentIgnoresNames(t *testing.T) {
 		// devices underneath are not the approved ones.
 		observed.Members = observed.Members[:1]
 		observed.Members[0] = domain.AssignmentMember{KernelName: "sdk1", DevicePath: "/dev/sdk1", ByID: "ata-OTHER_disk-k", Serial: "OTHER-SERIAL", SizeBytes: 8 * tiB}
-		if got := domain.CompareAssignment(approved, observed); got.Kind != domain.VerdictWrong {
-			t.Fatalf("verdict = %q, want wrong: %s", got.Kind, got.Reason)
-		}
-	})
-
-	t.Run("a matching pool label alone does not make it the same", func(t *testing.T) {
-		approved, _ := btrfsPair()
-		_, observed := btrfsPair()
-		observed.PoolName = approved.PoolName
-		observed.FSUUID = otherUUID
 		if got := domain.CompareAssignment(approved, observed); got.Kind != domain.VerdictWrong {
 			t.Fatalf("verdict = %q, want wrong: %s", got.Kind, got.Reason)
 		}

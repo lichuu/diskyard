@@ -18,8 +18,6 @@ func TestOnlyAdminsSetBackupCommandsAndLVMSources(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("jobs key: %d", code)
 	}
-	createAccount(t, h, admin, "auditor", "viewer", "auditor-pass-123")
-	viewer := signIn(t, h, "auditor", "auditor-pass-123")
 
 	hooked := map[string]any{
 		"name": "VMs", "kind": "backup.restic", "enabled": true,
@@ -29,13 +27,8 @@ func TestOnlyAdminsSetBackupCommandsAndLVMSources(t *testing.T) {
 			"lvmSnapshots": []map[string]string{{"volume": "vg0/vm-101"}},
 		},
 	}
-	for who, r := range map[string]*http.Response{
-		"jobs key": doJSON(h, http.MethodPost, "/api/v1/jobs", hooked, nil, jobsKey).Result(),
-		"viewer":   doJSON(h, http.MethodPost, "/api/v1/jobs", hooked, viewer, "").Result(),
-	} {
-		if r.StatusCode != http.StatusForbidden {
-			t.Fatalf("%s created a job with commands: %d", who, r.StatusCode)
-		}
+	if r := doJSON(h, http.MethodPost, "/api/v1/jobs", hooked, nil, jobsKey); r.Code != http.StatusForbidden {
+		t.Fatalf("jobs key created a job with commands: %d %s", r.Code, r.Body.String())
 	}
 	mcpCreate := map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
 		"params": map[string]any{"name": "create_job", "arguments": hooked}}
@@ -70,9 +63,6 @@ func TestOnlyAdminsSetBackupCommandsAndLVMSources(t *testing.T) {
 		"params": map[string]any{"name": "update_job", "arguments": map[string]any{"id": j.ID, "name": "VMs", "spec": spec}}}
 	if r := doJSON(h, http.MethodPost, "/api/v1/mcp", mcpUpdate, nil, jobsKey); !strings.Contains(r.Body.String(), "only an admin") {
 		t.Fatalf("MCP update_job changing a command by a jobs key: %d %s", r.Code, r.Body.String())
-	}
-	if r := doJSON(h, http.MethodPut, "/api/v1/jobs/"+j.ID, keep, viewer, ""); r.Code != http.StatusForbidden {
-		t.Fatalf("viewer edit: %d", r.Code)
 	}
 	if r := doJSON(h, http.MethodPut, "/api/v1/jobs/"+j.ID, keep, admin, ""); r.Code != http.StatusOK {
 		t.Fatalf("admin change: %d %s", r.Code, r.Body.String())

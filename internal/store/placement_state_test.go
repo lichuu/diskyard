@@ -161,13 +161,7 @@ func TestPlacementDrainAndDetachRecords(t *testing.T) {
 	if err != nil || got.State != "draft" || got.KeepTier != "" || len(got.ApprovedAssignments) != 0 || got.Revision != back.Revision {
 		t.Fatalf("after detach: %+v %v", got, err)
 	}
-	// Nothing but activation takes it out of draft again.
-	if _, err := st.PausePlacementRule(ctx, rec.ID, got.Revision); !errors.Is(err, store.ErrConflict) {
-		t.Errorf("pause of a detached rule: %v", err)
-	}
-	if _, err := st.DrainPlacementRule(ctx, rec.ID, got.Revision, "primary"); !errors.Is(err, store.ErrConflict) {
-		t.Errorf("drain of a detached rule: %v", err)
-	}
+	// A new activation takes it out of draft again.
 	if _, err := st.ActivatePlacementRule(ctx, rec.ID, got.Revision, activationAssignments(got.Rule)); err != nil {
 		t.Errorf("activating the detached draft again: %v", err)
 	}

@@ -68,12 +68,16 @@ func TestV1BugRegressions(t *testing.T) {
 		_ = json.Unmarshal(r2.Body.Bytes(), &j2)
 
 		// Run job 2 once, then run job 1 twice (triggering keepDaily=1 pruning on job 1)
-		doJSON(h, "POST", "/api/v1/jobs/"+j2.ID+"/trigger", nil, cookie, "")
-		time.Sleep(40 * time.Millisecond)
-		doJSON(h, "POST", "/api/v1/jobs/"+j1.ID+"/trigger", nil, cookie, "")
-		time.Sleep(40 * time.Millisecond)
-		doJSON(h, "POST", "/api/v1/jobs/"+j1.ID+"/trigger", nil, cookie, "")
-		time.Sleep(40 * time.Millisecond)
+		for _, id := range []string{j2.ID, j1.ID, j1.ID} {
+			if r := doJSON(h, "POST", "/api/v1/jobs/"+id+"/trigger", nil, cookie, ""); r.Code != http.StatusOK {
+				t.Fatalf("trigger: %d %s", r.Code, r.Body.String())
+			}
+			for deadline := time.Now().Add(10 * time.Second); jobEng.IsRunning(id); time.Sleep(5 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatalf("job %s did not finish", id)
+				}
+			}
+		}
 
 		snaps, err := host.ListBackupSnapshots(context.Background(), "s3:shared-repo", domain.RepoCredentials{}, "")
 		if err != nil {

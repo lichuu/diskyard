@@ -345,39 +345,3 @@ func (e *Engine) startDueHeartbeats(ctx context.Context, force bool) error {
 func (e *Engine) HeartbeatNow(ctx context.Context) error {
 	return e.startDueHeartbeats(ctx, true)
 }
-
-// PingHeartbeats sends outbound heartbeat pings (Gatus, Uptime Kuma,
-// Healthchecks.io) for every enabled heartbeat route with the given state,
-// concurrently, each bounded by the send timeout. When ok is false it pings
-// the fail endpoint when supported (an explicit failEndpoint, Healthchecks
-// /fail or a Gatus external endpoint) or skips the ping so a dead-man's
-// switch triggers.
-func (e *Engine) PingHeartbeats(ctx context.Context, ok bool, message string) error {
-	routes, err := e.store.ListAlertRoutes(ctx)
-	if err != nil {
-		return err
-	}
-	var (
-		wg   sync.WaitGroup
-		mu   sync.Mutex
-		errs []error
-	)
-	for _, r := range routes {
-		if !r.Enabled || r.Kind != "heartbeat" {
-			continue
-		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			pctx, cancel := context.WithTimeout(ctx, e.sendTimeout())
-			defer cancel()
-			if err := e.pingHeartbeat(pctx, r, e.routeSecret(pctx, r.ID), ok, message); err != nil {
-				mu.Lock()
-				errs = append(errs, fmt.Errorf("heartbeat %q: %w", r.Name, err))
-				mu.Unlock()
-			}
-		}()
-	}
-	wg.Wait()
-	return errors.Join(errs...)
-}

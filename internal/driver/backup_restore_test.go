@@ -137,11 +137,14 @@ func TestBackupFilesListsOneFolderFoldersFirst(t *testing.T) {
 }
 
 func TestBackupFilesStopsAtTheLimit(t *testing.T) {
-	repo := fakeResticRepo(t)
-	for i := 0; i < domain.MaxBackupFiles+3; i++ {
-		put(t, fmt.Sprintf("%s/big/f%05d", repo, i), "")
-	}
-	res, err := NewLinux().ListBackupFiles(context.Background(), repo, testCreds, "", "a1b2c3d4", "/big")
+	fakeTools(t, map[string]string{"restic": `[ "$1" = ls ] || exit 2
+exec awk -v n=` + fmt.Sprint(domain.MaxBackupFiles+3) + ` 'BEGIN {
+  print "{\"struct_type\":\"snapshot\",\"id\":\"a1b2c3d4\"}"
+  print "{\"name\":\"big\",\"type\":\"dir\",\"path\":\"/big\",\"struct_type\":\"node\"}"
+  for (i = 0; i < n; i++) printf "{\"name\":\"f%05d\",\"type\":\"file\",\"path\":\"/big/f%05d\",\"size\":0,\"mtime\":\"2026-01-02T03:04:05Z\",\"struct_type\":\"node\"}\n", i, i
+}'
+`})
+	res, err := NewLinux().ListBackupFiles(context.Background(), "/srv/backups/repo", testCreds, "", "a1b2c3d4", "/big")
 	if err != nil {
 		t.Fatal(err)
 	}

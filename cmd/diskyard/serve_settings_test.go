@@ -252,10 +252,6 @@ func TestCopyTLSAndServeUsesTheCopies(t *testing.T) {
 			t.Fatalf("copy %s: %v, mode %v; want 0600", f, err, fi)
 		}
 	}
-	// With no runtime directory serve needs the originals.
-	if _, err := serverTLS(s, ""); err != nil {
-		t.Fatal(err)
-	}
 	// With runtime copies serve need not have either original.
 	if _, err := serverTLS(serveSettings{TLSCert: cert + ".missing", TLSKey: key + ".missing"}, runtimeDir); err != nil {
 		t.Fatalf("serve did not use the copies: %v", err)

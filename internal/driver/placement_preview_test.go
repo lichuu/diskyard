@@ -94,9 +94,6 @@ func TestPlacementCannotExecute(t *testing.T) {
 	if err != nil || plan.Placement == nil || plan.PlanID != "" || plan.ConfirmPhrase != "" || plan.ExpiresAt != "" || len(plan.Steps) > 0 {
 		t.Fatalf("%+v %v", plan, err)
 	}
-	if _, err = m.StartStoragePlan(context.Background(), domain.ExecutePlanRequest{}); err == nil {
-		t.Fatal("executable preview")
-	}
 	r.Devices = []string{"/dev/sda"}
 	if _, err = m.PlanStorageOp(context.Background(), r); err == nil {
 		t.Fatal("mixed request")

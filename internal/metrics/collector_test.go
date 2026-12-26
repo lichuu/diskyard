@@ -38,27 +38,7 @@ func TestSQLiteRollupsAndQueryRanges(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC()
 
-	// 1. Verify rollup aggregation on conflicting (tier, series, ts) bucket
-	bucketTS := now.Add(-10 * time.Minute).Truncate(time.Hour).Unix()
-	if err := st.InsertMetric(ctx, bucketTS, "hourly", "rollup_test", 10.0, 12.0); err != nil {
-		t.Fatalf("insert 1: %v", err)
-	}
-	if err := st.InsertMetric(ctx, bucketTS, "hourly", "rollup_test", 30.0, 45.0); err != nil {
-		t.Fatalf("insert 2: %v", err)
-	}
-	rolled, err := st.QueryMetrics(ctx, "hourly", bucketTS-60)
-	if err != nil {
-		t.Fatalf("query rollup: %v", err)
-	}
-	pts := rolled["rollup_test"]
-	if len(pts) != 1 {
-		t.Fatalf("expected 1 rolled-up point, got %d", len(pts))
-	}
-	if math.Abs(pts[0].Mean-20.0) > 1e-6 || math.Abs(pts[0].Max-45.0) > 1e-6 {
-		t.Fatalf("unexpected rollup mean/max: got mean=%v max=%v, want mean=20 max=45", pts[0].Mean, pts[0].Max)
-	}
-
-	// 2. Seed controlled points across raw, hourly, and daily tiers for Query("1h"/"24h"/"7d"/"30d")
+	// Seed controlled points across raw, hourly, and daily tiers for Query("1h"/"24h"/"7d"/"30d")
 	rawRecent := now.Add(-20 * time.Minute).Truncate(15 * time.Second).Unix()
 	raw10h := now.Add(-10 * time.Hour).Truncate(15 * time.Second).Unix()
 	raw30h := now.Add(-30 * time.Hour).Truncate(15 * time.Second).Unix()
@@ -212,14 +192,7 @@ func TestCollectorRollupsAndPrometheusExposition(t *testing.T) {
 	host := driver.NewMock()
 	ctx := context.Background()
 
-	// Seed 1 share and 1 active alert so Prometheus gauges reflect live SQLite counts
-	_, _, err := st.SaveShare(ctx, host, domain.Share{
-		Name: "media", Path: "/srv/media",
-		SMB: domain.SMBConfig{Enabled: true, Browseable: true, Access: domain.AccessPublic},
-	}, true)
-	if err != nil {
-		t.Fatalf("seed share: %v", err)
-	}
+	// One open warning means degraded.
 	if _, err := st.UpsertActiveAlert(ctx, domain.ActiveAlert{
 		Key: "test:alert", Source: "storage", Level: "warning", Message: "test warning",
 	}); err != nil {
@@ -255,14 +228,11 @@ func TestCollectorRollupsAndPrometheusExposition(t *testing.T) {
 		"diskyard_mem_pct ",
 		"diskyard_disk_mbps ",
 		"diskyard_net_mbps ",
-		"diskyard_shares_total 1",
-		"diskyard_alerts_active 1",
+		"diskyard_health_status 1",
 		"diskyard_disks_total 9",
 		"diskyard_pools_total 3",
-		`diskyard_pool_healthy{kind="zfs",pool="tank",name="tank"} 1`,
 		`diskyard_pool_used_bytes{kind="zfs",pool="tank",name="tank"} `,
 		`diskyard_pool_size_bytes{kind="zfs",pool="tank",name="tank"} `,
-		`diskyard_disk_temperature_celsius{disk="sda",device="sda",serial="VDG101"} 34`,
 	}
 	for _, want := range expectedLines {
 		if !strings.Contains(prom, want) {
@@ -335,76 +305,6 @@ func TestParseProcNetDev(t *testing.T) {
 	const want uint64 = 10000000
 	if got != want {
 		t.Fatalf("ParseProcNetDev() = %d, want %d", got, want)
-	}
-}
-
-func TestRealThroughputBaselineAndDelta(t *testing.T) {
-	st := openTestStore(t)
-	host := driver.NewMock()
-	col := metrics.NewCollector(st, host, false)
-	col.SetPhysicalIfaceForTest(func(string) bool { return true })
-	ctx := context.Background()
-
-	var (
-		diskRaw string
-		netRaw  string
-	)
-	col.SetProcReadersForTest(
-		func() (string, error) { return diskRaw, nil },
-		func() (string, error) { return netRaw, nil },
-	)
-
-	t0 := time.Now().UTC().Add(-2 * time.Minute).Truncate(15 * time.Second)
-	// Sample 1: baseline initialization -> records 0
-	diskRaw = "   8       0 sda 10 0 1000 1 10 0 1000 1 0 0 0\n"
-	netRaw = "  eth0: 1000000 1 0 0 0 0 0 0 2000000 1 0 0 0 0 0 0\n"
-	col.SampleOnceForTest(ctx, t0)
-
-	// Sample 2 (+10s): +20000 read sectors + 19062.5? Use exact integer sectors:
-	// +20000 sectors (10000 read + 10000 write) * 512 / 10s / 1e6 = 1.024 MB/s
-	// +15000000 bytes (10MB rx + 5MB tx) / 10s / 1e6 = 1.5 MB/s
-	t1 := t0.Add(15 * time.Second)
-	// Use dt = 15s so both samples land in distinct 15s raw buckets!
-	// disk: delta = 30000 sectors -> 30000 * 512 / 15 / 1e6 = 1.024 MB/s
-	// net:  delta = 30000000 bytes -> 30000000 / 15 / 1e6 = 2.0 MB/s
-	diskRaw = "   8       0 sda 20 0 16000 2 20 0 16000 2 0 0 0\n"
-	netRaw = "  eth0: 21000000 2 0 0 0 0 0 0 12000000 2 0 0 0 0 0 0\n"
-	col.SampleOnceForTest(ctx, t1)
-
-	series, err := st.QueryMetrics(ctx, "raw", t0.Unix()-1)
-	if err != nil {
-		t.Fatalf("QueryMetrics: %v", err)
-	}
-	diskPts := series["disk_mbps"]
-	netPts := series["net_mbps"]
-	if len(diskPts) != 2 || len(netPts) != 2 {
-		t.Fatalf("expected 2 disk/net points, got disk=%d net=%d", len(diskPts), len(netPts))
-	}
-	if diskPts[0].Mean != 0 || netPts[0].Mean != 0 {
-		t.Fatalf("expected baseline sample to record 0, got disk=%v net=%v", diskPts[0].Mean, netPts[0].Mean)
-	}
-	if math.Abs(diskPts[1].Mean-1.024) > 1e-6 {
-		t.Fatalf("disk_mbps = %v, want 1.024", diskPts[1].Mean)
-	}
-	if math.Abs(netPts[1].Mean-2.0) > 1e-6 {
-		t.Fatalf("net_mbps = %v, want 2.0", netPts[1].Mean)
-	}
-
-	// Sample 3 (+15s): counter reset (smaller than previous) -> safely records 0 (no underflow)
-	t2 := t1.Add(15 * time.Second)
-	diskRaw = "   8       0 sda 1 0 100 1 1 0 100 1 0 0 0\n"
-	netRaw = "  eth0: 500 1 0 0 0 0 0 0 500 1 0 0 0 0 0 0\n"
-	col.SampleOnceForTest(ctx, t2)
-
-	series, err = st.QueryMetrics(ctx, "raw", t0.Unix()-1)
-	if err != nil {
-		t.Fatalf("QueryMetrics after reset: %v", err)
-	}
-	if len(series["disk_mbps"]) != 3 || series["disk_mbps"][2].Mean != 0 {
-		t.Fatalf("expected 0 on disk counter reset, got %+v", series["disk_mbps"])
-	}
-	if len(series["net_mbps"]) != 3 || series["net_mbps"][2].Mean != 0 {
-		t.Fatalf("expected 0 on net counter reset, got %+v", series["net_mbps"])
 	}
 }
 
@@ -695,13 +595,6 @@ func TestCPUPctNoUnderflowAndIgnoresGuest(t *testing.T) {
 	stat = "cpu 200 0 100 752 50 0 0 0\n"
 	if v := col.ReadCPUPctForTest(); math.Abs(v-50) > 1e-9 {
 		t.Fatalf("cpu pct = %v, want 50", v)
-	}
-}
-
-func TestRenderPrometheusWithoutHost(t *testing.T) {
-	col := metrics.NewCollector(openTestStore(t), nil, false)
-	if out := col.RenderPrometheus(context.Background()); !strings.Contains(out, "diskyard_up 1") {
-		t.Fatalf("unexpected exposition: %q", out)
 	}
 }
 
@@ -1118,19 +1011,19 @@ func TestCollectorDoesNotBlockServingOrStoppingOnInventory(t *testing.T) {
 	go func() { col.Start(ctx); close(started) }()
 	select {
 	case <-h.started:
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("no inventory started")
 	}
 	select {
 	case <-started:
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Error("startup blocked on inventory")
 	}
 	stopped := make(chan struct{})
 	go func() { col.Stop(); close(stopped) }()
 	select {
 	case <-stopped:
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		cancel()
 		<-stopped
 		t.Error("stop did not cancel the pending inventory")

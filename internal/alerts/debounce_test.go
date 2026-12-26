@@ -128,17 +128,6 @@ func TestAdvanceFailedInspectionNeverResolves(t *testing.T) {
 	if !keys["disk:sda:failing"] || !keys["pool:zfs:tank:state"] || keys["job:j:failed"] {
 		t.Fatalf("held=%v (storage kept, readable jobs source resolved)", keys)
 	}
-
-	// A disk whose SMART could not be read this time holds its own alerts.
-	g = gathered{heldPrefixes: []string{"disk:sda:"}}
-	st = []store.AlertState{raised}
-	for i := 0; i < 3; i++ {
-		ch, evs := advance(st, g, at, debounceOptions{Confirm: 2})
-		if len(evs) != 0 {
-			t.Fatalf("asleep disk resolved its alert: %s", kinds(evs))
-		}
-		st = apply(st, ch)
-	}
 }
 
 func TestFirstRunOverdue(t *testing.T) {

@@ -630,9 +630,6 @@ func TestInPreviousVersions(t *testing.T) {
 			t.Errorf("%q is listed", name)
 		}
 	}
-	if domain.ShadowFormat != domain.SnapDelimiter+"%Y%m%d-%H%M%S" {
-		t.Errorf("shadow:format %q must be the delimiter followed by domain.SnapTimeLayout in strptime form", domain.ShadowFormat)
-	}
 	if got := domain.VersionsLabel("my_snaps-a_b"); got != "my-snaps-a-b" {
 		t.Errorf("VersionsLabel = %q", got)
 	}

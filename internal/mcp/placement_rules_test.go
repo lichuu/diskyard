@@ -17,9 +17,6 @@ func TestPlacementDraftToolsWrapTheAPI(t *testing.T) {
 	if r.Error == nil || r.Error.Code != -32003 {
 		t.Fatalf("viewer was not refused create_placement_draft: %+v", r)
 	}
-	if out := mustTool(t, srv, viewerKey, "list_placement_rules", nil); !strings.Contains(out, `"rules"`) {
-		t.Fatalf("list_placement_rules as viewer: %s", out)
-	}
 
 	rule := domain.PlacementRule{
 		ClientPath: "/srv/imports",

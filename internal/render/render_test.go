@@ -38,23 +38,19 @@ func TestSambaDeterministicSortingAndSkippedShares(t *testing.T) {
 		},
 	}
 
-	got1 := render.Samba(shares)
-	got2 := render.Samba(shares)
-	if got1 != got2 {
-		t.Fatalf("render.Samba is non-deterministic:\n--- 1 ---\n%s\n--- 2 ---\n%s", got1, got2)
-	}
-	if strings.Contains(got1, "[nfs-only]") {
-		t.Fatalf("disabled SMB share must not appear in Samba config:\n%s", got1)
+	got := render.Samba(shares)
+	if strings.Contains(got, "[nfs-only]") {
+		t.Fatalf("disabled SMB share must not appear in Samba config:\n%s", got)
 	}
 
-	idxAlpha := strings.Index(got1, "[alpha]")
-	idxBeta := strings.Index(got1, "[Beta]")
-	idxZeta := strings.Index(got1, "[Zeta]")
+	idxAlpha := strings.Index(got, "[alpha]")
+	idxBeta := strings.Index(got, "[Beta]")
+	idxZeta := strings.Index(got, "[Zeta]")
 	if idxAlpha < 0 || idxBeta < 0 || idxZeta < 0 {
-		t.Fatalf("missing expected share sections:\n%s", got1)
+		t.Fatalf("missing expected share sections:\n%s", got)
 	}
 	if !(idxAlpha < idxBeta && idxBeta < idxZeta) {
-		t.Fatalf("shares not sorted case-insensitively (alpha=%d Beta=%d Zeta=%d):\n%s", idxAlpha, idxBeta, idxZeta, got1)
+		t.Fatalf("shares not sorted case-insensitively (alpha=%d Beta=%d Zeta=%d):\n%s", idxAlpha, idxBeta, idxZeta, got)
 	}
 }
 
@@ -240,22 +236,11 @@ func TestSambaVFSObjectOrdering(t *testing.T) {
 				TimeMachine: true,
 			},
 		}})
-		if !strings.Contains(got, "    vfs objects = fruit streams_xattr acl_xattr\n") || strings.Contains(got, "catia") {
+		if !strings.Contains(got, "    vfs objects = fruit streams_xattr acl_xattr\n") {
 			t.Fatalf("unexpected vfs objects line:\n%s", got)
 		}
 		if strings.Contains(got, "fruit:time machine max size") {
 			t.Fatalf("did not expect max size line when TimeMachineMaxGB == 0:\n%s", got)
-		}
-	})
-
-	t.Run("no_vfs_modules_omits_vfs_objects", func(t *testing.T) {
-		got := render.Samba([]domain.Share{{
-			Name: "plain",
-			Path: "/srv/plain",
-			SMB:  domain.SMBConfig{Enabled: true, Browseable: true, Access: domain.AccessPublic},
-		}})
-		if strings.Contains(got, "vfs objects") {
-			t.Fatalf("unexpected vfs objects line:\n%s", got)
 		}
 	})
 

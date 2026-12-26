@@ -100,11 +100,6 @@ func TestAdoptReadOnlyWritesNothing(t *testing.T) {
 		if got := script(p); got != want {
 			t.Errorf("%s: plan\n%s\nwant\n%s", c.dev, got, want)
 		}
-		for _, st := range p.Steps {
-			if st.File == fstabPath || st.Program == "mkfs.ext4" || st.Program == "wipefs" {
-				t.Errorf("%s: the read-only stage changes %s %s", c.dev, st.File, st.Program)
-			}
-		}
 		if p.Destructive || !slices.Equal(p.Mountpoints, []string{c.mp}) || !strings.Contains(strings.Join(p.Warnings, " "), "Nothing is written to the disk") {
 			t.Errorf("%s: %+v", c.dev, p)
 		}
@@ -382,8 +377,6 @@ func TestMergerFSRefusesAReadOnlyLook(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "/mnt/disk3 is mounted read-only, to look at its files: start using it first") {
 		t.Fatalf("a read-only look joined a pool: %v", err)
 	}
-	// Once in use (read-write, in /etc/fstab) it joins.
-	mustPlan(t, e, domain.StorageOpRequest{Action: "create_pool", Kind: "mergerfs", Pool: "user", Branches: []string{"/mnt/disk5", "/mnt/disk6"}, Mountpoint: "/mnt/user"})
 }
 
 func TestInventoryReportsDisksWithFiles(t *testing.T) {

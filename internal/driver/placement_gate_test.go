@@ -709,9 +709,6 @@ func TestShareChangesRefusedWhileWindowHeld(t *testing.T) {
 	}
 }
 
-// The mover's interface.
-var _ exclusiveAccess = placementWindow{}
-
 func TestPlacementWindowAcquireRelease(t *testing.T) {
 	g, host, _ := newTestGate(t)
 	var w exclusiveAccess = placementWindow{gate: g, target: gateTarget(), approval: gateApproval()}

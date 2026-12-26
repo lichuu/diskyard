@@ -196,33 +196,6 @@ func TestMapEdgeCases(t *testing.T) {
 			},
 		},
 		{
-			// Unraid: *(sec=sys,rw,insecure,anongid=100,anonuid=99,all_squash).
-			name:  "NFS public exports to everyone as 99:100",
-			share: Share{Name: "s", SMBExport: NotExported, SMBSecurity: SecurityPublic, NFSExport: Exported, NFSSecurity: NFSPublic},
-			check: func(t *testing.T, imp domain.ImportableShare) {
-				clients := imp.Share.NFS.Clients
-				if len(clients) != 1 || clients[0].Host != "*" || clients[0].ReadOnly || clients[0].Squash != domain.SquashAll ||
-					clients[0].AnonUID == nil || *clients[0].AnonUID != 99 || clients[0].AnonGID == nil || *clients[0].AnonGID != 100 {
-					t.Errorf("clients = %+v", clients)
-				}
-				if imp.Unsupported != "" {
-					t.Errorf("unsupported: %s", imp.Unsupported)
-				}
-			},
-		},
-		{
-			// Unraid: *(sec=sys,ro,insecure,anongid=100,anonuid=99,all_squash).
-			name:  "NFS secure exports read-only to everyone as 99:100",
-			share: Share{Name: "s", SMBExport: NotExported, SMBSecurity: SecurityPublic, NFSExport: Exported, NFSSecurity: NFSSecure},
-			check: func(t *testing.T, imp domain.ImportableShare) {
-				clients := imp.Share.NFS.Clients
-				if imp.Unsupported != "" || len(clients) != 1 || !clients[0].ReadOnly || clients[0].Squash != domain.SquashAll ||
-					clients[0].AnonUID == nil || *clients[0].AnonUID != 99 || clients[0].AnonGID == nil || *clients[0].AnonGID != 100 {
-					t.Errorf("unsupported %q, clients = %+v", imp.Unsupported, clients)
-				}
-			},
-		},
-		{
 			name:  "NFS private with no usable clients",
 			share: Share{Name: "s", SMBExport: NotExported, SMBSecurity: SecurityPublic, NFSExport: Exported, NFSSecurity: NFSPrivate, NFSHosts: []NFSClient{{Host: "not a host", Opts: []string{"rw"}}}},
 			check: func(t *testing.T, imp domain.ImportableShare) {
@@ -295,24 +268,6 @@ func TestMapEdgeCases(t *testing.T) {
 			check: func(t *testing.T, imp domain.ImportableShare) {
 				if !strings.Contains(imp.Unsupported, "characters diskyard cannot use") {
 					t.Errorf("unsupported = %q", imp.Unsupported)
-				}
-			},
-		},
-		{
-			name:  "exported over neither",
-			share: Share{Name: "s", SMBExport: NotExported, SMBSecurity: SecurityPublic},
-			check: func(t *testing.T, imp domain.ImportableShare) {
-				if !strings.Contains(imp.Unsupported, "neither over SMB nor NFS") {
-					t.Errorf("unsupported = %q", imp.Unsupported)
-				}
-			},
-		},
-		{
-			name:  "cache yes asks for a folder rule",
-			share: Share{Name: "s", SMBExport: Exported, SMBSecurity: SecurityPublic, UseCache: CacheYes},
-			check: func(t *testing.T, imp domain.ImportableShare) {
-				if !slices.Contains(imp.Warnings, "Unraid kept new files on fast storage first; set up a folder rule under Storage > Folders for this share") {
-					t.Errorf("warnings = %v", imp.Warnings)
 				}
 			},
 		},

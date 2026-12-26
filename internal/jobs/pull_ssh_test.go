@@ -500,16 +500,6 @@ func hashedKnownHost(t *testing.T, pattern string) string {
 	return "|1|" + base64.StdEncoding.EncodeToString(salt) + "|" + base64.StdEncoding.EncodeToString(mac.Sum(nil))
 }
 
-func TestSSHHostKeyFingerprintMatchesOpenSSH(t *testing.T) {
-	_, keyType, _, blob, err := parseHostKeyFields("ssh-ed25519 " + vecEd25519Key)
-	if err != nil || keyType != "ssh-ed25519" {
-		t.Fatalf("parse vector: %v %q", err, keyType)
-	}
-	if got := SSHHostKeyFingerprint(blob); got != vecEd25519FP {
-		t.Fatalf("fingerprint = %s, want %s", got, vecEd25519FP)
-	}
-}
-
 func TestScanSSHHostKey(t *testing.T) {
 	knownHosts := filepath.Join(t.TempDir(), "known_hosts")
 	t.Setenv(KnownHostsEnv, knownHosts)

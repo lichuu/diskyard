@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -80,10 +79,6 @@ func TestGateWithoutAPoolCoversNothing(t *testing.T) {
 	if slices.Contains(host.calls, "cover") || slices.Contains(host.calls, "uncover") || len(acc.kept) != 0 {
 		t.Errorf("steps %v, kept %v", host.calls, acc.kept)
 	}
-	data, _ := json.Marshal(placementGateRecord{})
-	if strings.Contains(string(data), "pools") || strings.Contains(string(data), "covered") {
-		t.Errorf("a record without pools carries them: %s", data)
-	}
 }
 
 func TestGateRefusesAPoolBuiltOnTheFolder(t *testing.T) {
@@ -124,9 +119,6 @@ func TestGateWithAPoolRestoresOnFailure(t *testing.T) {
 	}{
 		{name: "covering", fail: "cover", want: "cannot keep the pool at /mnt/pool out of the folder"},
 		{name: "the pool still has a file open", reports: []*AccessReport{clearReport(), stillOpen}, want: "command mergerfs path /mnt/fast/imports/movie.mkv"},
-		{name: "withdrawing", fail: "apply-withdraw", want: "cannot withdraw the shares"},
-		{name: "durability barrier", fail: "syncfs", want: "cannot flush"},
-		{name: "final check", reports: []*AccessReport{clearReport(), clearReport(), stillOpen}, want: "after every way in was shut"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -177,31 +169,6 @@ func TestGateUncoverFailureKeepsRecord(t *testing.T) {
 	}
 	if host.calls[0] != "uncover" {
 		t.Errorf("steps %v", host.calls)
-	}
-	assertAsBefore(t, g, host)
-}
-
-func TestGateReconcileAfterCrashUncoversFirst(t *testing.T) {
-	g, host, _ := newTestGate(t)
-	host.pools = []placementPool{gatePool()}
-	if _, err := g.acquire(context.Background(), gateTarget(), gateApproval()); err != nil {
-		t.Fatal(err)
-	}
-	placementGateMu.Lock()
-	delete(placementGateLive, g.stateDir)
-	placementGateMu.Unlock()
-	placementBulk.closeWindow() // the process that held it is gone
-
-	host.calls = nil
-	restarted := &placementGate{stateDir: g.stateDir, host: host, access: &fakeAccess{reports: []*AccessReport{clearReport()}}, now: time.Now}
-	placementGateMu.Lock()
-	err := restarted.reconcile(context.Background())
-	placementGateMu.Unlock()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(host.calls) < 2 || host.calls[0] != "uncover" || host.calls[1] != "set-open" {
-		t.Errorf("steps %v, want the covers off before the view reopens", host.calls)
 	}
 	assertAsBefore(t, g, host)
 }

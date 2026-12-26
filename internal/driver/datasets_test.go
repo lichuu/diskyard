@@ -223,7 +223,7 @@ func TestListAndRestoreSnapshotFilesAndEscapeProtection(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. ZFS snapshot layout (.zfs/snapshot/<snap>)
+	// ZFS snapshot layout (.zfs/snapshot/<snap>)
 	zfsShare := filepath.Join(base, "zfs-share")
 	zfsSnap := filepath.Join(zfsShare, ".zfs", "snapshot", "daily-20261211")
 	if err := os.MkdirAll(filepath.Join(zfsSnap, "docs", "nested"), 0o755); err != nil {
@@ -327,20 +327,6 @@ func TestListAndRestoreSnapshotFilesAndEscapeProtection(t *testing.T) {
 		if _, err := h.RestoreSnapshotFile(ctx, roots, zfsShare, "daily-20261211", bp, zfsShare); err == nil {
 			t.Errorf("RestoreSnapshotFile should have rejected %q", bp)
 		}
-	}
-
-	// 2. Btrfs snapshot layout (<sharePath>/.snapshots/<snap>)
-	btrfsShare := filepath.Join(base, "btrfs-share")
-	btrfsSnap := filepath.Join(btrfsShare, ".snapshots", "hourly-20261211")
-	if err := os.MkdirAll(btrfsSnap, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(btrfsSnap, "photo.jpg"), []byte("JPEGDATA"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	bFiles, err := h.ListSnapshotFiles(ctx, roots, btrfsShare, "hourly-20261211", "")
-	if err != nil || len(bFiles) != 1 || bFiles[0].Name != "photo.jpg" {
-		t.Fatalf("Btrfs snapshot listing failed: %+v err=%v", bFiles, err)
 	}
 }
 

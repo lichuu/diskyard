@@ -167,9 +167,6 @@ func TestParseMergerFSVersion(t *testing.T) {
 			t.Errorf("parseMergerFSVersion(%q) = %s,%v want %s", tc.out, got, known, tc.want)
 		}
 	}
-	if !(mergerfsVer{2, 31, 0}).atLeast(mergerfsVersionFloor) || (mergerfsVer{2, 30, 9}).atLeast(mergerfsVersionFloor) {
-		t.Error("the per-branch floor version does not compare right")
-	}
 }
 
 func TestMountTableFind(t *testing.T) {

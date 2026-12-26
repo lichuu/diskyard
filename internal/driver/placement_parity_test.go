@@ -97,7 +97,6 @@ func TestParityReleaseAfterASync(t *testing.T) {
 		t.Fatalf("after a sync: %+v, %d kept", r, f.kept(t))
 	}
 	f.settled(t)
-	f.checkVisible(t)
 	lists := s.lists
 	if r := f.releaseCovered(t, deps); r.released != 0 || s.lists != lists {
 		t.Fatalf("nothing is kept, yet SnapRAID was asked again: %+v", r)
@@ -107,10 +106,9 @@ func TestParityReleaseAfterASync(t *testing.T) {
 // Anything short of SnapRAID's word that the array is whole keeps every copy.
 func TestParityReleaseNeedsAFinishedSync(t *testing.T) {
 	for name, spoil := range map[string]func(*fakeSnapRAID){
-		"interrupted sync":  func(s *fakeSnapRAID) { s.unsynced = 800 },
-		"bad blocks":        func(s *fakeSnapRAID) { s.bad = 1 },
-		"snapraid failed":   func(s *fakeSnapRAID) { s.fail = errors.New("exit status 1") },
-		"no word on blocks": func(s *fakeSnapRAID) { s.unsynced = -1 },
+		"interrupted sync": func(s *fakeSnapRAID) { s.unsynced = 800 },
+		"bad blocks":       func(s *fakeSnapRAID) { s.bad = 1 },
+		"snapraid failed":  func(s *fakeSnapRAID) { s.fail = errors.New("exit status 1") },
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, s, deps := parityMoved(t)

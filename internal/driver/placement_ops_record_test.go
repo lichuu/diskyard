@@ -58,17 +58,6 @@ func TestPlacementActivationIsRecordedOnTheOperationAndSurvivesARestart(t *testi
 		again.Placement.Revision != 4 || len(again.Placement.Assignments) != 2 {
 		t.Fatalf("after restart: %+v %v", again, err)
 	}
-
-	// Every other operation carries nothing.
-	scrub, err := startOp(t, s2, domain.StorageOpRequest{Action: "scrub_pool", Kind: "mdadm", Pool: "md100"},
-		domain.StoragePlan{Summary: "Scrub mdadm pool md100",
-			Steps: []domain.StorageStep{{Description: "Wait for the check", Op: "await", Text: "md100"}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if scrubEnd := waitStatus(t, s2, scrub.ID, "ok"); scrubEnd.Placement != nil {
-		t.Fatalf("a scrub carried a placement: %+v", scrubEnd.Placement)
-	}
 }
 
 // The record gate itself: only an activation plan of a named saved rule

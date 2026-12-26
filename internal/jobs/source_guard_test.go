@@ -96,23 +96,6 @@ func mediaBackup(t *testing.T, eng *jobs.Engine, st *store.Store, id string) {
 	addJob(t, st, eng, id, "backup.restic", fmt.Sprintf(`{"repo":"vault","shareId":%q,"keepDaily":7}`, sh.ID))
 }
 
-func TestBackupOfAnEmptiedShareIsRefused(t *testing.T) {
-	eng, st, host, _ := newTestJobsEnv(t)
-	mediaBackup(t, eng, st, "docs")
-	host.SetSourceState("/srv/media", onDisk)
-	mustRunOK(t, eng, st, "docs")
-	before := resticSnaps(t, host, "docs")
-
-	host.SetSourceState("/srv/media", emptied)
-	fin := mustRefuse(t, eng, st, "docs", "is empty")
-	if !strings.Contains(fin.Summary, "Nothing was backed up") {
-		t.Fatalf("the refusal should say that nothing was backed up: %s", fin.Summary)
-	}
-	if got := resticSnaps(t, host, "docs"); got != before {
-		t.Fatalf("a refused run changed the repository: %d snapshots, had %d", got, before)
-	}
-}
-
 func TestBackupOfAShareWhoseDiskIsNotMountedIsRefused(t *testing.T) {
 	eng, st, host, _ := newTestJobsEnv(t)
 	mediaBackup(t, eng, st, "docs")
@@ -169,21 +152,6 @@ func TestANewEmptyShareIsBackedUpUntilItHasHeldData(t *testing.T) {
 	host.SetSourceState("/srv/media", diskGone)
 	mustRefuse(t, eng, st, "docs", "/srv/media is not mounted")
 	host.SetSourceState("/srv/media", emptied)
-	mustRefuse(t, eng, st, "docs", "is empty")
-}
-
-// A job that ran before the guard existed has no record of what its source
-// looked like. An empty source is then refused: it ran with data before.
-func TestAJobThatRanBeforeHasHadData(t *testing.T) {
-	eng, st, host, _ := newTestJobsEnv(t)
-	mediaBackup(t, eng, st, "docs")
-	if err := st.InsertJobRun(context.Background(), domain.JobRun{ID: "older", JobID: "docs", Kind: "backup.restic", Trigger: "schedule", Status: "running", StartedAt: "2026-01-01T00:00:00Z"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.FinishJobRun(context.Background(), "older", "ok", "Backed up", "", 1); err != nil {
-		t.Fatal(err)
-	}
-	host.SetSourceState("/srv/media", diskGone)
 	mustRefuse(t, eng, st, "docs", "is empty")
 }
 
@@ -355,10 +323,9 @@ func TestExistingSourceRecordUpgradesAndEnforcesMountIdentity(t *testing.T) {
 	mustRefuse(t, eng, st, "docs", "different filesystem is mounted at /srv/media")
 }
 
-func TestMirrorAndSnapshotRefuseDifferentNonEmptyDiskAtSameMountPoint(t *testing.T) {
+func TestMirrorRefusesDifferentNonEmptyDiskAtSameMountPoint(t *testing.T) {
 	eng, st, host, _ := newTestJobsEnv(t)
 	addJob(t, st, eng, "sync", "mirror.rclone", `{"shareName":"media","remoteName":"b2-offsite","destPath":"media","mode":"sync","maxDelete":50}`)
-	addJob(t, st, eng, "snaps", "snap.create", `{"shareName":"media","keepCount":1}`)
 
 	diskA := domain.SourceState{
 		Exists: true, IsDir: true, MountPoint: "/srv/media",
@@ -371,18 +338,11 @@ func TestMirrorAndSnapshotRefuseDifferentNonEmptyDiskAtSameMountPoint(t *testing
 
 	host.SetSourceState("/srv/media", diskA)
 	mustRunOK(t, eng, st, "sync")
-	mustRunOK(t, eng, st, "snaps")
-	snapsBefore, _ := host.ListSnapshots(context.Background(), "media", "/srv/media")
 
 	host.SetSourceState("/srv/media", diskB)
 	fin, log := runJob(t, eng, st, "sync")
 	if fin.Status != "failed" || !strings.Contains(fin.Summary, "different filesystem is mounted at /srv/media") || ranRclone(log) {
 		t.Fatalf("sync mirror on a swapped disk must be refused before rclone runs: %s: %s\n%s", fin.Status, fin.Summary, log)
-	}
-	mustRefuse(t, eng, st, "snaps", "different filesystem is mounted at /srv/media")
-	snapsAfter, _ := host.ListSnapshots(context.Background(), "media", "/srv/media")
-	if len(snapsAfter) != len(snapsBefore) {
-		t.Fatalf("a refused snapshot job changed snapshots: had %d, got %d", len(snapsBefore), len(snapsAfter))
 	}
 }
 

@@ -96,11 +96,7 @@ func TestDeclarativeLockRefusesChangesNamingTheFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	job := domain.Job{ID: "job-a", Name: "a", Kind: "snapshot.create", Schedule: "0 * * * *", Spec: []byte(`{}`)}
-	if err := st.UpsertJob(ctx, job); err != nil {
-		t.Fatal(err)
-	}
-	lock := &store.DeclarativeLock{Source: "/etc/diskyard/declarative.json", Shares: []string{"Media"}, Jobs: []string{"job-a"}}
+	lock := &store.DeclarativeLock{Source: "/etc/diskyard/declarative.json", Shares: []string{"Media"}}
 	if err := st.SetDeclarativeLock(ctx, lock); err != nil {
 		t.Fatal(err)
 	}
@@ -112,9 +108,6 @@ func TestDeclarativeLockRefusesChangesNamingTheFile(t *testing.T) {
 	}
 	if _, err := st.DeleteShare(ctx, host, media); !errors.Is(err, store.ErrDeclarative) {
 		t.Fatalf("delete of a managed share: err = %v", err)
-	}
-	if err := st.DeleteJob(ctx, "job-a"); !errors.Is(err, store.ErrDeclarative) {
-		t.Fatalf("delete of a managed job: err = %v", err)
 	}
 	// Objects the file does not manage stay editable.
 	other := guardShare

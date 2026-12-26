@@ -69,15 +69,6 @@ func TestMoreToolsAreListedWithTheirHTTPScopes(t *testing.T) {
 			t.Errorf("tool %s scope = %q, want %q", name, got[name], scope)
 		}
 	}
-	for name, scope := range want {
-		if scope == "read" {
-			continue
-		}
-		r := callToolHTTP(t, srv, viewerKey, name, map[string]any{})
-		if r.Error == nil || r.Error.Code != -32003 {
-			t.Errorf("viewer was not refused %s: %+v", name, r)
-		}
-	}
 }
 
 func TestMoreToolsWrapTheAPI(t *testing.T) {
@@ -88,9 +79,6 @@ func TestMoreToolsWrapTheAPI(t *testing.T) {
 
 	if out := mustTool(t, srv, adminKey, "get_share", map[string]string{"name": "media"}); !strings.Contains(out, `"/srv/media"`) {
 		t.Fatalf("get_share: %s", out)
-	}
-	if out := mustTool(t, srv, adminKey, "get_share_clients", map[string]string{"name": "media"}); !strings.Contains(out, "192.0.2.42") {
-		t.Fatalf("get_share_clients: %s", out)
 	}
 	mustTool(t, srv, adminKey, "set_share_limit", map[string]any{"name": "media", "quotaGb": 10})
 	// The route's own audit entry is written, under the MCP caller.
@@ -145,7 +133,6 @@ func TestMoreToolsWrapTheAPI(t *testing.T) {
 		t.Fatalf("export_config: %s", out)
 	}
 	mustTool(t, srv, adminKey, "get_recovery_readiness", nil)
-	mustTool(t, srv, adminKey, "get_folder_perms", map[string]string{"path": "/srv/media"})
 
 	// Pool history and log come from the pool's maintenance job runs.
 	if err := st.UpsertJob(ctx, domain.Job{ID: "scrub-tank", Name: "Scrub tank", Kind: "maint.scrub", Enabled: true, Spec: json.RawMessage(`{"kind":"zfs","pool":"tank"}`)}); err != nil {

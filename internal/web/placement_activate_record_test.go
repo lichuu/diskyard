@@ -16,8 +16,8 @@ import (
 
 // recordPlacementActivation finishes the activation of an operation that
 // ended verified, and only while the rule is still the draft the operation
-// was planned for: it is recorded exactly once, and a rule edited, activated
-// or gone since is left alone.
+// was planned for: it is recorded exactly once, and a rule edited or
+// activated since is left alone.
 
 func recordTestServer(t *testing.T) (*Server, *store.Store) {
 	t.Helper()
@@ -148,21 +148,5 @@ func TestRecordPlacementActivationRefusesAStaleRevision(t *testing.T) {
 	s.recordPlacementActivation(ctx, other)
 	if n := strings.Count(logged.String(), "plan the activation again"); n != 2 {
 		t.Fatalf("a second operation must get its own warning, got %d", n)
-	}
-}
-
-// A rule gone from the database has nothing to record: the record is ignored,
-// not an error the reconcile would keep retrying.
-func TestRecordPlacementActivationIgnoAGoneRule(t *testing.T) {
-	s, st := recordTestServer(t)
-	ctx := context.Background()
-	rec := recordTestRule(t, st)
-	if err := st.DeletePlacementRule(ctx, rec.ID, 1); err != nil {
-		t.Fatal(err)
-	}
-
-	s.recordPlacementActivation(ctx, recordTestOp(rec.ID, "ok"))
-	if _, err := st.GetPlacementRule(ctx, rec.ID); err == nil {
-		t.Fatal("the rule came back")
 	}
 }

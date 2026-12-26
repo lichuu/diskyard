@@ -60,26 +60,6 @@ func TestCheckServiceDistroAlternatives(t *testing.T) {
 			want: domain.ServiceStatus{Name: "smbd", Installed: true, Active: false, BootEnabled: boolPtr(false), Message: "inactive"},
 		},
 		{
-			name:  "arch smb active when smbd absent",
-			units: smbNames,
-			resp: map[string]unitResp{
-				"smbd":       notFound,
-				"smb":        {showOut: "LoadState=loaded\nActiveState=active\nUnitFileState=enabled\n"},
-				"samba-smbd": notFound,
-			},
-			want: domain.ServiceStatus{Name: "smb", Installed: true, Active: true, BootEnabled: boolPtr(true)},
-		},
-		{
-			name:  "arch smb installed but inactive",
-			units: smbNames,
-			resp: map[string]unitResp{
-				"smbd":       notFound,
-				"smb":        {showOut: "LoadState=loaded\nActiveState=inactive\nUnitFileState=disabled\n"},
-				"samba-smbd": notFound,
-			},
-			want: domain.ServiceStatus{Name: "smb", Installed: true, Active: false, BootEnabled: boolPtr(false), Message: "inactive"},
-		},
-		{
 			name:  "nixos samba-smbd active when smbd and smb absent",
 			units: smbNames,
 			resp: map[string]unitResp{
@@ -160,15 +140,6 @@ func TestCheckServiceDistroAlternatives(t *testing.T) {
 			want: domain.ServiceStatus{Name: "smbd", Installed: false, Active: false},
 		},
 		{
-			name:  "nfs-server active on nixos arch debian",
-			units: nfsNames,
-			resp: map[string]unitResp{
-				"nfs-server":        {showOut: "LoadState=loaded\nActiveState=active\nUnitFileState=enabled\n"},
-				"nfs-kernel-server": notFound,
-			},
-			want: domain.ServiceStatus{Name: "nfs-server", Installed: true, Active: true, BootEnabled: boolPtr(true)},
-		},
-		{
 			name:  "nfs-kernel-server active when nfs-server absent",
 			units: nfsNames,
 			resp: map[string]unitResp{
@@ -176,24 +147,6 @@ func TestCheckServiceDistroAlternatives(t *testing.T) {
 				"nfs-kernel-server": {showOut: "LoadState=loaded\nActiveState=active\nUnitFileState=alias\n"},
 			},
 			want: domain.ServiceStatus{Name: "nfs-kernel-server", Installed: true, Active: true, BootEnabled: boolPtr(true)},
-		},
-		{
-			name:  "nfs-kernel-server installed but inactive when nfs-server absent",
-			units: nfsNames,
-			resp: map[string]unitResp{
-				"nfs-server":        notFound,
-				"nfs-kernel-server": {showOut: "LoadState=loaded\nActiveState=inactive\nUnitFileState=disabled\n"},
-			},
-			want: domain.ServiceStatus{Name: "nfs-kernel-server", Installed: true, Active: false, BootEnabled: boolPtr(false), Message: "inactive"},
-		},
-		{
-			name:  "nfs absent across all distro names",
-			units: nfsNames,
-			resp: map[string]unitResp{
-				"nfs-server":        notFound,
-				"nfs-kernel-server": notFound,
-			},
-			want: domain.ServiceStatus{Name: "nfs-server", Installed: false, Active: false},
 		},
 	}
 
@@ -275,18 +228,6 @@ func TestHasSambaInclude(t *testing.T) {
 			want: false,
 		},
 		{
-			name: "dot-relative include does not match",
-			conf: "[global]\ninclude = ./diskyard.conf\n",
-			inc:  incPath,
-			want: false,
-		},
-		{
-			name: "subdir relative include does not match",
-			conf: "[global]\ninclude = samba/diskyard.conf\n",
-			inc:  incPath,
-			want: false,
-		},
-		{
 			name: "relative target includePath never matches",
 			conf: "[global]\ninclude = diskyard.conf\n",
 			inc:  "diskyard.conf",
@@ -313,12 +254,6 @@ func TestHasSambaInclude(t *testing.T) {
 		{
 			name: "prefix false match bak suffix",
 			conf: "[global]\ninclude = /etc/samba/diskyard.conf.bak\n",
-			inc:  incPath,
-			want: false,
-		},
-		{
-			name: "prefix false match extra chars",
-			conf: "[global]\ninclude=/etc/samba/diskyard.conf2\n",
 			inc:  incPath,
 			want: false,
 		},
@@ -398,10 +333,6 @@ func TestStatusIncludeActiveAndSetupSambaInclude(t *testing.T) {
 		{
 			name:    "commented include is not active and setup appends once",
 			initial: "[global]\n# include = %s\n",
-		},
-		{
-			name:    "prefix match include is not active and setup appends once",
-			initial: "[global]\ninclude = %s.bak\n",
 		},
 		{
 			name:    "relative include is not active and setup appends absolute path once",

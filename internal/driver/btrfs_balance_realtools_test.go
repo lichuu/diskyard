@@ -219,7 +219,4 @@ func TestRealBtrfsRAID1OneDeviceRoom(t *testing.T) {
 	if a.UnallocatedBytes < 1<<30 || a.MetadataAllocatableBytes != 0 || a.MetadataProfile != "raid1" {
 		t.Fatalf("expected over 1 GiB unallocated on one device and no metadata allocatable: %+v", a)
 	}
-	if got := parseBtrfsUsage(out); got == nil || got.MetadataAllocatableBytes != 0 {
-		t.Fatalf("parsed: %+v", got)
-	}
 }

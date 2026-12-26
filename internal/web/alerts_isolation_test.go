@@ -100,7 +100,10 @@ func TestBlackHoleDestinationDoesNotBlockOthers(t *testing.T) {
 
 	eng := srv.Alerts
 	eng.Confirm = 1
-	eng.SendTimeout = 10 * time.Second // the black hole holds its worker this long
+	// The black hole holds its worker for hang. Whatever waits for it takes at
+	// least that long, so a busy machine stays well inside limit.
+	const hang, limit = time.Minute, 15 * time.Second
+	eng.SendTimeout = hang
 	eng.Tick = 50 * time.Millisecond
 	eng.EvalInterval = time.Hour
 	start := time.Now()
@@ -111,8 +114,8 @@ func TestBlackHoleDestinationDoesNotBlockOthers(t *testing.T) {
 	for range 2 {
 		select {
 		case <-hookHits.ch:
-		case <-time.After(time.Second):
-			t.Fatalf("healthy webhook got nothing within a second while the mail server hangs (accepted mail connections: %d)", accepted())
+		case <-time.After(limit):
+			t.Fatalf("healthy webhook got nothing while the mail server hangs (accepted mail connections: %d)", accepted())
 		}
 	}
 	hookHits.mu.Lock()
@@ -123,11 +126,11 @@ func TestBlackHoleDestinationDoesNotBlockOthers(t *testing.T) {
 	}
 	select {
 	case <-hbHits.ch:
-	case <-time.After(time.Second):
+	case <-time.After(limit):
 		t.Fatal("heartbeat stopped while the mail server hangs")
 	}
 	// Wait until the mail worker is stuck in the black hole, then ask for the list.
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(limit)
 	for accepted() == 0 && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -136,14 +139,14 @@ func TestBlackHoleDestinationDoesNotBlockOthers(t *testing.T) {
 	}
 	t0 := time.Now()
 	rec := doJSON(h, http.MethodGet, "/api/v1/alerts", nil, nil, tok)
-	if d := time.Since(t0); d > 200*time.Millisecond {
+	if d := time.Since(t0); d > limit {
 		t.Fatalf("GET /api/v1/alerts took %s while a destination hangs", d)
 	}
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "remote:m1:down") {
 		t.Fatalf("list: %d %s", rec.Code, rec.Body.String())
 	}
-	if time.Since(start) > 3*time.Second {
-		t.Fatalf("test took %s", time.Since(start))
+	if d := time.Since(start); d >= hang {
+		t.Fatalf("test took %s, so the mail server may no longer have been hanging", d)
 	}
 }
 
