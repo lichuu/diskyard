@@ -19,11 +19,11 @@
 let
   # Shared Go module vendor hash (used by both the OpenAPI generator bootstrap
   # and the final binary build). Computed from go.mod + go.sum.
-  goVendorHash = "sha256-L4oiTTW0RjNBS0lypBjOhllqWZJOJZ9VdJvmLPDPHpQ=";
+  goVendorHash = "sha256-p1NG51qoDUTBHHEPa/mvFI7qI4LxO6kIJtdyeSvYJEY=";
 
   # Hash of the complete npm dependency cache built directly from
   # ui/package.json + ui/package-lock.json.
-  uiNpmDepsHash = "sha256-QVz6YHO6h06ys/LA3a2oD8IJRi2k3NjYdX/QBRfnmnQ=";
+  uiNpmDepsHash = "sha256-P6mXiz36AfvTedFKJ33+Rd4hQYq6RweAAj7Z+rjyZT8=";
 
   # Fixed, immutable Nix store tool directory compiled into the Nix-built
   # diskyard and diskyardd binaries as a fallback after /run/current-system/sw/bin.
