@@ -74,9 +74,9 @@
 {#snippet rows()}
   <ul class="rows ops">
     {#each shown as op (op.id)}
-      {@const pct = op.status === 'running' ? progressPercent(op.progress) : null}
-      {@const isOpen = openId === op.id}
-      <li class="row op-row" class:open={isOpen} data-op={op.id}>
+      {const pct = $derived(op.status === 'running' ? progressPercent(op.progress) : null)}
+      {const isOpen = $derived(openId === op.id)}
+      <li class={['row op-row', { open: isOpen }]} data-op={op.id}>
         <div class="row-line">
           <button class="row-toggle" type="button" aria-expanded={isOpen} aria-controls="op-{op.id}" aria-label="Details of {op.summary}" onclick={() => toggle(op)}>
             <ChevronRight size={15} aria-hidden="true" />
@@ -85,8 +85,7 @@
           {#if op.status === 'running'}
             <span class="row-cell op-progress">
               <span
-                class="op-bar"
-                class:unknown={pct === null}
+                class={['op-bar', { unknown: pct === null }]}
                 role="progressbar"
                 aria-label={op.summary}
                 aria-valuemin="0"
@@ -117,7 +116,7 @@
               <dt>Started</dt><dd>{when(op.startedAt)}</dd>
               {#if op.finishedAt}<dt>Ended</dt><dd>{when(op.finishedAt)}</dd>{/if}
               {#if opStepLabel(op)}<dt>Now</dt><dd>{opStepLabel(op)}</dd>{/if}
-              {#if op.result && op.status !== 'running'}<dt>Result</dt><dd class:bad-text={op.status !== 'ok'}>{op.result}</dd>{/if}
+              {#if op.result && op.status !== 'running'}<dt>Result</dt><dd class={{ 'bad-text': op.status !== 'ok' }}>{op.result}</dd>{/if}
             </dl>
             {#if detail}
               <pre class="op-log">{detail.log || 'Nothing written yet.'}</pre>

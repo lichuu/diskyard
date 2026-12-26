@@ -542,7 +542,7 @@
   </div>
   <Toasts />
 {:else}
-  <div class="shell" class:collapsed={collapsed && !narrow}>
+  <div class={['shell', { collapsed: collapsed && !narrow }]}>
     <aside class="sidebar">
       <a class="brand" href="#/overview" aria-label="diskyard" onclick={brandClick}>
         <img src="/favicon.svg" alt="" width="24" height="24" />

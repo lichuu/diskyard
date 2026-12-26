@@ -1244,7 +1244,7 @@
         onkeydown={(e) => { if (e.key === 'Escape' && !uiState.confirm) { e.stopPropagation(); void closeJobForm(); } }}
       >
       <div class="modal-card flow panel" role="dialog" aria-modal="true" aria-label="New job" tabindex="-1" bind:this={jobCard}>
-      <form class="stack" onsubmit={createJob} use:trackDirty={{ id: 'job-create', label: 'the new job', onDiscard: () => { jobFormOpen = false; jKind = ''; jGoal = ''; } }}>
+      <form class="stack" onsubmit={createJob} {@attach trackDirty({ id: 'job-create', label: 'the new job', onDiscard: () => { jobFormOpen = false; jKind = ''; jGoal = ''; } })}>
         <div class="flow-bar">
           {#if jStep > 1}
             <button class="flow-back" type="button" onclick={() => (jStep === 3 ? backToChoices() : (jGoal = ''))}>
@@ -1255,7 +1255,7 @@
             <span></span>
           {/if}
           <span class="flow-steps" role="img" aria-label="Step {jStep} of 3">
-            {#each [1, 2, 3] as n}<span class:done={n <= jStep}></span>{/each}
+            {#each [1, 2, 3] as n}<span class={{ done: n <= jStep }}></span>{/each}
           </span>
           <button class="flow-close" type="button" aria-label="Close" onclick={closeJobForm}>
             <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m3.5 3.5 9 9m0-9-9 9" /></svg>
@@ -1296,13 +1296,13 @@
                 <span class="field-title">Pool</span>
                 <div class="choices">
                   {#each scrubbablePools as p (p.kind + p.name)}
-                    {@const v = `${p.kind}::${p.name}`}
-                    <label class="choice" class:picked={jPoolChoice === v}>
+                    {const v = $derived(`${p.kind}::${p.name}`)}
+                    <label class={['choice', { picked: jPoolChoice === v }]}>
                       <input type="radio" name="job-pool" checked={jPoolChoice === v} onchange={() => applyPoolChoice(v)} />
                       <span class="choice-text"><span>{p.name}</span><span class="muted small">{p.kind.toUpperCase()}{p.mountpoint ? `, ${p.mountpoint}` : ''}</span></span>
                     </label>
                   {/each}
-                  <label class="choice" class:picked={scrubbablePools.length === 0 || jPoolChoice === '__custom__'}>
+                  <label class={['choice', { picked: scrubbablePools.length === 0 || jPoolChoice === '__custom__' }]}>
                     <input type="radio" name="job-pool" checked={scrubbablePools.length === 0 || jPoolChoice === '__custom__'} onchange={() => applyPoolChoice('__custom__')} />
                     <span>Another pool</span>
                   </label>
@@ -1371,7 +1371,7 @@
                 <input type="password" bind:value={jBackupPassword} placeholder={jPasswordSaved ? 'Saved' : ''} autocomplete="new-password" />
               </label>
               <BackupProgram bind:value={jProgram} name="job-program" onpick={() => { jProgramPicked = true; }} />
-              {@const excludeCount = jExcludeText.split('\n').filter((l) => l.trim()).length}
+              {const excludeCount = $derived(jExcludeText.split('\n').filter((l) => l.trim()).length)}
               <details class="reveal">
                 <summary>Keep {keepWords(jKeepDaily, jKeepWeekly, jKeepMonthly)}{excludeCount ? `, ${excludeCount} excluded` : ''}</summary>
                 <div class="stack sub">
@@ -1383,11 +1383,11 @@
                   <div>
                     <span class="field-title">Prune</span>
                     <div class="choices short">
-                      <label class="choice" class:picked={jPruneEvery === ''}>
+                      <label class={['choice', { picked: jPruneEvery === '' }]}>
                         <input type="radio" name="job-prune" value="" bind:group={jPruneEvery} />
                         <span>After every backup</span>
                       </label>
-                      <label class="choice" class:picked={jPruneEvery === 'week'}>
+                      <label class={['choice', { picked: jPruneEvery === 'week' }]}>
                         <input type="radio" name="job-prune" value="week" bind:group={jPruneEvery} />
                         <span>Weekly</span>
                       </label>
@@ -1447,7 +1447,7 @@
                 <span class="field-title">Backup tool</span>
                 <div class="choices">
                   {#each [['restic', 'Restic'], ['borg', 'BorgBackup'], ['kopia', 'Kopia'], ['pbs', 'Proxmox Backup Server']] as [v, l] (v)}
-                    <label class="choice" class:picked={jWatchTool === v}>
+                    <label class={['choice', { picked: jWatchTool === v }]}>
                       <input type="radio" name="job-watch-tool" value={v} bind:group={jWatchTool} />
                       <span>{l}</span>
                     </label>
@@ -1482,11 +1482,11 @@
                 {/if}
               </label>
               <div class="choices">
-                <label class="choice" class:picked={jMirrorMode === 'copy'}>
+                <label class={['choice', { picked: jMirrorMode === 'copy' }]}>
                   <input type="radio" name="job-mirror-mode" value="copy" bind:group={jMirrorMode} />
                   <span>Copy</span>
                 </label>
-                <label class="choice" class:picked={jMirrorMode === 'sync'}>
+                <label class={['choice', { picked: jMirrorMode === 'sync' }]}>
                   <input type="radio" name="job-mirror-mode" value="sync" bind:group={jMirrorMode} />
                   <span class="choice-text"><span>Mirror</span><span class="muted small">Also deletes what is gone here</span></span>
                 </label>
@@ -1624,7 +1624,7 @@
             <span class="field-title">When</span>
             <div class="choices short">
               {#each SCHEDULE_CHOICES as c (c.value)}
-                <label class="choice" class:picked={jSchedPick === c.value}>
+                <label class={['choice', { picked: jSchedPick === c.value }]}>
                   <input type="radio" name="job-schedule" value={c.value} bind:group={jSchedPick} onchange={() => { jSchedTouched = true; }} />
                   <span>{c.label}</span>
                 </label>
@@ -1685,24 +1685,24 @@
     {/if}
 
     {#each GROUPS as g (g.id)}
-      {@const list = jobs.filter((j) => jobGroup(j.kind) === g.id)}
+      {const list = $derived(jobs.filter((j) => jobGroup(j.kind) === g.id))}
       {#if list.length > 0}
         <section class="stack group" aria-label={g.title}>
           <h2>{g.title}</h2>
           <ul class="rows job-rows">
             {#each list as j (j.id)}
-              {@const activeRun = activeRunForJob(j)}
-              {@const running = Boolean(activeRun)}
-              {@const displayRun = activeRun || j.lastRun}
-              {@const pill = lastRunPill(displayRun, now)}
-              {@const main = mainAction(j, displayRun, running)}
-              {@const urgent = main === 'whatwrong' || main === 'resume'}
-              {@const logOpen = selectedRun?.jobId === j.id}
-              {@const factsOpen = Boolean(openJobs[j.id])}
-              {@const open = factsOpen || editingJobId === j.id || historyJobId === j.id || (restoreJobId === j.id && !isReadOnly) || logOpen}
-              <li class="row" class:open data-job={j.id} tabindex="-1">
+              {const activeRun = $derived(activeRunForJob(j))}
+              {const running = $derived(Boolean(activeRun))}
+              {const displayRun = $derived(activeRun || j.lastRun)}
+              {const pill = $derived(lastRunPill(displayRun, now))}
+              {const main = $derived(mainAction(j, displayRun, running))}
+              {const urgent = $derived(main === 'whatwrong' || main === 'resume')}
+              {const logOpen = $derived(selectedRun?.jobId === j.id)}
+              {const factsOpen = $derived(Boolean(openJobs[j.id]))}
+              {const open = $derived(factsOpen || editingJobId === j.id || historyJobId === j.id || (restoreJobId === j.id && !isReadOnly) || logOpen)}
+              <li class={['row', { open }]} data-job={j.id} tabindex="-1">
                 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (the toggle button is the keyboard way in) -->
-                <div class="row-line" class:urgent onclick={(e) => jobLineClick(e, j.id)}>
+                <div class={['row-line', { urgent }]} onclick={(e) => jobLineClick(e, j.id)}>
                   <button class="row-toggle" type="button" aria-expanded={factsOpen} aria-controls="job-{j.id}-facts" aria-label="Details of {j.name}" onclick={() => toggleJob(j.id)}>
                     <ChevronRight size={16} strokeWidth={1.75} aria-hidden="true" />
                   </button>
@@ -1717,8 +1717,7 @@
                   </span>
                   <div class="row-end">
                     <button
-                      class="btn sm"
-                      class:primary={urgent}
+                      class={['btn sm', { primary: urgent }]}
                       type="button"
                       disabled={(main === 'resume' && togglingJobId === j.id)}
                       onclick={() => doJobAction(main, j, displayRun)}
@@ -1736,8 +1735,8 @@
                 {#if open}
                   <div class="row-detail">
                     {#if factsOpen}
-                      {@const usage = j.kind === 'backup.restic' ? repoUsage[j.id] : undefined}
-                      {@const grown = growth(usage)}
+                      {const usage = $derived(j.kind === 'backup.restic' ? repoUsage[j.id] : undefined)}
+                      {const grown = $derived(growth(usage))}
                       <dl class="kv" id="job-{j.id}-facts">
                         {#each withUsage(jobFacts(j.kind, j.spec, shares), usageFacts(usage, j.id, (t) => ago(t, now))) as fact (fact.label)}
                           <dt>{fact.label}</dt>
@@ -1832,7 +1831,7 @@
 {:else if subtab === 'snapshots'}
   <div class="stack">
     {#if snapFormOpen && !isReadOnly}
-      <form class="card stack panel" onsubmit={takeSnap} use:trackDirty={{ id: 'snapshot-create', label: 'the new snapshot', onDiscard: () => { snapFormOpen = false; } }}>
+      <form class="card stack panel" onsubmit={takeSnap} {@attach trackDirty({ id: 'snapshot-create', label: 'the new snapshot', onDiscard: () => { snapFormOpen = false; } })}>
         <div class="between">
           <h2>Take a snapshot</h2>
           <button class="btn sm" type="button" onclick={closeSnapForm}>Close</button>
@@ -1861,7 +1860,7 @@
       <p class="muted">No snapshots.</p>
     {:else}
       {#each shares as sh (sh.name)}
-        {@const list = snapsByShare[sh.name] ?? []}
+        {const list = $derived(snapsByShare[sh.name] ?? [])}
         <section class="stack group" aria-label={`Snapshots of ${sh.name}`}>
           <div class="between">
             <h2>{sh.name}</h2>
@@ -1869,7 +1868,7 @@
           </div>
 
           {#if browseShare === sh.name && browseSnap}
-            {@const browsing = list.find((x) => x.name === browseSnap)}
+            {const browsing = $derived(list.find((x) => x.name === browseSnap))}
             <section class="card stack panel" aria-label="Files in the snapshot">
               <div class="between">
                 <h2>Files from {browsing ? whenWords(browsing.createdAt) : browseSnap}</h2>
@@ -2007,7 +2006,7 @@
     {:else}
       <ul class="cards-grid">
         {#each remotes as r (r.name)}
-          {@const users = remoteUsers(r.name)}
+          {const users = $derived(remoteUsers(r.name))}
           <li class="card" data-remote={r.name}>
             <div class="card-top">
               <span class="card-title">{r.name}</span>
@@ -2037,13 +2036,13 @@
     {/if}
 
     {#if !isReadOnly}
-      <form class="card stack" onsubmit={saveRemote} use:trackDirty={{ id: 'cloud-remote', label: 'the new cloud remote' }}>
+      <form class="card stack" onsubmit={saveRemote} {@attach trackDirty({ id: 'cloud-remote', label: 'the new cloud remote' })}>
         <h2>Add cloud storage</h2>
         <div>
           <span class="field-title">Provider</span>
           <div class="choices short">
             {#each PROVIDERS as p (p.value)}
-              <label class="choice" class:picked={crProvider === p.value}>
+              <label class={['choice', { picked: crProvider === p.value }]}>
                 <input type="radio" name="cloud-provider" value={p.value} bind:group={crProvider} />
                 <span>{p.label}</span>
               </label>

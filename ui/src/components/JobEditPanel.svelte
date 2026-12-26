@@ -416,7 +416,7 @@
     <div class="notice warn-box">Running now. Until it finishes you can only change the name, the schedule and pausing.</div>
   {/if}
 
-  <form class="stack" onsubmit={submitEdit} use:trackDirty={{ id: 'job-edit', label: 'the job editor' }}>
+  <form class="stack" onsubmit={submitEdit} {@attach trackDirty({ id: 'job-edit', label: 'the job editor' })}>
     <fieldset class="edit-fieldset stack" disabled={readOnly || saving}>
       <label class="field">Name
         <input type="text" bind:value={draft.name} required />
@@ -426,7 +426,7 @@
         <span class="field-title">When</span>
         <div class="choices short">
           {#each SCHEDULE_CHOICES as c (c.value)}
-            <label class="choice" class:picked={schedPick === c.value}>
+            <label class={['choice', { picked: schedPick === c.value }]}>
               <input type="radio" name={`edit-schedule-${job.id}`} checked={schedPick === c.value} onchange={() => pickSchedule(c.value)} />
               <span>{c.label}</span>
             </label>
@@ -518,13 +518,13 @@
           <span class="field-title">Pool</span>
           <div class="choices">
             {#each scrubbablePools as p (p.kind + p.name)}
-              {@const v = `${p.kind}::${p.name}`}
-              <label class="choice" class:picked={draft.poolChoice === v}>
+              {const v = $derived(`${p.kind}::${p.name}`)}
+              <label class={['choice', { picked: draft.poolChoice === v }]}>
                 <input type="radio" name={`edit-pool-${job.id}`} checked={draft.poolChoice === v} onchange={() => applyPoolChoice(v)} />
                 <span class="choice-text"><span>{p.name}</span><span class="muted small">{p.kind.toUpperCase()}{p.mountpoint ? `, ${p.mountpoint}` : ''}</span></span>
               </label>
             {/each}
-            <label class="choice" class:picked={scrubbablePools.length === 0 || draft.poolChoice === '__custom__'}>
+            <label class={['choice', { picked: scrubbablePools.length === 0 || draft.poolChoice === '__custom__' }]}>
               <input type="radio" name={`edit-pool-${job.id}`} checked={scrubbablePools.length === 0 || draft.poolChoice === '__custom__'} onchange={() => applyPoolChoice('__custom__')} />
               <span>Another pool</span>
             </label>
@@ -555,11 +555,11 @@
         <div>
           <span class="field-title">What to back up</span>
           <div class="choices">
-            <label class="choice" class:picked={draft.backupSourceMode === 'share'}>
+            <label class={['choice', { picked: draft.backupSourceMode === 'share' }]}>
               <input type="radio" name={`edit-source-${job.id}`} checked={draft.backupSourceMode === 'share'} onchange={() => { draft.backupSourceMode = 'share'; }} />
               <span>A share</span>
             </label>
-            <label class="choice" class:picked={draft.backupSourceMode === 'paths'}>
+            <label class={['choice', { picked: draft.backupSourceMode === 'paths' }]}>
               <input type="radio" name={`edit-source-${job.id}`} checked={draft.backupSourceMode === 'paths'} onchange={() => { draft.backupSourceMode = 'paths'; }} />
               <span>Folders</span>
             </label>
@@ -613,11 +613,11 @@
             <div>
               <span class="field-title">Prune</span>
               <div class="choices short">
-                <label class="choice" class:picked={draft.pruneEvery === ''}>
+                <label class={['choice', { picked: draft.pruneEvery === '' }]}>
                   <input type="radio" name={`edit-prune-${job.id}`} value="" bind:group={draft.pruneEvery} />
                   <span>After every backup</span>
                 </label>
-                <label class="choice" class:picked={draft.pruneEvery === 'week'}>
+                <label class={['choice', { picked: draft.pruneEvery === 'week' }]}>
                   <input type="radio" name={`edit-prune-${job.id}`} value="week" bind:group={draft.pruneEvery} />
                   <span>Weekly</span>
                 </label>
@@ -694,7 +694,7 @@
           <span class="field-title">Backup tool</span>
           <div class="choices">
             {#each [['restic', 'Restic'], ['borg', 'BorgBackup'], ['kopia', 'Kopia'], ['pbs', 'Proxmox Backup Server']] as [v, l] (v)}
-              <label class="choice" class:picked={draft.watchTool === v}>
+              <label class={['choice', { picked: draft.watchTool === v }]}>
                 <input type="radio" name={`edit-tool-${job.id}`} value={v} bind:group={draft.watchTool} />
                 <span>{l}</span>
               </label>
@@ -766,11 +766,11 @@
           </label>
         </div>
         <div class="choices">
-          <label class="choice" class:picked={draft.mirrorMode === 'copy'}>
+          <label class={['choice', { picked: draft.mirrorMode === 'copy' }]}>
             <input type="radio" name={`edit-mode-${job.id}`} value="copy" bind:group={draft.mirrorMode} />
             <span>Copy</span>
           </label>
-          <label class="choice" class:picked={draft.mirrorMode === 'sync'}>
+          <label class={['choice', { picked: draft.mirrorMode === 'sync' }]}>
             <input type="radio" name={`edit-mode-${job.id}`} value="sync" bind:group={draft.mirrorMode} />
             <span class="choice-text"><span>Mirror</span><span class="muted small">Also deletes what is gone here</span></span>
           </label>
@@ -838,11 +838,11 @@
         <div>
           <span class="field-title">Where the files go</span>
           <div class="choices">
-            <label class="choice" class:picked={draft.pullDestMode === 'share'}>
+            <label class={['choice', { picked: draft.pullDestMode === 'share' }]}>
               <input type="radio" name={`edit-dest-${job.id}`} checked={draft.pullDestMode === 'share'} onchange={() => { draft.pullDestMode = 'share'; }} />
               <span>A share</span>
             </label>
-            <label class="choice" class:picked={draft.pullDestMode === 'custom'}>
+            <label class={['choice', { picked: draft.pullDestMode === 'custom' }]}>
               <input type="radio" name={`edit-dest-${job.id}`} checked={draft.pullDestMode === 'custom'} onchange={() => { draft.pullDestMode = 'custom'; }} />
               <span>Another folder</span>
             </label>
@@ -986,7 +986,7 @@
         <div class="stack sub">
           <div class="choices short">
             {#each reportChoices as r (r.value)}
-              <label class="choice" class:picked={draft.reportType === r.value}>
+              <label class={['choice', { picked: draft.reportType === r.value }]}>
                 <input type="radio" name={`edit-report-${job.id}`} value={r.value} bind:group={draft.reportType} />
                 <span>{r.label}</span>
               </label>

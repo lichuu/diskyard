@@ -500,12 +500,12 @@
   {:else}
     <ul class="cards-grid">
       {#each rules as rec (rec.id)}
-        {@const st = statusFor(rec)}
-        {@const main = mainAction(rec.state)}
-        {@const more = moreActions(rec.state)}
-        {@const w = watch.find((x) => x.clientPath === rec.rule.clientPath)}
-        {@const fast = sideFill(w?.branches, rec.rule.primary?.directories, rec.rule.primary?.reserveBytes ?? 0, fmtBytes)}
-        {@const slow = rec.rule.secondary ? sideFill(w?.branches, rec.rule.secondary.directories, rec.rule.secondary.reserveBytes ?? 0, fmtBytes) : null}
+        {const st = $derived(statusFor(rec))}
+        {const main = $derived(mainAction(rec.state))}
+        {const more = $derived(moreActions(rec.state))}
+        {const w = $derived(watch.find((x) => x.clientPath === rec.rule.clientPath))}
+        {const fast = $derived(sideFill(w?.branches, rec.rule.primary?.directories, rec.rule.primary?.reserveBytes ?? 0, fmtBytes))}
+        {const slow = $derived(rec.rule.secondary ? sideFill(w?.branches, rec.rule.secondary.directories, rec.rule.secondary.reserveBytes ?? 0, fmtBytes) : null)}
         <li class="card" data-rule={rec.id}>
           <div class="card-top">
             <span class="card-title">{rec.rule.clientPath}</span>
@@ -515,8 +515,8 @@
             </span>
           </div>
 
-          <div class="flow" class:single={!rec.rule.secondary}>
-            <div class="well" class:picked={rec.state === 'draining' && rec.keepTier === 'primary'}>
+          <div class={['flow', { single: !rec.rule.secondary }]}>
+            <div class={['well', { picked: rec.state === 'draining' && rec.keepTier === 'primary' }]}>
               <span class="well-name">Fast{#if rec.state === 'draining' && rec.keepTier === 'primary'}<span class="tag">New files land here</span>{/if}</span>
               <span class="path">{rec.rule.primary?.directories?.join(', ') || '—'}</span>
               <span class="muted small">keeps {fmtBytes(rec.rule.primary?.reserveBytes ?? 0)} free</span>
@@ -530,11 +530,11 @@
               {/if}
             </div>
             {#if rec.rule.secondary}
-              <div class="arrow" class:back={rec.rule.direction === 'to_primary'} class:off={rec.rule.direction === 'off' || rec.state === 'draining'} aria-hidden="true">
+              <div class={['arrow', { back: rec.rule.direction === 'to_primary', off: rec.rule.direction === 'off' || rec.state === 'draining' }]} aria-hidden="true">
                 <span class="line"></span>
                 <span class="muted small">{rec.state === 'draining' ? 'draining' : arrowWords(rec.rule.direction)}</span>
               </div>
-              <div class="well" class:picked={rec.state === 'draining' && rec.keepTier === 'secondary'}>
+              <div class={['well', { picked: rec.state === 'draining' && rec.keepTier === 'secondary' }]}>
                 <span class="well-name">Slow{#if rec.state === 'draining' && rec.keepTier === 'secondary'}<span class="tag">New files land here</span>{/if}</span>
                 <span class="path">{rec.rule.secondary.directories?.join(', ') || '—'}</span>
                 <span class="muted small">keeps {fmtBytes(rec.rule.secondary.reserveBytes ?? 0)} free</span>
@@ -626,7 +626,7 @@
       <p class="lede">Nothing moves. Files already on the other side stay there.</p>
       <div class="choices">
         {#each drainChoices(drainRec.rule) as c (c.value)}
-          <label class="choice" class:picked={drainKeep === c.value}>
+          <label class={['choice', { picked: drainKeep === c.value }]}>
             <input type="radio" name="drain-keep" value={c.value} bind:group={drainKeep} />
             <span>{c.label}</span>
           </label>
@@ -650,7 +650,7 @@
     <form
       class="card stack panel"
       onsubmit={(e) => { takeTyped(); void save(e); }}
-      use:trackDirty={{ id: 'storage-folder-rule', label: 'the folder rule', onDiscard: () => { formOpen = false; } }}
+      {@attach trackDirty({ id: 'storage-folder-rule', label: 'the folder rule', onDiscard: () => { formOpen = false; } })}
     >
       <div class="between">
         <h2>{editing ? `Edit rule for ${editing.rule.clientPath}` : 'New folder rule'}</h2>
@@ -740,7 +740,7 @@
           <span class="field-title">Finished files</span>
           <div class="choices">
             {#each DIRECTION_CHOICES as c (c.value)}
-              <label class="choice" class:picked={form.direction === c.value}>
+              <label class={['choice', { picked: form.direction === c.value }]}>
                 <input type="radio" name="direction" value={c.value} bind:group={form.direction} />
                 <span>{c.label}</span>
               </label>

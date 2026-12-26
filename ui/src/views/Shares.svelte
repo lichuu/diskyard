@@ -1144,7 +1144,7 @@
 {/snippet}
 
 {#snippet shareEditor(inRow: boolean)}
-  <form class="stack editor" class:card={!inRow} class:panel={!inRow} class:inset={inRow} onsubmit={saveShare} aria-label={editingExisting ? `Edit ${eName}` : 'New share'}>
+  <form class={['stack editor', { card: !inRow, panel: !inRow, inset: inRow }]} onsubmit={saveShare} aria-label={editingExisting ? `Edit ${eName}` : 'New share'}>
     <div class="between">
       <h2>{editingExisting ? `Edit ${eName}` : 'New share'}</h2>
       <button class="btn sm" type="button" onclick={closeEditor}>Close</button>
@@ -1175,7 +1175,7 @@
         <span class="field-title">Who can use it</span>
         <div class="choices">
           {#each ACCESS_CHOICES as c (c.value)}
-            <label class="choice" class:picked={eAccess === c.value}>
+            <label class={['choice', { picked: eAccess === c.value }]}>
               <input type="radio" name="share-access" value={c.value} bind:group={eAccess} />
               <span>{c.label}</span>
             </label>
@@ -1195,7 +1195,7 @@
                   <span class="person-name">{p.name}</span>
                   <span class="seg" role="radiogroup" aria-label={`Access for ${p.name}`}>
                     {#each personOptions(p.perm, eAccess) as o (o.value)}
-                      <label class:picked={p.perm === o.value}>
+                      <label class={{ picked: p.perm === o.value }}>
                         <input
                           type="radio"
                           name={`person-${p.name}`}
@@ -1272,7 +1272,7 @@
       <details class="reveal section">
         <summary>
           <span class="sec-name">Advanced</span>
-          <span class="muted small" class:kept={preservedSettings.length > 0}>
+          <span class={['muted small', { kept: preservedSettings.length > 0 }]}>
             {advancedSummary({ smbEnabled: eSmbEnabled, browseable: eBrowseable, windowsAcls: eWinACLs, previousVersions: ePrevVersions, audit: eAudit, comment: eComment, quotaGb: eQuotaGb, access: eAccess, usersText: eUsersText, noBackup: eNoBackup }, preservedSettings)}
           </span>
         </summary>
@@ -1314,7 +1314,7 @@
 {/snippet}
 
 {#snippet history(inRow: boolean)}
-  <section class="stack history" class:card={!inRow} class:panel={!inRow} class:inset={inRow} aria-label={`History of ${historyShare}`}>
+  <section class={['stack history', { card: !inRow, panel: !inRow, inset: inRow }]} aria-label={`History of ${historyShare}`}>
     <div class="between">
       <h2>History of {historyShare}</h2>
       <div class="acts">
@@ -1356,9 +1356,9 @@
 
 {#snippet permsForm(inRow: boolean)}
   {#if permsTarget}
-    {@const pickedMode = modeChoice(permsTarget.mode)}
-    {@const extraCount = (permsTarget.acl ?? []).length + (permsTarget.defaultAcl ?? []).length}
-    <form class="stack perms" class:card={!inRow} class:panel={!inRow} class:inset={inRow} onsubmit={savePerms} aria-label={`Permissions for ${permsTarget.path}`}>
+    {const pickedMode = $derived(modeChoice(permsTarget.mode))}
+    {const extraCount = $derived((permsTarget.acl ?? []).length + (permsTarget.defaultAcl ?? []).length)}
+    <form class={['stack perms', { card: !inRow, panel: !inRow, inset: inRow }]} onsubmit={savePerms} aria-label={`Permissions for ${permsTarget.path}`}>
       {#if !inRow}
         <div class="between">
           <h2>Permissions for <span class="path">{permsTarget.path}</span></h2>
@@ -1374,7 +1374,7 @@
           <span class="field-title">Who can use it</span>
           <div class="choices">
             {#each MODE_CHOICES as c (c.value)}
-              <label class="choice" class:picked={pickedMode === c.value}>
+              <label class={['choice', { picked: pickedMode === c.value }]}>
                 <input
                   type="radio"
                   name="perm-mode"
@@ -1651,10 +1651,10 @@
       <div class="list share-list">
         <ul class="rows">
           {#each shares as sh, idx (sh.name)}
-            {@const open = shareIsOpen(sh.name)}
-            {@const detailId = `share-detail-${idx}`}
-            {@const protocols = shareProtocols(sh)}
-            <li class="row" class:open data-share={sh.name}>
+            {const open = $derived(shareIsOpen(sh.name))}
+            {const detailId = $derived(`share-detail-${idx}`)}
+            {const protocols = $derived(shareProtocols(sh))}
+            <li class={['row', { open }]} data-share={sh.name}>
               <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (the toggle button is the keyboard way in) -->
               <div class="row-line" onclick={(e) => lineClick(e, () => toggleShare(sh.name))}>
                 {@render toggle(open, detailId, `${open ? 'Close' : 'Open'} ${sh.name}`, () => toggleShare(sh.name))}
@@ -1673,13 +1673,13 @@
                   {#if editorInRow === sh.name}
                     {@render shareEditor(true)}
                   {:else}
-                    {@const addrs = splitAddresses(shareConnectAddresses(sh, connectHost), userAgent)}
-                    {@const extras = shareExtras(sh)}
-                    {@const kept = summarizePreservedShareSettings(sh)}
+                    {const addrs = $derived(splitAddresses(shareConnectAddresses(sh, connectHost), userAgent))}
+                    {const extras = $derived(shareExtras(sh))}
+                    {const kept = $derived(summarizePreservedShareSettings(sh))}
                     {#if sh.comment}<p class="desc">{sh.comment}</p>{/if}
                     <dl class="facts-grid">
                       {#if addrs.main}
-                        {@const main = addrs.main}
+                        {const main = $derived(addrs.main)}
                         {#each [main, ...addrs.others] as a (a.id)}
                           <dt>{a.label}</dt>
                           <dd class="addr"><code class="path">{a.address}</code></dd>
@@ -1707,7 +1707,7 @@
                       {/if}
                       {#if kept.length > 0}
                         <dt>Kept as set</dt>
-                        <dd class:warn-text={hasShareRestrictions(sh)}>{kept.join('; ')}</dd>
+                        <dd class={{ 'warn-text': hasShareRestrictions(sh) }}>{kept.join('; ')}</dd>
                       {/if}
                     </dl>
                     {#if historyInRow === sh.name}{@render history(true)}{/if}
@@ -1723,7 +1723,7 @@
 {:else if subtab === 'users'}
   <div class="stack">
     {#if showAddUser && !isReadOnly}
-      <form class="card stack panel" onsubmit={createUser} use:trackDirty={{ id: 'share-user-create', label: 'the new share user', onDiscard: () => { showAddUser = false; } }}>
+      <form class="card stack panel" onsubmit={createUser} {@attach trackDirty({ id: 'share-user-create', label: 'the new share user', onDiscard: () => { showAddUser = false; } })}>
         <div class="between">
           <h2>Add a share user</h2>
           <button class="btn sm" type="button" onclick={async () => { if (await confirmDiscard(['share-user-create'])) showAddUser = false; }}>Close</button>
@@ -1742,10 +1742,10 @@
       <div class="list user-list">
         <ul class="rows">
           {#each users as u, idx (u.name)}
-            {@const named = shares.filter((s) => s.smb.enabled && isShareAccessUserScoped(s.smb.access) && s.smb.users && u.name in s.smb.users)}
-            {@const open = userIsOpen(u.name)}
-            {@const detailId = `user-detail-${idx}`}
-            <li class="row" class:open data-user={u.name}>
+            {const named = $derived(shares.filter((s) => s.smb.enabled && isShareAccessUserScoped(s.smb.access) && s.smb.users && u.name in s.smb.users))}
+            {const open = $derived(userIsOpen(u.name))}
+            {const detailId = $derived(`user-detail-${idx}`)}
+            <li class={['row', { open }]} data-user={u.name}>
               <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (the toggle button is the keyboard way in) -->
               <div class="row-line" onclick={(e) => lineClick(e, () => toggleUser(u.name))}>
                 {@render toggle(open, detailId, `${open ? 'Close' : 'Open'} ${u.name}`, () => toggleUser(u.name))}
@@ -1761,14 +1761,14 @@
                 <div class="row-detail" id={detailId}>
                   <dl class="facts-grid">
                     <dt>Shares</dt>
-                    <dd class:muted={named.length === 0}>{named.length > 0 ? named.map((s) => `${s.name} (${permWords(s.smb.users?.[u.name] ?? '')})`).join(', ') : 'None'}</dd>
+                    <dd class={{ muted: named.length === 0 }}>{named.length > 0 ? named.map((s) => `${s.name} (${permWords(s.smb.users?.[u.name] ?? '')})`).join(', ') : 'None'}</dd>
                     {#if u.linkedEmail}
                       <dt>SSO email</dt>
                       <dd>{u.linkedEmail}</dd>
                     {/if}
                   </dl>
                   {#if !isReadOnly && resetTarget === u.name}
-                    <form class="stack inset" onsubmit={resetUserPassword} use:trackDirty={{ id: 'share-user-password', label: 'the share user password', onDiscard: () => { resetTarget = ''; } }}>
+                    <form class="stack inset" onsubmit={resetUserPassword} {@attach trackDirty({ id: 'share-user-password', label: 'the share user password', onDiscard: () => { resetTarget = ''; } })}>
                       <label class="field narrow">New password<input type="password" bind:value={resetPass} minlength="8" autocomplete="new-password" required /></label>
                       <div class="acts">
                         <button class="btn primary sm" type="submit">Save password</button>
@@ -1776,7 +1776,7 @@
                       </div>
                     </form>
                   {:else if !isReadOnly && linkTarget === u.name}
-                    <form class="stack inset" onsubmit={saveUserLink} use:trackDirty={{ id: 'share-user-link', label: 'the SSO email link', onDiscard: () => { linkTarget = ''; } }}>
+                    <form class="stack inset" onsubmit={saveUserLink} {@attach trackDirty({ id: 'share-user-link', label: 'the SSO email link', onDiscard: () => { linkTarget = ''; } })}>
                       <label class="field narrow">SSO email<input type="text" bind:value={linkEmail} placeholder="alice@example.com" required /></label>
                       <div class="acts">
                         <button class="btn primary sm" type="submit">Save email</button>
@@ -1795,8 +1795,8 @@
 {:else}
   <div class="stack">
     {#if showNewFolder && !isReadOnly}
-      {@const pickedNew = modeChoice(fMode)}
-      <form class="card stack panel" onsubmit={createFolder} use:trackDirty={{ id: 'folder-create', label: 'the new folder', onDiscard: () => { showNewFolder = false; } }}>
+      {const pickedNew = $derived(modeChoice(fMode))}
+      <form class="card stack panel" onsubmit={createFolder} {@attach trackDirty({ id: 'folder-create', label: 'the new folder', onDiscard: () => { showNewFolder = false; } })}>
         <div class="between">
           <h2>New folder</h2>
           <button class="btn sm" type="button" onclick={async () => { if (await confirmDiscard(['folder-create'])) showNewFolder = false; }}>Close</button>
@@ -1812,7 +1812,7 @@
           <span class="field-title">Who can use it</span>
           <div class="choices">
             {#each MODE_CHOICES as c (c.value)}
-              <label class="choice" class:picked={pickedNew === c.value}>
+              <label class={['choice', { picked: pickedNew === c.value }]}>
                 <input type="radio" name="new-folder-mode" checked={pickedNew === c.value} onchange={() => (fMode = applyModeChoice(fMode, c.value))} />
                 <span>{c.label}</span>
               </label>
@@ -1849,9 +1849,9 @@
       <div class="list folder-list">
         <ul class="rows">
           {#each folders as f, idx (f.path)}
-            {@const open = permsInRow === f.path}
-            {@const detailId = `folder-detail-${idx}`}
-            <li class="row" class:open data-folder={f.path}>
+            {const open = $derived(permsInRow === f.path)}
+            {const detailId = $derived(`folder-detail-${idx}`)}
+            <li class={['row', { open }]} data-folder={f.path}>
               <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (the toggle button is the keyboard way in) -->
               <div class="row-line" onclick={(e) => lineClick(e, () => toggleFolder(f.path))}>
                 {@render toggle(open, detailId, `${open ? 'Close' : 'Open'} permissions for ${f.path}`, () => toggleFolder(f.path))}

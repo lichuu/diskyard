@@ -1,5 +1,6 @@
 // One place that knows which forms hold unsaved edits. Leaving a page or tab,
 // closing an editor and closing the browser tab all ask through it.
+import type { Attachment } from 'svelte/attachments';
 import { DirtyRegistry, formatUnsavedConfirm } from './dirtyState';
 import { confirmAction } from './ui.svelte';
 
@@ -45,24 +46,20 @@ export interface TrackDirtyParams {
 }
 
 /**
- * `<form use:trackDirty={{ id, label }}>`: typing in or changing any field
- * marks the form dirty until it goes away or its owner calls clearDirty(id)
- * after saving.
+ * `<form {@attach trackDirty({ id, label })}>`: typing in or changing any
+ * field marks the form dirty until it goes away or its owner calls
+ * clearDirty(id) after saving. State read while making the params would start
+ * it over, and forget the edits, whenever that state changes.
  */
-export function trackDirty(node: HTMLElement, params: TrackDirtyParams) {
-  let current = params;
-  const mark = () => setDirty(current.id, true, current.label, current.onDiscard);
-  node.addEventListener('input', mark);
-  node.addEventListener('change', mark);
-  return {
-    update(next: TrackDirtyParams) {
-      if (next.id !== current.id) clearDirty(current.id);
-      current = next;
-    },
-    destroy() {
+export function trackDirty({ id, label, onDiscard }: TrackDirtyParams): Attachment<HTMLElement> {
+  return (node) => {
+    const mark = () => setDirty(id, true, label, onDiscard);
+    node.addEventListener('input', mark);
+    node.addEventListener('change', mark);
+    return () => {
       node.removeEventListener('input', mark);
       node.removeEventListener('change', mark);
-      clearDirty(current.id);
-    },
+      clearDirty(id);
+    };
   };
 }

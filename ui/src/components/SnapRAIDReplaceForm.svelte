@@ -58,11 +58,11 @@
 <div class="stack" style="gap: 12px;">
   {#if dataMembers.length >= 2}
     <div class="choices">
-      <label class="choice" class:picked={pairCount === 1}>
+      <label class={['choice', { picked: pairCount === 1 }]}>
         <input type="radio" name="snapraid-replace-count" checked={pairCount === 1} onchange={() => setMode(1)} disabled={disabled} />
         <span class="pick-text"><strong>One disk</strong></span>
       </label>
-      <label class="choice" class:picked={pairCount === 2} class:off={!canRecoverTwo}>
+      <label class={['choice', { picked: pairCount === 2, off: !canRecoverTwo }]}>
         <input type="radio" name="snapraid-replace-count" checked={pairCount === 2} onchange={() => setMode(2)} disabled={disabled || !canRecoverTwo} />
         <span class="pick-text">
           <strong>Two disks at once</strong>
@@ -83,8 +83,8 @@
   {/if}
 
   {#each pairs as pair, idx}
-    {@const other = pairs.length === 2 ? pairs[1 - idx] : undefined}
-    {@const n = idx + 1}
+    {const other = $derived(pairs.length === 2 ? pairs[1 - idx] : undefined)}
+    {const n = $derived(idx + 1)}
     <svelte:element
       this={pairCount === 2 ? 'fieldset' : 'div'}
       class={pairCount === 2 ? 'well pair' : 'pair'}
@@ -104,10 +104,10 @@
           <span class="field-title" id="snapraid-old-{n}">Old disk{pairCount === 2 ? ` ${n}` : ''}</span>
           <div class="choices">
             {#each dataMembers as m (m.name)}
-              {@const tone = memberTone(m.state)}
-              {@const d = snapRAIDMemberDisk(m, disks)}
-              {@const taken = other?.member === m.name}
-              <label class="choice" class:picked={pair.member === m.name} class:off={taken}>
+              {const tone = $derived(memberTone(m.state))}
+              {const d = $derived(snapRAIDMemberDisk(m, disks))}
+              {const taken = $derived(other?.member === m.name)}
+              <label class={['choice', { picked: pair.member === m.name, off: taken }]}>
                 <input
                   type="radio"
                   name="snapraid-old-{n}"
@@ -139,9 +139,9 @@
           {:else}
             <div class="choices">
               {#each availableDisks as d (d.path)}
-                {@const h = diskHealth(d)}
-                {@const taken = other?.device === d.path}
-                <label class="choice" class:picked={pair.device === d.path} class:off={taken}>
+                {const h = $derived(diskHealth(d))}
+                {const taken = $derived(other?.device === d.path)}
+                <label class={['choice', { picked: pair.device === d.path, off: taken }]}>
                   <input
                     type="radio"
                     name="snapraid-new-{n}"
@@ -178,7 +178,7 @@
     <span class="field-title" id="snapraid-fs-title">Filesystem</span>
     <div class="segmented" role="radiogroup" aria-labelledby="snapraid-fs-title">
       {#each STORAGE_FILESYSTEMS as fs (fs)}
-        <label class:picked={filesystem === fs}>
+        <label class={{ picked: filesystem === fs }}>
           <input type="radio" name="snapraid-fs" value={fs} bind:group={filesystem} disabled={disabled} />
           {fs}
         </label>

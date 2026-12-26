@@ -340,10 +340,10 @@
       <fieldset class="bare">
         <legend class="field-title">Role</legend>
         <div class="segmented" role="radiogroup" aria-label="Role">
-          <label class:picked={newRole === 'viewer'}>
+          <label class={{ picked: newRole === 'viewer' }}>
             <input type="radio" name="new-role" value="viewer" bind:group={newRole} disabled={creating} />Viewer
           </label>
-          <label class:picked={newRole === 'admin'}>
+          <label class={{ picked: newRole === 'admin' }}>
             <input type="radio" name="new-role" value="admin" bind:group={newRole} disabled={creating} />Admin
           </label>
         </div>
@@ -369,15 +369,15 @@
   {:else}
     <ul class="rows people" aria-label="People">
       {#each people as p, idx (p.key)}
-        {@const lastAdmin = p.account ? isLastProtectedAdmin(p.account, accounts, hasSSOAdminRule) : false}
-        {@const how = signInWith(p, provider, passwordsOff)}
-        {@const seen = lastSeenWords(p)}
-        {@const detail = hasDetail(p)}
-        {@const open = detail && Boolean(openRows[p.key])}
-        {@const detailId = `person-detail-${idx}`}
-        <li class="row" class:open data-person={p.name}>
+        {const lastAdmin = $derived(p.account ? isLastProtectedAdmin(p.account, accounts, hasSSOAdminRule) : false)}
+        {const how = $derived(signInWith(p, provider, passwordsOff))}
+        {const seen = $derived(lastSeenWords(p))}
+        {const detail = $derived(hasDetail(p))}
+        {const open = $derived(detail && Boolean(openRows[p.key]))}
+        {const detailId = $derived(`person-detail-${idx}`)}
+        <li class={['row', { open }]} data-person={p.name}>
           <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (the toggle button is the keyboard way in) -->
-          <div class="row-line" class:clickable={detail} onclick={(e) => lineClick(e, p)}>
+          <div class={['row-line', { clickable: detail }]} onclick={(e) => lineClick(e, p)}>
             {#if detail}
               <button class="row-toggle" type="button" aria-expanded={open} aria-controls={detailId} aria-label="{open ? 'Close' : 'Open'} {p.name}" onclick={() => void toggleRow(p)}>
                 <ChevronRight size={16} strokeWidth={1.75} aria-hidden="true" />
@@ -417,8 +417,8 @@
                 {/if}
               </dl>
               {#if p.account && resetTarget === p.name}
-                {@const account = p.account}
-                {@const isBusy = busy === p.key}
+                {const account = $derived(p.account)}
+                {const isBusy = $derived(busy === p.key)}
                 <form class="stack reset" onsubmit={(e) => submitResetPassword(e, account, p.self)} aria-label="Set a password for {p.name}">
                   {#if resetErr}<div class="notice bad flat">{resetErr}</div>{/if}
                   <div class="grid-2">

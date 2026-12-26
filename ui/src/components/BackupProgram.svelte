@@ -19,7 +19,7 @@
   <span class="field-title">Program</span>
   <div class="choices short">
     {#each programs as [v, label] (v)}
-      <label class="choice" class:picked={value === v}>
+      <label class={['choice', { picked: value === v }]}>
         <input type="radio" {name} value={v} checked={value === v} onchange={() => { value = v; onpick?.(); }} />
         <span>{label}</span>
       </label>

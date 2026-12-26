@@ -138,7 +138,7 @@
 </script>
 
 {#snippet rowButton(g: Group)}
-  {@const act = checkAction(jobs, g.shares.map(saved))}
+  {const act = $derived(checkAction(jobs, g.shares.map(saved)))}
   {#if act?.kind === 'run'}
     <button class="btn sm primary" type="button" disabled={act.jobs.some(isRunning)} onclick={() => void onCheck(act.jobs)}>Check now</button>
   {:else if act?.kind === 'add'}
@@ -150,7 +150,7 @@
 
 {#snippet shareButtons(g: Group, sh: ShareRecoveryStatus)}
   {#if g.id === 'not-backed-up' || g.id === 'backup-failing'}
-    {@const job = jobToShow(jobs, saved(sh))}
+    {const job = $derived(jobToShow(jobs, saved(sh)))}
     <!-- A share whose own backup job has not run, is late or paused needs that job, not a second one. -->
     {#if job && (g.id === 'backup-failing' || job.kind === 'backup.restic')}
       <button class="btn sm primary" type="button" aria-label="Show job for {sh.name}" onclick={() => onShowJob(job)}>Show job</button>
@@ -163,7 +163,7 @@
   {:else if g.id === 'no-backup-needed'}
     <button class="btn sm" type="button" aria-label="Needs a backup: {sh.name}" onclick={() => void mark(sh.name, false)}>Needs a backup</button>
   {:else if restorable.includes(g.id)}
-    {@const job = jobToRestoreFrom(jobs, saved(sh))}
+    {const job = $derived(jobToRestoreFrom(jobs, saved(sh)))}
     {#if job}
       <button class="btn sm" type="button" aria-label="Restore {sh.name}" onclick={() => onRestore(job)}>Restore</button>
     {/if}
@@ -177,8 +177,8 @@
   {:else}
     <ul class="rows share-rows">
       {#each groups as g (g.id)}
-        {@const isOpen = Boolean(open[g.id])}
-        <li class="row" class:open={isOpen} data-share-group={g.id} tabindex="-1">
+        {const isOpen = $derived(Boolean(open[g.id]))}
+        <li class={['row', { open: isOpen }]} data-share-group={g.id} tabindex="-1">
           <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (the toggle button is the keyboard way in) -->
           <div class="row-line group-line" onclick={(e) => lineClick(e, g.id)}>
             <button class="row-toggle" type="button" aria-expanded={isOpen} aria-controls="shares-{g.id}" aria-label={title(g)} onclick={() => toggle(g.id)}>
