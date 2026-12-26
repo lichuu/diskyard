@@ -48,6 +48,8 @@ of the version it builds as the release notes.
   with Rustic.
 - Opening a folder of a backup with Rustic opens the repository once instead of
   twice, so browsing a remote repository is faster.
+- **Protection** reads the snapshots of every share only when its Snapshots tab
+  is open. It used to ask for all of them on every tab and at every change.
 - `diskyard doctor` says which backup programs are installed.
 - Rustic must be 0.12.0 or later. With an older one, browsing, restoring,
   checking and pruning now say so.
