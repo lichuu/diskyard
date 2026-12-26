@@ -68,31 +68,28 @@ test('the first connection of a page being looked at asks for nothing more', () 
   assert.deepEqual(connected, [true]);
 });
 
-test('one change is told at once, by its topic', () => {
+test('a change is told at once, by its topic, and so are two right after it', () => {
   start();
   sources[0].opens();
   sources[0].says('jobs');
-  mock.timers.tick(20);
   assert.deepEqual(told, ['jobs']);
+  sources[0].says('shares');
+  sources[0].says('users');
+  assert.deepEqual(told, ['jobs', 'shares', 'users']);
 });
 
-test('different topics close together are told as one change of everything', () => {
+test('more changes wait and are told as one, of everything if their topics differ', () => {
   start();
   sources[0].opens();
-  sources[0].says('shares');
-  sources[0].says('jobs');
+  for (let i = 0; i < 5; i++) sources[0].says('jobs');
+  mock.timers.tick(999);
+  assert.deepEqual(told, ['jobs', 'jobs', 'jobs']);
+  mock.timers.tick(1);
+  assert.deepEqual(told, ['jobs', 'jobs', 'jobs', 'jobs']);
+  told.length = 0;
+  for (const topic of ['jobs', 'jobs', 'jobs', 'shares']) sources[0].says(topic);
   mock.timers.tick(1000);
-  assert.deepEqual(told, ['']);
-});
-
-test('the change right after another one does not wait either', () => {
-  start();
-  sources[0].opens();
-  sources[0].says('jobs');
-  mock.timers.tick(100);
-  sources[0].says('shares');
-  mock.timers.tick(20);
-  assert.deepEqual(told, ['jobs', 'shares']);
+  assert.deepEqual(told, ['jobs', 'jobs', '']);
 });
 
 test('a burst is told a few times, and its last change is never left out', () => {
@@ -102,7 +99,7 @@ test('a burst is told a few times, and its last change is never left out', () =>
     sources[0].says('jobs');
     mock.timers.tick(100);
   }
-  assert.ok(told.length >= 4 && told.length <= 6, `told ${told.length} times`);
+  assert.ok(told.length >= 6 && told.length <= 8, `told ${told.length} times`);
   sources[0].says('shares');
   mock.timers.tick(1000);
   assert.notEqual(told.at(-1), 'jobs');
@@ -142,14 +139,13 @@ test('a page shown again asks for nothing when nothing changed', () => {
 test('a change that was not told yet when the page was hidden is told on return', () => {
   start();
   sources[0].opens();
-  sources[0].says('jobs');
+  for (let i = 0; i < 4; i++) sources[0].says('jobs');
   look(false);
   mock.timers.tick(5000);
-  assert.deepEqual(told, []);
+  assert.deepEqual(told, ['jobs', 'jobs', 'jobs']);
   look(true);
   sources[1].opens();
-  mock.timers.tick(20);
-  assert.deepEqual(told, ['']);
+  assert.deepEqual(told, ['jobs', 'jobs', 'jobs', '']);
 });
 
 test('a page hidden before its first connection was up catches up on return', () => {
@@ -181,7 +177,7 @@ test('switching back and forth while much changes does not pile up', () => {
     live()[0].opens();
     mock.timers.tick(100);
   }
-  assert.ok(told.length <= 6, `told ${told.length} times in 2 s`);
+  assert.ok(told.length <= 8, `told ${told.length} times in 2 s`);
 });
 
 test('a lost connection is made up for when the browser has it back', () => {
@@ -261,12 +257,12 @@ test('a browser that does not say whether a page is hidden stays connected', () 
 test('after disconnecting nothing connects or is told', () => {
   start();
   sources[0].opens();
-  sources[0].says('jobs');
+  for (let i = 0; i < 4; i++) sources[0].says('jobs');
   disconnect();
   look(false);
   look(true);
   mock.timers.tick(60_000);
   assert.equal(sources.length, 1);
   assert.equal(live().length, 0);
-  assert.deepEqual(told, []);
+  assert.deepEqual(told, ['jobs', 'jobs', 'jobs']);
 });

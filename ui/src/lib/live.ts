@@ -8,10 +8,8 @@
 
 const TOPICS = ['shares', 'users', 'storage', 'jobs', 'config'];
 
-/** Changes this close together are told as one. */
-const MERGE_MS = 20;
-/** No more changes than this are told in one BURST_MS; the rest wait and are told as one. */
-const BURST = 2;
+/** This many changes are told at once; more in the same BURST_MS wait and are told as one. */
+const BURST = 3;
 const BURST_MS = 1000;
 /** The server says something every 25 s. Quiet for this long, the connection is dead. */
 const QUIET_MS = 60_000;
@@ -41,19 +39,21 @@ export function connectLive({ onChange, onConnected }: LiveHandlers): () => void
   // the page loads by itself.
   let missed = document.hidden;
 
+  function tell() {
+    telling = undefined;
+    told = [...told, Date.now()].slice(-BURST);
+    const [only] = changed;
+    const topic = changed.size === 1 ? only : '';
+    changed.clear();
+    onChange(topic);
+  }
+
   function change(topic: string) {
     changed.add(topic);
-    telling ??= setTimeout(
-      () => {
-        telling = undefined;
-        told = [...told, Date.now()].slice(-BURST);
-        const [only] = changed;
-        const topic = changed.size === 1 ? only : '';
-        changed.clear();
-        onChange(topic);
-      },
-      told.length < BURST ? MERGE_MS : Math.min(BURST_MS, Math.max(MERGE_MS, told[0] + BURST_MS - Date.now())),
-    );
+    if (telling) return;
+    const wait = told.length < BURST ? 0 : told[0] + BURST_MS - Date.now();
+    if (wait <= 0) tell();
+    else telling = setTimeout(tell, Math.min(BURST_MS, wait));
   }
 
   // A machine that slept or a network that went away can leave a connection
