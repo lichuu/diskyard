@@ -156,6 +156,16 @@ func TestEndToEndAllPhases(t *testing.T) {
 		strings.Contains(r.Body.String(), "cpu_pct") || !strings.Contains(r.Body.String(), "pool_used_bytes:zfs:tank") {
 		t.Fatalf("metrics history for pools: %d %s", r.Code, r.Body.String())
 	}
+	// Its activity tiles ask for four series, thinned to what they can draw.
+	var hist domain.MetricsHistory
+	r := doJSON(h, "GET", "/api/v1/metrics/history?range=24h&series=cpu_pct&series=net_mbps&points=10", nil, cookie, "")
+	if err := json.Unmarshal(r.Body.Bytes(), &hist); err != nil || r.Code != http.StatusOK || len(hist.Series) != 2 ||
+		len(hist.Series["net_mbps"]) == 0 || len(hist.Series["cpu_pct"]) == 0 || len(hist.Series["cpu_pct"]) > 10 {
+		t.Fatalf("thinned metrics history: %d %s", r.Code, r.Body.String())
+	}
+	if r := doJSON(h, "GET", "/api/v1/metrics/history?prefix=none_", nil, cookie, ""); r.Code != http.StatusOK || !strings.Contains(r.Body.String(), `"series":{}`) {
+		t.Fatalf("metrics history of no series: %d %s", r.Code, r.Body.String())
+	}
 	if r := doJSON(h, "GET", "/metrics", nil, cookie, ""); r.Code != http.StatusOK || !strings.Contains(r.Body.String(), "diskyard_pool_healthy") {
 		t.Fatalf("prometheus metrics: %d %s", r.Code, r.Body.String())
 	}

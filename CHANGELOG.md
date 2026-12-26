@@ -70,6 +70,9 @@ of the version it builds as the release notes.
   failure address for it.
 - The state of backups and the snapshot lists load faster on a server with
   Btrfs snapshots. Diskyard ran the `btrfs` command once for each snapshot.
+- The 24-hour view of **Activity** on the Overview downloads about a tenth of
+  what it did and appears sooner on a slow connection or an old device.
+  `GET /api/v1/metrics/history` takes `series` and `points` to ask for less.
 
 ## 2.2.0
 

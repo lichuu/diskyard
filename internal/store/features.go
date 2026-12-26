@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"diskyard/internal/domain"
@@ -425,24 +426,82 @@ func (s *Store) InsertMetricSamples(ctx context.Context, samples []MetricSample)
 }
 
 func (s *Store) QueryMetrics(ctx context.Context, tier string, sinceUnix int64) (map[string][]domain.MetricPoint, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT series, ts, mean, max FROM metrics WHERE tier = ? AND ts >= ? ORDER BY series, ts ASC`,
-		tier, sinceUnix,
-	)
+	return s.QueryMetricSeries(ctx, tier, sinceUnix, "", nil)
+}
+
+// QueryMetricSeries returns the points of the series whose name starts with
+// prefix, and of those only the ones in only unless it is empty. It seeks to
+// each series in the primary key instead of reading the whole tier.
+func (s *Store) QueryMetricSeries(ctx context.Context, tier string, sinceUnix int64, prefix string, only []string) (map[string][]domain.MetricPoint, error) {
+	names := only
+	if len(names) == 0 {
+		var err error
+		if names, err = s.metricSeriesNames(ctx, tier, prefix); err != nil {
+			return nil, err
+		}
+	}
+	stmt, err := s.db.PrepareContext(ctx, `SELECT ts, mean, max FROM metrics WHERE tier = ? AND series = ? AND ts >= ? ORDER BY ts`)
+	if err != nil {
+		return nil, err
+	}
+	defer stmt.Close()
+	out := make(map[string][]domain.MetricPoint)
+	for _, name := range names {
+		if _, seen := out[name]; seen || !strings.HasPrefix(name, prefix) {
+			continue
+		}
+		pts, err := metricPoints(ctx, stmt, tier, name, sinceUnix)
+		if err != nil {
+			return nil, err
+		}
+		if len(pts) > 0 {
+			out[name] = pts
+		}
+	}
+	return out, nil
+}
+
+func metricPoints(ctx context.Context, stmt *sql.Stmt, tier, series string, sinceUnix int64) ([]domain.MetricPoint, error) {
+	rows, err := stmt.QueryContext(ctx, tier, series, sinceUnix)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := make(map[string][]domain.MetricPoint)
+	var pts []domain.MetricPoint
 	for rows.Next() {
-		var name string
 		var pt domain.MetricPoint
-		if err := rows.Scan(&name, &pt.TS, &pt.Mean, &pt.Max); err != nil {
+		if err := rows.Scan(&pt.TS, &pt.Mean, &pt.Max); err != nil {
 			return nil, err
 		}
-		out[name] = append(out[name], pt)
+		pts = append(pts, pt)
 	}
-	return out, rows.Err()
+	return pts, rows.Err()
+}
+
+// metricSeriesNames lists a tier's series that start with prefix, one seek
+// each. The names come in order, so the first one without it ends the list.
+func (s *Store) metricSeriesNames(ctx context.Context, tier, prefix string) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `WITH RECURSIVE s(name) AS (
+		  SELECT min(series) FROM metrics WHERE tier = ?1 AND series >= ?2
+		  UNION ALL
+		  SELECT (SELECT min(series) FROM metrics WHERE tier = ?1 AND series > s.name) FROM s WHERE s.name IS NOT NULL
+		) SELECT name FROM s WHERE name IS NOT NULL`, tier, prefix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var names []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		if !strings.HasPrefix(name, prefix) {
+			break
+		}
+		names = append(names, name)
+	}
+	return names, rows.Err()
 }
 
 func (s *Store) PruneOldMetrics(ctx context.Context, now time.Time) error {
