@@ -73,7 +73,7 @@
   import PlacementFolders from '../components/PlacementFolders.svelte';
   import SnapRAIDReplaceForm from '../components/SnapRAIDReplaceForm.svelte';
   import MergerFSBranchesEditor from '../components/MergerFSBranchesEditor.svelte';
-  import { activityLabel } from '../lib/storageOps';
+  import { activityLabel, followOperation } from '../lib/storageOps';
   import type { components } from '../lib/api.gen';
 
   type Report = components['schemas']['StorageReport'];
@@ -130,7 +130,13 @@
   let operations = $state<StorageOp[]>([]);
   let planOp = $state<StorageOp | null>(null);
   let planOpStopping = $state(false);
-  let anyRunning = $derived(operations.some((o) => o.status === 'running') || planOp?.status === 'running');
+  // Which operations run, as text: it changes when one starts or ends, not
+  // with every answer about them.
+  let runningIds = $derived(
+    [...new Set([...operations, ...(planOp ? [planOp] : [])].filter((o) => o.status === 'running').map((o) => o.id))]
+      .sort()
+      .join(' '),
+  );
   let err = $state('');
   let msg = $state('');
 
@@ -523,6 +529,10 @@
     }
   }
 
+  // An operation ended while the page was loading, so what that load read may
+  // be from before the end.
+  let staleLoad = false;
+
   async function load(silent = false) {
     if (loading && silent) return;
     loading = true;
@@ -544,6 +554,10 @@
       if (rmRes.data) mounts = rmRes.data.mounts ?? [];
     } finally {
       loading = false;
+      if (staleLoad) {
+        staleLoad = false;
+        void load(true);
+      }
     }
   }
 
@@ -566,7 +580,7 @@
   async function loadOperations() {
     const res = await api.GET('/api/v1/storage/operations');
     if (!res.data) return;
-    const before = new Map(operations.map((o) => [o.id, o.status]));
+    const before = new Map([...(planOp ? [planOp] : []), ...operations].map((o) => [o.id, o.status]));
     operations = res.data.operations ?? [];
     if (planOp) {
       const one = await api.GET('/api/v1/storage/operations/{id}', { params: { path: { id: planOp.id } } });
@@ -574,14 +588,13 @@
     }
     // An operation that just ended changed the disks or pools.
     if (operations.some((o) => before.get(o.id) === 'running' && o.status !== 'running')) {
-      void load(true);
+      if (loading) staleLoad = true;
+      else void load(true);
     }
   }
 
   $effect(() => {
-    if (!anyRunning) return;
-    const timer = setInterval(() => void loadOperations(), 2000);
-    return () => clearInterval(timer);
+    if (runningIds) return followOperation(loadOperations);
   });
 
   async function stopPlanOp() {

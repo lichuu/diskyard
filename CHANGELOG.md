@@ -68,6 +68,9 @@ of the version it builds as the release notes.
 - The diskyard name and icon at the top of the sidebar lead to the Overview.
 - A Heartbeat destination tells Gatus what is wrong, and no longer needs a
   failure address for it.
+- A storage operation that takes a moment, such as activating a folder rule,
+  shows as done right after it ends. The page used to look only every two
+  seconds.
 
 ## 2.2.0
 
