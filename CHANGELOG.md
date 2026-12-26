@@ -65,6 +65,12 @@ of the version it builds as the release notes.
   sync that names every changed file, shows the start and the end of it. The
   whole text used to be sent with every refresh of the Storage page, and
   pushed the earlier output out of the operation's log.
+- The console works in more than six tabs of one browser over plain HTTP. The
+  seventh used to stay empty, because every open tab kept a connection.
+- A change made while the console's live connection was interrupted shows up
+  once it is back. It used to be missing until the next change or a reload.
+- A tab that was signed out elsewhere, or whose session ran out, asks to sign
+  in again, unless it holds unsaved edits.
 - The diskyard name and icon at the top of the sidebar lead to the Overview.
 - A Heartbeat destination tells Gatus what is wrong, and no longer needs a
   failure address for it.
