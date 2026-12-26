@@ -78,6 +78,8 @@ of the version it builds as the release notes.
 - Saving an SMB share no longer has the NFS server look up its clients' names
   again. While the name server did not answer, each save took 20 seconds and
   the clients that are given by name lost their NFS exports.
+- The Overview and the snapshot lists are faster on a server with many ZFS
+  datasets, such as one where Docker keeps its layers on ZFS.
 
 ## 2.2.0
 

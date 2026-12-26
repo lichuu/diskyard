@@ -723,12 +723,47 @@ func (h *LinuxHost) DeleteSnapshot(ctx context.Context, _, sharePath, snapName s
 	return errors.New("snapshot backend not available")
 }
 
+// zfsDatasetForPath returns the dataset whose mountpoint property is path, or
+// "". The one mounted there is asked first and on its own: listing them all
+// takes about half a millisecond for each, and Docker can make hundreds. The
+// list is still needed for a dataset that is not mounted.
 func zfsDatasetForPath(ctx context.Context, path string) (string, error) {
-	out, _, code, err := runTool(ctx, "zfs", []string{"list", "-Ho", "name,mountpoint"}, "")
+	clean := filepath.Clean(path)
+	if mounted := zfsMountedAt(clean); mounted != "" {
+		if ds, err := zfsDatasetWithMountpoint(ctx, clean, mounted); err == nil && ds != "" {
+			return ds, nil
+		}
+	}
+	return zfsDatasetWithMountpoint(ctx, clean)
+}
+
+var mountinfoFile = "/proc/self/mountinfo"
+
+// zfsMountedAt names the dataset that is mounted at path, not above it.
+func zfsMountedAt(path string) string {
+	raw, err := os.ReadFile(mountinfoFile)
+	if err != nil {
+		return ""
+	}
+	ds := ""
+	for _, m := range parseMountinfo(string(raw)) {
+		if m.point != path {
+			continue
+		}
+		ds = "" // a later mount covers an earlier one
+		if m.fsType == "zfs" && m.root == "/" && ValidateZFSDataset(m.source) == nil {
+			ds = m.source
+		}
+	}
+	return ds
+}
+
+// zfsDatasetWithMountpoint looks through datasets, or through all of them.
+func zfsDatasetWithMountpoint(ctx context.Context, clean string, datasets ...string) (string, error) {
+	out, _, code, err := runTool(ctx, "zfs", append([]string{"list", "-Ho", "name,mountpoint"}, datasets...), "")
 	if err != nil || code != 0 {
 		return "", err
 	}
-	clean := filepath.Clean(path)
 	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
 		f := strings.Split(line, "\t")
 		if len(f) == 2 && filepath.Clean(f[1]) == clean {
