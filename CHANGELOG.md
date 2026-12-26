@@ -68,6 +68,8 @@ of the version it builds as the release notes.
 - The diskyard name and icon at the top of the sidebar lead to the Overview.
 - A Heartbeat destination tells Gatus what is wrong, and no longer needs a
   failure address for it.
+- The Overview and the snapshot lists are faster on a server with many ZFS
+  datasets, such as one where Docker keeps its layers on ZFS.
 
 ## 2.2.0
 
