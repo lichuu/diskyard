@@ -9,6 +9,7 @@ import (
 
 	"diskyard/internal/domain"
 	"diskyard/internal/jobs"
+	"diskyard/internal/metrics"
 	"diskyard/internal/store"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -550,8 +551,10 @@ func (s *Server) registerFeatureOps(api huma.API) {
 		Summary:     "Query SQLite downsampled CPU, memory, disk, and network metrics",
 		Tags:        []string{"Overview"},
 	}, func(ctx context.Context, in *struct {
-		Range  string `query:"range" default:"1h" enum:"1h,24h,7d,30d,90d,1y,2y"`
-		Prefix string `query:"prefix" doc:"Only the series whose name starts with this, e.g. pool_used_ for the space used in each pool"`
+		Range  string   `query:"range" default:"1h" enum:"1h,24h,7d,30d,90d,1y,2y"`
+		Prefix string   `query:"prefix" doc:"Only the series whose name starts with this, e.g. pool_used_ for the space used in each pool"`
+		Series []string `query:"series,explode" doc:"Only the series with these names, e.g. cpu_pct"`
+		Points int      `query:"points" minimum:"10" doc:"Thin each series to at most about this many points: the lowest and highest of each stretch of time, and the newest. All points when left out"`
 	}) (*struct{ Body domain.MetricsHistory }, error) {
 		if _, err := requireScope(ctx, "read"); err != nil {
 			return nil, err
@@ -559,14 +562,9 @@ func (s *Server) registerFeatureOps(api huma.API) {
 		if s.Metrics == nil {
 			return &struct{ Body domain.MetricsHistory }{Body: domain.MetricsHistory{Range: in.Range, Series: map[string][]domain.MetricPoint{}}}, nil
 		}
-		hist, err := s.Metrics.Query(ctx, in.Range)
+		hist, err := s.Metrics.QuerySelection(ctx, in.Range, metrics.Selection{Prefix: in.Prefix, Series: in.Series, Points: in.Points})
 		if err != nil {
 			return nil, huma.Error500InternalServerError(err.Error())
-		}
-		for name := range hist.Series {
-			if !strings.HasPrefix(name, in.Prefix) {
-				delete(hist.Series, name)
-			}
 		}
 		return &struct{ Body domain.MetricsHistory }{Body: hist}, nil
 	})
