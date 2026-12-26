@@ -75,6 +75,9 @@ of the version it builds as the release notes.
 - The 24-hour view of **Activity** on the Overview downloads about a tenth of
   what it did and appears sooner on a slow connection or an old device.
   `GET /api/v1/metrics/history` takes `series` and `points` to ask for less.
+- Saving an SMB share no longer has the NFS server look up its clients' names
+  again. While the name server did not answer, each save took 20 seconds and
+  the clients that are given by name lost their NFS exports.
 
 ## 2.2.0
 
