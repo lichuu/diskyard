@@ -127,9 +127,16 @@ jobs:
           retention-days: 1
 
   browser:
-    name: Browser tests
+    name: Browser tests (${{ matrix.shard }}/3)
     needs: build
     runs-on: ubuntu-latest
+    strategy:
+      # One failure must not hide the result of the others.
+      fail-fast: false
+      # Playwright gives each shard whole spec files, in order. Every shard
+      # has its own server, so a spec cannot count on one from another shard.
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -147,7 +154,7 @@ jobs:
         working-directory: ui
         run: |
           npx playwright install --with-deps chromium
-          npm run test:browser
+          npm run test:browser -- --shard=${{ matrix.shard }}/3
 
   container:
     name: Debian container (${{ matrix.name }})
