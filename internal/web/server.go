@@ -117,7 +117,10 @@ func (s *Server) buildRouter() {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		s.Events.ServeSSE(w, req, s.Version)
+		s.Events.ServeSSE(w, req, s.Version, func() bool {
+			_, ok := s.authenticate(req)
+			return ok
+		})
 	})
 	r.Get("/api/v1/auth/oidc/login", s.handleOIDCLogin)
 	r.Get("/api/v1/auth/oidc/callback", s.handleOIDCCallback)
@@ -374,26 +377,27 @@ func csrfMiddleware(next http.Handler) http.Handler {
 
 func (s *Server) attachPrincipalMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ctx := r.Context()
-		if authz := r.Header.Get("Authorization"); strings.HasPrefix(authz, "Bearer ") {
-			tok := strings.TrimSpace(strings.TrimPrefix(authz, "Bearer "))
-			// An assistant's OAuth token is for MCP only, as its consent said.
-			if p, err := s.Auth.AuthenticateBearer(ctx, tok); err == nil && (p.GrantID == "" || isMCPPath(r.URL.Path)) {
-				next.ServeHTTP(w, r.WithContext(context.WithValue(store.WithActor(ctx, p.Actor), principalKey{}, p)))
-				return
-			}
-			// Never fall back to cookie auth if an explicit Bearer header failed.
-			next.ServeHTTP(w, r)
-			return
-		}
-		if c, err := r.Cookie(auth.CookieName); err == nil && c.Value != "" {
-			if p, err := s.Auth.AuthenticateCookie(ctx, c.Value); err == nil {
-				next.ServeHTTP(w, r.WithContext(context.WithValue(store.WithActor(ctx, p.Actor), principalKey{}, p)))
-				return
-			}
+		if p, ok := s.authenticate(r); ok {
+			r = r.WithContext(context.WithValue(store.WithActor(r.Context(), p.Actor), principalKey{}, p))
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// authenticate says who sent r, by its API key or session cookie.
+func (s *Server) authenticate(r *http.Request) (auth.Principal, bool) {
+	if authz := r.Header.Get("Authorization"); strings.HasPrefix(authz, "Bearer ") {
+		tok := strings.TrimSpace(strings.TrimPrefix(authz, "Bearer "))
+		// An assistant's OAuth token is for MCP only, as its consent said.
+		// Never fall back to cookie auth if an explicit Bearer header failed.
+		p, err := s.Auth.AuthenticateBearer(r.Context(), tok)
+		return p, err == nil && (p.GrantID == "" || isMCPPath(r.URL.Path))
+	}
+	if c, err := r.Cookie(auth.CookieName); err == nil && c.Value != "" {
+		p, err := s.Auth.AuthenticateCookie(r.Context(), c.Value)
+		return p, err == nil
+	}
+	return auth.Principal{}, false
 }
 
 func principalFrom(ctx context.Context) (auth.Principal, bool) {
