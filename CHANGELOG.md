@@ -66,6 +66,9 @@ of the version it builds as the release notes.
 - The diskyard name and icon at the top of the sidebar lead to the Overview.
 - A Heartbeat destination tells Gatus what is wrong, and no longer needs a
   failure address for it.
+- The 24-hour view of **Activity** on the Overview downloads about a tenth of
+  what it did and appears sooner on a slow connection or an old device.
+  `GET /api/v1/metrics/history` takes `series` and `points` to ask for less.
 
 ## 2.2.0
 
