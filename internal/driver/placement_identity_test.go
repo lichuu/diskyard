@@ -304,6 +304,59 @@ func TestObserveAssignmentBtrfsRaid1(t *testing.T) {
 	}
 }
 
+// A folder inside the mount is on the same devices as its mount point, and
+// `btrfs filesystem show` answers only for the mount point.
+func TestObserveAssignmentBtrfsFolderInsideTheMount(t *testing.T) {
+	const dir = "/srv/imports/movies"
+	fixture := func(show string) identityFixture {
+		f := btrfsFixture()
+		f.dirs[dir] = fixturePath{dev: f.dirs["/srv/imports"].dev, ino: 4711}
+		f.output[btrfsShowCmd("/srv/imports")] = show
+		f.output[btrfsShowCmd(dir)] = "exit=1 ERROR: not a valid btrfs filesystem: " + dir
+		return f
+	}
+	mount := observe(t, btrfsFixture(), "/srv/imports")
+	got := observe(t, fixture(btrfsRaid1Show), dir)
+	if got.Problem != "" {
+		t.Fatalf("problem reported: %s", got.Problem)
+	}
+	if got.OwnMount || got.DirInode != 4711 {
+		t.Errorf("own mount %v, inode %d, want a folder with inode 4711", got.OwnMount, got.DirInode)
+	}
+	want := mount.ApprovedAssignment
+	want.DirPath, want.DirInode = dir, 4711
+	if diff := compareSummary(got.ApprovedAssignment, want); diff != "" {
+		t.Errorf("the folder is not on the storage of its mount point:\n%s", diff)
+	}
+	approved := approvedAs(got)
+	if v := domain.CompareAssignment(approved, got); v.Kind != domain.VerdictSame {
+		t.Errorf("verdict = %q, want same: %s", v.Kind, v.Reason)
+	}
+	if v := domain.CompareAssignment(approved, observe(t, fixture(btrfsRaid1ShowDegraded), dir)); v.Kind != domain.VerdictDegraded {
+		t.Errorf("verdict with a device gone = %q, want degraded: %s", v.Kind, v.Reason)
+	}
+	other := fixture(btrfsRaid1Show)
+	other.dirs[dir] = fixturePath{dev: other.dirs[dir].dev, ino: 4712}
+	if v := domain.CompareAssignment(approved, observe(t, other, dir)); v.Kind != domain.VerdictWrong {
+		t.Errorf("verdict for another folder = %q, want wrong: %s", v.Kind, v.Reason)
+	}
+}
+
+// Another subvolume, or a snapshot of this one, can take the place of a
+// subvolume that is not mounted itself with nothing to show for it.
+func TestObserveAssignmentBtrfsUnmountedSubvolumeIsRefused(t *testing.T) {
+	const dir = "/srv/imports/movies"
+	f := btrfsFixture()
+	f.dirs[dir] = fixturePath{dev: f.dirs["/srv/imports"].dev + 1, ino: 256}
+	if got := observe(t, f, dir); !strings.Contains(got.Problem, "subvolume that is not mounted itself") {
+		t.Errorf("problem = %q, want the subvolume refused", got.Problem)
+	}
+	delete(f.dirs, "/srv/imports")
+	if got := observe(t, f, dir); !strings.Contains(got.Problem, "cannot read the mount point") {
+		t.Errorf("problem = %q, want an unreadable mount point refused", got.Problem)
+	}
+}
+
 func TestObserveAssignmentBtrfsMissingMemberIsDegraded(t *testing.T) {
 	f := btrfsFixture()
 	f.output[btrfsShowCmd("/srv/imports")] = btrfsRaid1ShowDegraded

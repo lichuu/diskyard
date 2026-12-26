@@ -80,6 +80,10 @@ of the version it builds as the release notes.
   the clients that are given by name lost their NFS exports.
 - The Overview and the snapshot lists are faster on a server with many ZFS
   datasets, such as one where Docker keeps its layers on ZFS.
+- A folder rule can be activated when a tier is an ordinary folder on a
+  mounted Btrfs filesystem. It was refused with "not a valid btrfs
+  filesystem". A folder in a subvolume that is not mounted itself is still
+  refused, and the message says why.
 
 ## 2.2.0
 
