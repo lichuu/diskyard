@@ -383,6 +383,18 @@ func TestZFSReceiveArgs(t *testing.T) {
 	}
 }
 
+// The device count is read from the disk, so a damaged or made-up one must not
+// decide how much memory the agent uses.
+func TestParseBtrfsShowBogusDeviceCount(t *testing.T) {
+	pools, probs := parseBtrfsShow("Label: 'usb'  uuid: 2ac6a1d9-2b3d-4a2c-9f2e-6c3c1f0e9d11\n\tTotal devices 20000000 FS bytes used 1.00GiB\n\tdevid    1 size 10.00GiB used 2.00GiB path /dev/sdb\n")
+	if len(pools) != 1 || pools[0].State != "degraded" || len(pools[0].Members) != 1+btrfsMaxPlaceholders {
+		t.Fatalf("got %d pools, state %q, %d members", len(pools), pools[0].State, len(pools[0].Members))
+	}
+	if len(probs) != 1 || !strings.Contains(probs[0], "(1 of 20000000 present)") {
+		t.Fatalf("problems = %q", probs)
+	}
+}
+
 func TestParseBtrfsShowMissingDevidIsReplaceTarget(t *testing.T) {
 	t.Parallel()
 	out := `Label: 'data'  uuid: 12345678-1234-1234-1234-123456789abc
