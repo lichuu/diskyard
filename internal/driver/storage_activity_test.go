@@ -34,6 +34,22 @@ config:
 	if a := zpoolActivity(resilver); a == nil || a.What != "resilver" || pctOf(a) != 31.1 || a.ETA != "1d 2h" {
 		t.Fatalf("resilver: %+v", a)
 	}
+	// The forms of cmd/zpool/zpool_main.c since OpenZFS 0.8.
+	for _, c := range []struct{ out, what, eta, detail string }{
+		// 2.2 and later
+		{"  scan: scrub in progress since Sun Jul 25 16:07:49 2021\n\t1.11T / 2.20T scanned at 568M/s, 1.02T / 2.20T issued at 522M/s\n\t0B repaired, 46.36% done, 00:39:27 to go\n", "scrub", "39m", "1.02T of 2.20T checked"},
+		{"  scan: scrub in progress since Sun Jul 25 16:07:49 2021\n\t1.11G / 2.20T scanned, 0B / 2.20T issued\n\t0B repaired, 0.00% done, no estimated completion time\n", "scrub", "", "0B of 2.20T checked"},
+		// A sequential resilver names the vdev, behind the last scrub.
+		{"  scan: scrub repaired 0B in 00:00:01 with 0 errors on Sun Jul 25 16:07:50 2021\n  scan: resilver (mirror-0) in progress since Mon Jul 26 10:00:00 2021\n\t1.11G / 2.20G scanned at 568M/s, 1.02G / 2.20G issued at 522M/s\n\t1.02G resilvered, 46.36% done, 00:00:02 to go\n", "resilver", "2s", "1.02G of 2.20G checked"},
+		{"  scan: resilver (draid1:4d:6c:0s-0) in progress since Mon Jul 26 10:00:00 2021\n\t1.11G scanned at 568M/s, 1.02G issued 522M/s, 2.20G total\n\t1.02G resilvered, 46.36% done, 00:00:02 to go\n", "resilver", "2s", "1.02G of 2.20G checked"},
+		// 0.7
+		{"  scan: scrub in progress since Sun Jul 25 16:07:49 2021\n\t1.02T scanned out of 2.20T at 522M/s, 0h39m to go\n\t0B repaired, 46.36% done\n", "scrub", "", "1.02T of 2.20T checked"},
+	} {
+		a := zpoolActivity(c.out)
+		if a == nil || a.What != c.what || a.Percent == nil || a.ETA != c.eta || a.Detail != c.detail {
+			t.Errorf("%q: %+v", c.out, a)
+		}
+	}
 	for _, idle := range []string{
 		"  scan: scrub repaired 0B in 00:00:01 with 0 errors on Sun Jul 25 16:07:50 2021\n",
 		"  scan: scrub paused since Sun Jul 25 16:07:49 2021\n",

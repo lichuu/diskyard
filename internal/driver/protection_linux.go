@@ -225,7 +225,8 @@ func parseZPoolStatus(pool *domain.Pool, out string) []string {
 		}
 		if strings.HasPrefix(trimmed, "scan:") {
 			scan := strings.TrimSpace(strings.TrimPrefix(trimmed, "scan:"))
-			if strings.Contains(strings.ToLower(scan), "scrub") || strings.Contains(strings.ToLower(scan), "resilver") {
+			// A sequential resilver has a scan line of its own, behind the scrub's.
+			if strings.Contains(strings.ToLower(scan), "scrub") || pool.LastScrub == "" && strings.Contains(strings.ToLower(scan), "resilver") {
 				pool.LastScrub = scan
 			}
 			continue
