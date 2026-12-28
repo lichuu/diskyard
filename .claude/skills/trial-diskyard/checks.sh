@@ -253,6 +253,8 @@ refuse "permissions outside the share roots are refused" api PUT /api/v1/folders
 check "/etc is untouched" test "$(stat -c %a /etc)" = 755
 check "the refusal names the file that sets the share roots" bash -c 'api POST /api/v1/shares "{\"name\":\"etc\",\"path\":\"/etc\",\"smb\":{\"enabled\":true,\"browseable\":true,\"access\":\"public\",\"recycleBin\":false,\"timeMachine\":false,\"windowsAcls\":false,\"audit\":false},\"nfs\":{\"enabled\":false}}" | grep -q /etc/diskyard/agent.json'
 refuse "a group-writable agent policy stops diskyardd" bash -c 'chmod 664 /etc/diskyard/agent.json; systemctl restart diskyardd; r=$?; chmod 644 /etc/diskyard/agent.json; systemctl reset-failed diskyardd; systemctl restart diskyardd diskyard-web; exit $r'
+# systemd allows five starts in 10 seconds; reset-failed sets its count back.
+refuse "an agent policy that another user owns stops diskyardd" bash -c 'chown nobody /etc/diskyard/agent.json; systemctl restart diskyardd; r=$?; chown root /etc/diskyard/agent.json; systemctl reset-failed diskyardd diskyard-web; systemctl restart diskyardd diskyard-web; exit $r'
 check "the web console answers after the agent policy is fixed" wait_for 20 curl -sf $B/api/v1/session
 cfg=$(api GET /api/v1/config)
 api PUT /api/v1/config "$(echo "$cfg" | jq '{config: (. + {sambaInclude: "/root/evil.conf", shareRoots: ["/srv", "/mnt", "/root"]})}')" >/dev/null 2>&1
@@ -975,10 +977,14 @@ lvm_log() { api GET "/api/v1/jobs/runs/$(api GET "/api/v1/jobs/$lvm_job/runs" | 
 lvm_restic() { RESTIC_REPOSITORY=/srv/backups/lvmrepo RESTIC_PASSWORD=$PW restic "$@"; }
 export lvm_job; export -f lvm_log lvm_restic
 check "a job made while Rustic is not installed uses restic" bash -c 'api GET /api/v1/jobs | jq -e --arg id "$lvm_job" ".jobs[] | select(.id == \$id) | .spec.engine == \"restic\""'
-check "switch the job to Rustic" lvm_program rustic
-refuse "it does not fall back to restic while Rustic is missing" run_job "$lvm_job"
+refuse "it cannot be switched to Rustic either" lvm_program rustic
 RUSTIC=rustic-v0.12.0-x86_64-unknown-linux-musl.tar.gz
 check "install Rustic" bash -c 'mkdir /root/rustic.dl && cd /root/rustic.dl && curl -fsSLO "https://github.com/rustic-rs/rustic/releases/download/v0.12.0/$0" && echo "c7dc0772bb6e81f9acdcd7c2642c076c99455b20e3a57b2dfc1b7caee0035184  $0" | sha256sum -c && tar -xzf "$0" rustic && install -m 755 rustic /usr/bin/rustic' "$RUSTIC"
+check "switch the job to Rustic" lvm_program rustic
+check "it is a Rustic job now" bash -c 'api GET /api/v1/jobs | jq -e --arg id "$lvm_job" ".jobs[] | select(.id == \$id) | .spec.engine == \"rustic\""'
+rustic_bin=$(command -v rustic); mv "$rustic_bin" /root/rustic.away
+refuse "it does not fall back to restic while Rustic is missing" run_job "$lvm_job"
+mv /root/rustic.away "$rustic_bin"
 rm -f /run/dy-before /run/dy-after
 job "the job backs up with Rustic" "$lvm_job"
 check "its commands ran and its snapshot is gone" bash -c 'test -e /run/dy-before -a -e /run/dy-after && test -z "$(lvs --noheadings -o lv_name -S lv_tags=diskyard_backup tsn)" && ! grep -q diskyard-lvm /proc/mounts'
