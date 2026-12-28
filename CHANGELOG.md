@@ -3,6 +3,36 @@
 Each release has a section here. The release workflow publishes the section
 of the version it builds as the release notes.
 
+## 2.3.1
+
+### Storage
+
+- A ZFS scrub that took more than a day was reported as failed.
+- With OpenZFS 2.2 or later, a running scrub or resilver shows its progress
+  again.
+- A sequential ZFS resilver (`zpool replace -s`) is shown while it runs.
+  Once it is done, the last scrub is still shown; it used to look as if the
+  pool had not been scrubbed.
+- A Btrfs filesystem whose stored device count is damaged, for example on a
+  USB disk, no longer makes the agent use up all memory.
+
+### Schedules
+
+- A time zone without a schedule, such as `TZ=UTC`, is refused with an error.
+  It crashed the command line and broke the preview of a schedule while it
+  was being typed.
+
+### Security
+
+- `diskyardd` does not start when `/etc/diskyard/agent.json` belongs to
+  another user than root. It was meant to refuse such a file, but the check
+  never ran. The packages install the file as root, so only a file that was
+  given to another user is affected:
+  `chown root:root /etc/diskyard/agent.json`.
+- Changing a password, or the rules for single sign-on, also stops a sign-in
+  that is under way at that moment. It could still open a session of up to 12
+  hours.
+
 ## 2.3.0
 
 ### Protection
