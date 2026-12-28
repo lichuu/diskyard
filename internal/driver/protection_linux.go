@@ -351,6 +351,11 @@ func parseZFSCount(s string) int64 {
 	return int64(v * mult)
 }
 
+// btrfsMaxPlaceholders limits the members that stand for devices a filesystem
+// misses. Btrfs reads how many devices there should be from the disk, where a
+// damaged or made-up number can be in the billions.
+const btrfsMaxPlaceholders = 256
+
 // parseBtrfsShow parses `btrfs filesystem show` output into Btrfs domain.Pool
 // entries and problems, including multi-device layouts, size/used accounting,
 // and missing-device degradation detection.
@@ -382,7 +387,7 @@ func parseBtrfsShow(out string) ([]domain.Pool, []string) {
 			if unlisted < 1 && listedMissing == 0 {
 				unlisted = 1
 			}
-			for i := 0; i < unlisted; i++ {
+			for range min(unlisted, btrfsMaxPlaceholders) {
 				cur.Members = append(cur.Members, domain.PoolMember{
 					Name:  "missing",
 					State: "faulted",
