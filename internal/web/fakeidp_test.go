@@ -26,6 +26,8 @@ type fakeIdP struct {
 
 	mu     sync.Mutex
 	claims map[string]any
+	// onToken, if set, runs while the token endpoint answers.
+	onToken func()
 }
 
 func newFakeIdP(t *testing.T, clientID string) *fakeIdP {
@@ -56,6 +58,9 @@ func newFakeIdP(t *testing.T, clientID string) *fakeIdP {
 		}}})
 	})
 	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		if f.onToken != nil {
+			f.onToken()
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"access_token": "fake-access",

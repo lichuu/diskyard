@@ -83,6 +83,37 @@ func TestOIDCRefusesAccountOutsideTheRules(t *testing.T) {
 	}
 }
 
+// The provider takes a while to answer. A sign-in that began under rules that
+// are gone by then opens no session.
+func TestOIDCRulesChangedDuringASignInGiveNoSession(t *testing.T) {
+	srv, idp, admin := oidcServer(t, func(o *domain.OIDCConfig) { o.AdminGroups = []string{"nas-admins"} })
+	h := srv.Handler()
+	claims := map[string]any{"sub": "u", "email": "ex@example.com", "email_verified": true, "groups": []string{"nas-admins"}}
+	idp.onToken = func() {
+		cfg, err := srv.Store.GetConfig(context.Background())
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		cfg.OIDC.AdminGroups = []string{"others"}
+		if rec := doJSON(h, http.MethodPut, "/api/v1/config", map[string]any{"config": cfg}, admin, ""); rec.Code != http.StatusOK {
+			t.Errorf("save settings: %d %s", rec.Code, rec.Body)
+		}
+	}
+	rec, cookie := oidcSignIn(t, h, idp, claims)
+	if cookie != nil {
+		role, _ := sessionRole(t, h, cookie)
+		t.Fatalf("a sign-in under the old rules got a %q session", role)
+	}
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("callback: %d, want 401: %s", rec.Code, rec.Body)
+	}
+	idp.onToken = nil
+	if rec, _ := oidcSignIn(t, h, idp, claims); rec.Code != http.StatusForbidden {
+		t.Errorf("the next sign-in: %d, want 403", rec.Code)
+	}
+}
+
 func TestOIDCEmailRulesRequireAVerifiedEmail(t *testing.T) {
 	srv, idp, _ := oidcServer(t, func(o *domain.OIDCConfig) { o.AdminEmails = []string{"boss@example.com"} })
 	_, cookie := oidcSignIn(t, srv.Handler(), idp, map[string]any{

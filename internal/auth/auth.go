@@ -400,8 +400,13 @@ func (m *Manager) LoginPassword(ctx context.Context, clientIP, name, password st
 		return "", Principal{}, ErrBadCredentials
 	}
 	m.Limiter.Release(clientIP)
-	tok, err := m.IssueSession(ctx, acct.Name, acct.Role, "password")
+	tok, sess, err := newSession(acct.Name, acct.Role, "password")
 	if err != nil {
+		return "", Principal{}, err
+	}
+	if err := m.Store.CreatePasswordSession(ctx, sess, acct.PasswordHash); errors.Is(err, store.ErrNotFound) {
+		return "", Principal{}, ErrBadCredentials // the password changed while it was checked
+	} else if err != nil {
 		return "", Principal{}, err
 	}
 	return tok, Principal{Actor: acct.Name, Role: acct.Role, AuthMethod: "password", Scopes: scopesForRole(acct.Role), SessionHash: hashToken(tok)}, nil
@@ -487,20 +492,28 @@ func (m *Manager) ClaimSetup(ctx context.Context, clientIP, code, name, password
 
 // --- Sessions ---
 
-func (m *Manager) IssueSession(ctx context.Context, actor, role, method string) (string, error) {
+// newSession makes a session and the token for its cookie, and stores neither.
+func newSession(actor, role, method string) (string, store.Session, error) {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
-		return "", err
+		return "", store.Session{}, err
 	}
 	token := base64.RawURLEncoding.EncodeToString(raw)
-	err := m.Store.CreateSession(ctx, store.Session{
+	return token, store.Session{
 		TokenHash:  hashToken(token),
 		Actor:      actor,
 		Role:       role,
 		AuthMethod: method,
 		ExpiresAt:  time.Now().UTC().Add(SessionLifetime),
-	})
-	return token, err
+	}, nil
+}
+
+func (m *Manager) IssueSession(ctx context.Context, actor, role, method string) (string, error) {
+	token, sess, err := newSession(actor, role, method)
+	if err != nil {
+		return "", err
+	}
+	return token, m.Store.CreateSession(ctx, sess)
 }
 
 // AuthenticateCookie resolves a session. A password session follows its
@@ -732,20 +745,10 @@ const ssoRulesFlag = "sso_rules"
 // whichever way the settings changed: the page, an import or the declarative
 // file.
 func (m *Manager) ApplySSORules(ctx context.Context) error {
-	cfg, err := m.Store.GetConfig(ctx)
+	now, err := m.ssoRules(ctx)
 	if err != nil {
 		return err
 	}
-	var rules domain.OIDCConfig
-	if cfg.OIDC != nil && cfg.OIDC.Enabled {
-		rules = *cfg.OIDC
-		rules.Name, rules.HasSecret = "", false
-	}
-	raw, err := json.Marshal(rules)
-	if err != nil {
-		return err
-	}
-	now := hex.EncodeToString(hashToken(string(raw)))
 	before, err := m.Store.GetMetaFlag(ctx, ssoRulesFlag)
 	if err != nil || before == now {
 		return err
@@ -756,6 +759,24 @@ func (m *Manager) ApplySSORules(ctx context.Context) error {
 		}
 	}
 	return m.Store.SetMetaFlag(ctx, ssoRulesFlag, now)
+}
+
+// ssoRules is a hash of the single sign-on rules in force.
+func (m *Manager) ssoRules(ctx context.Context) (string, error) {
+	cfg, err := m.Store.GetConfig(ctx)
+	if err != nil {
+		return "", err
+	}
+	var rules domain.OIDCConfig
+	if cfg.OIDC != nil && cfg.OIDC.Enabled {
+		rules = *cfg.OIDC
+		rules.Name, rules.HasSecret = "", false
+	}
+	raw, err := json.Marshal(rules)
+	if err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(hashToken(string(raw))), nil
 }
 
 // maxOIDCPending bounds the sign-ins waiting for the provider: anyone can
@@ -867,6 +888,10 @@ func (m *Manager) CompleteOIDC(ctx context.Context, state, code string) (OIDCRes
 	if !ok || time.Since(pending.createdAt) > 10*time.Minute {
 		return OIDCResult{}, errors.New("invalid or expired OIDC state")
 	}
+	rules, err := m.ssoRules(ctx)
+	if err != nil {
+		return OIDCResult{}, err
+	}
 	cfg, oauthCfg, provider, err := m.loadOIDC(ctx)
 	if err != nil {
 		return OIDCResult{}, err
@@ -925,6 +950,12 @@ func (m *Manager) CompleteOIDC(ctx context.Context, state, code string) (OIDCRes
 	sessionToken, err := m.IssueSession(ctx, actor, role, "oidc")
 	if err != nil {
 		return OIDCResult{}, err
+	}
+	// The provider takes a while to answer. Whoever changed the rules meanwhile
+	// may have signed everyone out before this session was there.
+	if now, err := m.ssoRules(ctx); err != nil || now != rules {
+		_ = m.RevokeCookie(ctx, sessionToken)
+		return OIDCResult{Actor: actor}, errors.New("the single sign-on settings changed during this sign-in; sign in again")
 	}
 	return OIDCResult{Token: sessionToken, Actor: actor, Role: role}, nil
 }
