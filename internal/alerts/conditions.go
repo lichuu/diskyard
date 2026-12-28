@@ -11,10 +11,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"diskyard/internal/cronspec"
 	"diskyard/internal/domain"
 	"diskyard/internal/store"
-
-	"github.com/robfig/cron/v3"
 )
 
 // problem is one thing that needs attention, as a source sees it now.
@@ -365,7 +364,7 @@ func firstRunOverdue(j domain.Job, now time.Time) bool {
 // scheduledRunMissed reports whether the first scheduled time after since,
 // plus one more interval of grace (at least two hours), has passed.
 func scheduledRunMissed(schedule string, since, now time.Time) bool {
-	sched, err := cron.ParseStandard(schedule)
+	sched, err := cronspec.Parse(schedule)
 	if err != nil {
 		return false
 	}
@@ -402,7 +401,7 @@ func checkJobOverdue(j domain.Job, now time.Time) (bool, time.Duration) {
 	if err != nil {
 		return false, 0
 	}
-	sched, err := cron.ParseStandard(j.Schedule)
+	sched, err := cronspec.Parse(j.Schedule)
 	if err != nil {
 		return false, 0
 	}

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"diskyard/internal/cronspec"
 	"diskyard/internal/domain"
 	"diskyard/internal/driver"
 	"diskyard/internal/store"
@@ -198,11 +199,13 @@ func (e *Engine) reloadLocked(ctx context.Context) error {
 			continue
 		}
 		jobID, schedule := j.ID, j.Schedule
-		if _, err := next.AddFunc(schedule, func() {
-			_, _ = e.trigger(context.Background(), jobID, "schedule", schedule, "")
-		}); err != nil {
+		sched, err := cronspec.Parse(schedule)
+		if err != nil {
 			return fmt.Errorf("job %q: %w", j.Name, err)
 		}
+		next.Schedule(sched, cron.FuncJob(func() {
+			_, _ = e.trigger(context.Background(), jobID, "schedule", schedule, "")
+		}))
 	}
 	if e.cron != nil {
 		e.cron.Stop()
@@ -262,7 +265,7 @@ func NextRuns(schedule string, from time.Time, n int) ([]time.Time, error) {
 	if strings.TrimSpace(schedule) == "" {
 		return nil, nil
 	}
-	sched, err := cron.ParseStandard(schedule)
+	sched, err := cronspec.Parse(schedule)
 	if err != nil {
 		return nil, err
 	}
@@ -285,7 +288,7 @@ func (e *Engine) ValidateJob(j domain.Job) error {
 		return fmt.Errorf("unknown job kind %q", j.Kind)
 	}
 	if j.Schedule != "" {
-		if _, err := cron.ParseStandard(j.Schedule); err != nil {
+		if _, err := cronspec.Parse(j.Schedule); err != nil {
 			return fmt.Errorf("invalid cron schedule %q: %w", j.Schedule, err)
 		}
 	}

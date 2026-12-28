@@ -11,12 +11,12 @@ import (
 	"strings"
 	"time"
 
+	"diskyard/internal/cronspec"
 	"diskyard/internal/domain"
 	"diskyard/internal/jobs"
 	"diskyard/internal/store"
 
 	"github.com/danielgtaylor/huma/v2"
-	"github.com/robfig/cron/v3"
 )
 
 // RecoveryReadiness summarizes overall data protection and per-share recoverability.
@@ -320,7 +320,7 @@ func freshUntil(schedule string, ranAt time.Time, fallback time.Duration) time.T
 	if strings.TrimSpace(schedule) == "" {
 		return ranAt.Add(fallback)
 	}
-	sched, err := cron.ParseStandard(schedule)
+	sched, err := cronspec.Parse(schedule)
 	if err != nil {
 		return ranAt.Add(fallback)
 	}
