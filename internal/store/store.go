@@ -437,6 +437,25 @@ func (s *Store) CreateSession(ctx context.Context, sess Session) error {
 	return err
 }
 
+// CreatePasswordSession stores a session only while its account still has
+// passwordHash. Checking a password takes a while; one that is replaced
+// meanwhile gets ErrNotFound, not a session that outlives the change.
+func (s *Store) CreatePasswordSession(ctx context.Context, sess Session, passwordHash string) error {
+	res, err := s.db.ExecContext(ctx,
+		`INSERT INTO sessions(token_hash, actor, role, auth_method, expires_at, created_at)
+		 SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM accounts WHERE name = ? AND password_hash = ?)`,
+		sess.TokenHash, sess.Actor, sess.Role, sess.AuthMethod, sess.ExpiresAt.UTC().Format(time.RFC3339Nano), nowUTC(),
+		sess.Actor, passwordHash,
+	)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (s *Store) GetSession(ctx context.Context, tokenHash []byte) (Session, error) {
 	var sess Session
 	var expStr string

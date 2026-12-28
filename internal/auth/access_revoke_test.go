@@ -92,3 +92,55 @@ func TestDemotedAdminLosesAdminAssistants(t *testing.T) {
 		t.Error("refresh gave a viewer's assistant admin")
 	}
 }
+
+// A new password signs everyone else out, also whoever was signing in with the
+// old one at that moment: checking a password takes a while.
+func TestSignInDuringAPasswordChangeDoesNotOutliveIt(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "d.db"), filepath.Join(t.TempDir(), "k"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	m := auth.NewManager(st)
+	if _, err := m.CreateAccount(ctx, "alice", domain.RoleAdmin, "old-password"); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var tokens []string
+	var changed atomic.Bool
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for !changed.Load() {
+				tok, _, err := m.LoginPassword(ctx, "192.0.2.1", "alice", "old-password")
+				if err != nil {
+					continue
+				}
+				mu.Lock()
+				tokens = append(tokens, tok)
+				mu.Unlock()
+			}
+		}()
+	}
+	time.Sleep(300 * time.Millisecond)
+	err = m.SetAccountPassword(ctx, "alice", "new-password", false, nil)
+	changed.Store(true)
+	wg.Wait()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tokens) == 0 {
+		t.Fatal("nobody signed in before the change")
+	}
+	for _, tok := range tokens {
+		if _, err := m.AuthenticateCookie(ctx, tok); err == nil {
+			t.Error("a session opened with the old password outlived the change")
+		}
+	}
+	if _, _, err := m.LoginPassword(ctx, "192.0.2.2", "alice", "new-password"); err != nil {
+		t.Errorf("the new password does not sign in: %v", err)
+	}
+}
