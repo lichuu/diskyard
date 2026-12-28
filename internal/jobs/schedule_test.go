@@ -6,6 +6,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"diskyard/internal/domain"
 	"diskyard/internal/driver"
@@ -36,15 +37,23 @@ func TestFailedReloadPreservesRunningSchedule(t *testing.T) {
 	if got := len(e.cron.Entries()); got != 1 {
 		t.Fatalf("canceled reload left %d schedules, want 1", got)
 	}
-	job.Schedule = "invalid"
-	if err := st.UpsertJob(ctx, job); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.Reload(ctx); err == nil {
-		t.Fatal("invalid schedule accepted")
-	}
-	if got := len(e.cron.Entries()); got != 1 {
-		t.Fatalf("invalid reload left %d schedules, want 1", got)
+	for _, invalid := range []string{"invalid", "TZ=UTC"} {
+		job.Schedule = invalid
+		if err := e.ValidateJob(job); err == nil {
+			t.Fatalf("ValidateJob took schedule %q", invalid)
+		}
+		if _, err := NextRuns(invalid, time.Now(), 1); err == nil {
+			t.Fatalf("NextRuns took schedule %q", invalid)
+		}
+		if err := st.UpsertJob(ctx, job); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.Reload(ctx); err == nil {
+			t.Fatalf("schedule %q accepted", invalid)
+		}
+		if got := len(e.cron.Entries()); got != 1 {
+			t.Fatalf("invalid reload left %d schedules, want 1", got)
+		}
 	}
 	job.Enabled = false
 	if err := st.UpsertJob(ctx, job); err != nil {

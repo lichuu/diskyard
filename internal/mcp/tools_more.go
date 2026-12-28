@@ -15,9 +15,8 @@ import (
 	"time"
 
 	"diskyard/internal/auth"
+	"diskyard/internal/cronspec"
 	"diskyard/internal/domain"
-
-	"github.com/robfig/cron/v3"
 )
 
 // More MCP tools, each a thin call to the API. Where the
@@ -420,7 +419,7 @@ func (s *Server) moreTools() []toolDef {
 // a standard cron expression, as the job engine parses it.
 func previewSchedule(expr string, count int, from time.Time) (map[string]any, error) {
 	expr = strings.TrimSpace(expr)
-	sched, err := cron.ParseStandard(expr)
+	sched, err := cronspec.Parse(expr)
 	if err != nil {
 		return nil, fmt.Errorf("invalid schedule %q: %w", expr, err)
 	}

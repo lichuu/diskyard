@@ -14,10 +14,9 @@ import (
 	"syscall"
 	"time"
 
+	"diskyard/internal/cronspec"
 	"diskyard/internal/domain"
 	"diskyard/internal/store"
-
-	"github.com/robfig/cron/v3"
 )
 
 // How runs start, end and survive the process that runs them.
@@ -324,7 +323,7 @@ func missedRun(j domain.Job, now time.Time) (time.Time, bool) {
 	if !j.Enabled || strings.TrimSpace(j.Schedule) == "" {
 		return time.Time{}, false
 	}
-	sched, err := cron.ParseStandard(j.Schedule)
+	sched, err := cronspec.Parse(j.Schedule)
 	if err != nil {
 		return time.Time{}, false
 	}
