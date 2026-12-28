@@ -14,6 +14,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"diskyard/internal/domain"
@@ -97,8 +98,8 @@ func LoadPolicy(path string) (Policy, error) {
 	}
 	defer f.Close()
 	if fi, err := f.Stat(); err == nil {
-		if st, ok := fi.Sys().(*unix.Stat_t); ok && st.Uid != 0 && int(st.Uid) != os.Geteuid() {
-			return p, fmt.Errorf("agent policy %s must be owned by root (it is owned by uid %d): chown root:root %s", path, st.Uid, path)
+		if err := checkPolicyOwner(fi, path, os.Geteuid()); err != nil {
+			return p, err
 		}
 		if fi.Mode().Perm()&0o022 != 0 {
 			return p, fmt.Errorf("agent policy %s must not be writable by group or others (mode %04o): chmod 644 %s", path, fi.Mode().Perm(), path)
@@ -123,6 +124,18 @@ func LoadPolicy(path string) (Policy, error) {
 		}
 	}
 	return p, nil
+}
+
+// checkPolicyOwner wants the policy to belong to root or to its reader, uid.
+func checkPolicyOwner(fi os.FileInfo, path string, uid int) error {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return fmt.Errorf("agent policy %s: its owner cannot be read", path)
+	}
+	if st.Uid != 0 && int(st.Uid) != uid {
+		return fmt.Errorf("agent policy %s must be owned by root (it is owned by uid %d): chown root:root %s", path, st.Uid, path)
+	}
+	return nil
 }
 
 // Server exposes driver.Host strictly over a Unix domain socket, authenticating
