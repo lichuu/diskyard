@@ -658,7 +658,9 @@ func makeEmptyDir(p string) error {
 	return nil
 }
 
-var zpoolScanRe = regexp.MustCompile(`(scrub|resilver)(?:ed)? repaired (\S+) in \S+ with (\d+) errors`)
+// ZFS writes the time a scrub took as 02:03:04 or, after a day, as
+// "1 days 02:03:04".
+var zpoolScrubRe = regexp.MustCompile(`scrub repaired (\S+) in (?:\d+ days )?\S+ with (\d+) errors`)
 
 // awaitStorage waits for a ZFS scrub or an md check or reshape to end and
 // reports what it found. A scrub or check that found errors fails the step.
@@ -711,16 +713,16 @@ func zpoolScanResult(out string, logOut io.Writer) (bool, error) {
 		if strings.Contains(line, "canceled") {
 			return true, errors.New("the scrub was cancelled")
 		}
-		m := zpoolScanRe.FindStringSubmatch(line)
+		m := zpoolScrubRe.FindStringSubmatch(line)
 		if m == nil {
 			return true, fmt.Errorf("unexpected zpool status: %s", line)
 		}
-		_, _ = fmt.Fprintf(logOut, "Result: %s repaired %s with %s errors\n", m[1], m[2], m[3])
-		if m[3] != "0" {
-			return true, fmt.Errorf("%s found %s errors it could not repair", m[1], m[3])
+		_, _ = fmt.Fprintf(logOut, "Result: scrub repaired %s with %s errors\n", m[1], m[2])
+		if m[2] != "0" {
+			return true, fmt.Errorf("scrub found %s errors it could not repair", m[2])
 		}
-		if m[2] != "0B" && m[2] != "0" {
-			return true, fmt.Errorf("%s repaired %s of damaged data: check the pool's disks", m[1], m[2])
+		if m[1] != "0B" && m[1] != "0" {
+			return true, fmt.Errorf("scrub repaired %s of damaged data: check the pool's disks", m[1])
 		}
 		return true, nil
 	}

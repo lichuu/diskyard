@@ -76,11 +76,13 @@ func parseClock(s string, hm bool) (time.Duration, bool) {
 }
 
 var (
-	zpoolInProgressRe = regexp.MustCompile(`^\s*scan:\s*(scrub|resilver|error scrub) in progress`)
+	// A sequential resilver names its vdev: "resilver (mirror-0) in progress".
+	zpoolInProgressRe = regexp.MustCompile(`^\s*scan:\s*(scrub|resilver|error scrub)(?: \([^)]*\))? in progress`)
 	zpoolPctRe        = regexp.MustCompile(`([0-9]+(?:\.[0-9]+)?)% done`)
 	zpoolToGoRe       = regexp.MustCompile(`, ((?:[0-9]+ days )?[0-9]+:[0-9]{2}:[0-9]{2}) to go`)
-	zpoolIssuedRe     = regexp.MustCompile(`(\S+) issued at \S+, (\S+) total`)
-	zpoolScannedRe    = regexp.MustCompile(`(\S+) scanned (?:at|out of) \S+?,?\s*(?:(\S+) total)?`)
+	zpoolIssuedRe     = regexp.MustCompile(`(\S+) / (\S+) issued`)                  // OpenZFS 2.2 and later
+	zpoolIssuedOldRe  = regexp.MustCompile(`(\S+) issued (?:at )?\S+, (\S+) total`) // 0.8 to 2.1
+	zpoolScannedOldRe = regexp.MustCompile(`(\S+) scanned out of (\S+)`)            // before 0.8
 )
 
 // zpoolActivity reads the scan section of `zpool status`: nil unless a scrub
@@ -107,10 +109,10 @@ func zpoolActivity(out string) *domain.PoolActivity {
 					a.ETA = fmtLeft(d)
 				}
 			}
-			if im := zpoolIssuedRe.FindStringSubmatch(l); im != nil {
-				a.Detail = fmt.Sprintf("%s of %s checked", im[1], im[2])
-			} else if sm := zpoolScannedRe.FindStringSubmatch(l); sm != nil && a.Detail == "" && sm[2] != "" {
-				a.Detail = fmt.Sprintf("%s of %s read", sm[1], sm[2])
+			for _, re := range []*regexp.Regexp{zpoolIssuedRe, zpoolIssuedOldRe, zpoolScannedOldRe} {
+				if m := re.FindStringSubmatch(l); m != nil {
+					a.Detail = fmt.Sprintf("%s of %s checked", m[1], m[2])
+				}
 			}
 		}
 		return a

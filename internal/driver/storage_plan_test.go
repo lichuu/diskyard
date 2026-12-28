@@ -716,6 +716,9 @@ func TestScrubResults(t *testing.T) {
 	if done, err := zpoolScanResult("  scan: scrub repaired 0B in 00:00:01 with 0 errors on Sun Dec 13 2026\n", &log); !done || err != nil {
 		t.Errorf("clean: %v %v", done, err)
 	}
+	if done, err := zpoolScanResult("  scan: scrub repaired 0B in 1 days 02:03:04 with 0 errors on Sun Dec 13 2026\n", &log); !done || err != nil {
+		t.Fatalf("a scrub of more than a day: %v %v", done, err)
+	}
 	if _, err := zpoolScanResult("  scan: scrub repaired 128K in 00:00:01 with 0 errors on Sun\n", &log); err == nil {
 		t.Error("a scrub that repaired data must fail the job")
 	}

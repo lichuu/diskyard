@@ -89,6 +89,16 @@ errors: No known data errors
 	})
 }
 
+// zpool prints the last scrub first and a sequential resilver behind it.
+func TestParseZPoolStatusKeepsLastScrub(t *testing.T) {
+	t.Parallel()
+	pool := domain.Pool{Name: "tank"}
+	parseZPoolStatus(&pool, "  pool: tank\n state: ONLINE\n  scan: scrub repaired 0B in 1 days 02:03:04 with 0 errors on Sun Dec 13 04:24:01 2026\n  scan: resilvered (mirror-0) 1.02G in 00:00:04 with 0 errors on Mon Dec 14 10:00:04 2026\nconfig:\n")
+	if _, ok := domain.ScrubFinished(pool.LastScrub); !ok {
+		t.Fatalf("last scrub = %q", pool.LastScrub)
+	}
+}
+
 func TestParseBtrfsShow(t *testing.T) {
 	t.Parallel()
 
