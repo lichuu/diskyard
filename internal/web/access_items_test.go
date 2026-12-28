@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"diskyard/internal/domain"
 )
@@ -290,6 +293,35 @@ func TestSignInsAreAuditedWithTheClientAddress(t *testing.T) {
 	if !denied || !ok {
 		t.Fatalf("sign-ins not audited with the forwarded client address: %+v", entries)
 	}
+}
+
+// A client that hangs up before the answer comes still leaves its entry.
+func TestASignInIsAuditedWhenTheClientHangsUp(t *testing.T) {
+	srv, _ := newTestServer(t, false)
+	setupAdmin(t, srv)
+	hs := httptest.NewServer(srv.Handler())
+	defer hs.Close()
+	conn, err := net.Dial("tcp", hs.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := `{"password":"wrong-password-1"}`
+	fmt.Fprintf(conn, "POST /api/v1/auth/login HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
+	time.Sleep(5 * time.Millisecond) // the server checks the password for longer than this
+	_ = conn.Close()
+	for range 100 {
+		entries, err := srv.Store.ListAudit(context.Background(), 20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			if e.Action == "auth.login" && e.Outcome == "denied" {
+				return
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("the denied sign-in left no audit entry")
 }
 
 // --- MCP endpoints and unknown API paths ---

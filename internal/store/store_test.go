@@ -148,3 +148,24 @@ func TestJobContentSinceSurvivesOnlySameContentSaves(t *testing.T) {
 		t.Fatalf("ordinary save: content since %s, want %s", st.JobContentSince(ctx, cur), cur.UpdatedAt)
 	}
 }
+
+func TestAuditEntryIsKeptWhenTheRequestIsCancelled(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "a.db"), filepath.Join(dir, "a.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := st.AppendAudit(ctx, domain.AuditEntry{Actor: "admin", Action: "share.delete", Target: "docs", Outcome: "ok"}); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := st.ListAudit(context.Background(), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Target != "docs" {
+		t.Fatalf("audit log: %+v", entries)
+	}
+}

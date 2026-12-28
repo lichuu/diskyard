@@ -893,7 +893,11 @@ func (s *Store) GetJobRunLog(ctx context.Context, runID string) (string, error) 
 
 // --- Audit Log ---
 
+// AppendAudit records what was done. The entry is kept when the request it
+// belongs to is cancelled: a client that hangs up must not go unrecorded.
 func (s *Store) AppendAudit(ctx context.Context, e domain.AuditEntry) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
 	ts := e.Timestamp
 	if ts == "" {
 		ts = nowUTC()
