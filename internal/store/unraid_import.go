@@ -43,7 +43,7 @@ func (s *Store) ImportUnraidShares(ctx context.Context, host ShareHost, req doma
 	acked := func(name string) bool {
 		return slices.ContainsFunc(req.Acknowledge, func(a string) bool { return a == "*" || strings.EqualFold(a, name) })
 	}
-	_, err := s.changeShares(ctx, host, func(tx *sql.Tx, cfg domain.SystemConfig, shares []domain.Share) error {
+	_, err := s.changeShares(ctx, host, func(ctx context.Context, tx *sql.Tx, cfg domain.SystemConfig, shares []domain.Share) error {
 		imp, err := host.InspectUnraidShares(ctx, req.Dir, req.Root)
 		if err != nil {
 			return err

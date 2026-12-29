@@ -775,6 +775,7 @@ func (s *Server) registerStatusAndConfigOps(api huma.API) {
 		if cur.Declarative {
 			return nil, huma.Error409Conflict("server is running in --declarative mode")
 		}
+		in.Body.Config.Declarative = false // only the server's start sets it
 		if len(in.Body.Config.ShareRoots) == 0 {
 			return nil, huma.Error400BadRequest("shareRoots cannot be empty")
 		}
@@ -789,6 +790,9 @@ func (s *Server) registerStatusAndConfigOps(api huma.API) {
 		if err := s.Auth.ApplySSORules(ctx); err != nil { // notes the rules in force until now
 			return nil, huma.Error500InternalServerError(err.Error())
 		}
+		// From here on everything is done even if the browser is closed: new
+		// rules must not be saved without signing out who came in under the old.
+		ctx = context.WithoutCancel(ctx)
 		if in.Body.OIDCClientSecret != "" {
 			if err := s.Store.PutSecret(ctx, auth.OIDCSecretName, []byte(in.Body.OIDCClientSecret)); err != nil {
 				return nil, huma.Error500InternalServerError(err.Error())
@@ -797,9 +801,6 @@ func (s *Server) registerStatusAndConfigOps(api huma.API) {
 		if err := s.Store.SaveConfig(ctx, in.Body.Config); err != nil {
 			return nil, huma.Error500InternalServerError(err.Error())
 		}
-		// Sessions and assistants follow the rules in force: whoever signed
-		// in under the old single sign-on settings signs in again under the
-		// new ones.
 		if err := s.Auth.ApplySSORules(ctx); err != nil {
 			return nil, huma.Error500InternalServerError("Settings saved, but people signed in through single sign-on could not be signed out", err)
 		}
@@ -976,12 +977,13 @@ func (s *Server) registerShareOps(api huma.API) {
 			return nil, shareError(err)
 		}
 		_ = s.Jobs.SyncRecycleJobs(context.WithoutCancel(ctx))
-		if err := s.Jobs.Reload(context.WithoutCancel(ctx)); err != nil {
-			return nil, huma.Error500InternalServerError("Change saved but schedules could not be refreshed", err)
-		}
+		reloadErr := s.Jobs.Reload(context.WithoutCancel(ctx))
 		s.audit(ctx, p, "share.delete", in.Name, "ok", "")
 		s.Events.Publish("shares")
 		s.Events.Publish("jobs")
+		if reloadErr != nil {
+			return nil, huma.Error500InternalServerError("Change saved but schedules could not be refreshed", reloadErr)
+		}
 		return &struct{ Body domain.ApplyResult }{Body: res}, nil
 	})
 
@@ -1443,14 +1445,15 @@ func (s *Server) registerJobOps(api huma.API) {
 		if err := jobs.CreateJob(ctx, s.Store, j, in.Body.Secret, in.Body.RepoCredentials, in.Body.ReportToken); err != nil {
 			return nil, jobErr(err)
 		}
-		if err := s.Jobs.Reload(context.WithoutCancel(ctx)); err != nil {
-			return nil, huma.Error500InternalServerError("Change saved but schedules could not be refreshed", err)
-		}
+		reloadErr := s.Jobs.Reload(context.WithoutCancel(ctx))
 		s.audit(ctx, p, "job.create", j.Name, "ok", j.Kind)
 		if c := jobs.MoveConsent(j.Spec); c != "" {
 			s.audit(ctx, p, "job.move_consent", j.Name, "ok", c)
 		}
 		s.Events.Publish("jobs")
+		if reloadErr != nil {
+			return nil, huma.Error500InternalServerError("Change saved but schedules could not be refreshed", reloadErr)
+		}
 		saved, err := s.Store.GetJob(ctx, j.ID)
 		if err != nil {
 			return nil, jobErr(err)
@@ -1521,11 +1524,12 @@ func (s *Server) registerJobOps(api huma.API) {
 			return nil, jobErr(err)
 		}
 		s.Jobs.Cancel(in.ID)
-		if err := s.Jobs.Reload(context.WithoutCancel(ctx)); err != nil {
-			return nil, huma.Error500InternalServerError("Change saved but schedules could not be refreshed", err)
-		}
+		reloadErr := s.Jobs.Reload(context.WithoutCancel(ctx))
 		s.audit(ctx, p, "job.delete", in.ID, "ok", "")
 		s.Events.Publish("jobs")
+		if reloadErr != nil {
+			return nil, huma.Error500InternalServerError("Change saved but schedules could not be refreshed", reloadErr)
+		}
 		return &struct{ Body map[string]bool }{Body: map[string]bool{"ok": true}}, nil
 	})
 
