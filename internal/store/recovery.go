@@ -214,7 +214,7 @@ func (s *Store) RollbackShare(ctx context.Context, host ShareHost, shareName str
 		return domain.Share{}, domain.ApplyResult{}, ErrNotFound
 	}
 	var restored domain.Share
-	res, err := s.changeShares(ctx, host, func(tx *sql.Tx, _ domain.SystemConfig, shares []domain.Share) error {
+	res, err := s.changeShares(ctx, host, func(ctx context.Context, tx *sql.Tx, _ domain.SystemConfig, shares []domain.Share) error {
 		target := entry.Snapshot
 		create := true
 		for _, cur := range shares {

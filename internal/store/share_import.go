@@ -34,7 +34,7 @@ func (s *Store) ImportShares(ctx context.Context, host ShareHost, req domain.Imp
 	acked := func(name string) bool {
 		return slices.ContainsFunc(req.Acknowledge, func(a string) bool { return a == "*" || strings.EqualFold(a, name) })
 	}
-	_, err := s.changeShares(ctx, host, func(tx *sql.Tx, cfg domain.SystemConfig, shares []domain.Share) error {
+	_, err := s.changeShares(ctx, host, func(ctx context.Context, tx *sql.Tx, cfg domain.SystemConfig, shares []domain.Share) error {
 		avail, err := host.InspectImportableShares(ctx, cfg, shares)
 		if err != nil {
 			return err

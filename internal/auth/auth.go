@@ -258,7 +258,8 @@ func (m *Manager) SetAccountRole(ctx context.Context, name, role string) error {
 	if err := m.Store.SetAccountRole(ctx, name, role, m.keepAdmin(ctx)); err != nil {
 		return err
 	}
-	return m.revokeExcessGrants(ctx, name, role)
+	// The role is saved: its assistants follow even if the caller disconnects.
+	return m.revokeExcessGrants(context.WithoutCancel(ctx), name, role)
 }
 
 // roleAllows reports whether someone with role may hand out scopes.

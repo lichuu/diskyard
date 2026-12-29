@@ -35,14 +35,18 @@ type ShareHost interface {
 
 // BEGIN IMMEDIATE takes the SQLite writer lock across web, CLI and MCP
 // processes before reading any shares. Stage the entire change before touching
-// the host. A disconnected client must not unlock the DB during an apply.
-func (s *Store) changeShares(ctx context.Context, host ShareHost, change func(*sql.Tx, domain.SystemConfig, []domain.Share) error) (domain.ApplyResult, error) {
+// the host. A disconnected client must not unlock the DB during an apply, and
+// a host that does not answer the questions before it must not keep it locked:
+// change gets a context with a time limit.
+func (s *Store) changeShares(caller context.Context, host ShareHost, change func(context.Context, *sql.Tx, domain.SystemConfig, []domain.Share) error) (domain.ApplyResult, error) {
 	var empty domain.ApplyResult
-	tx, err := s.db.BeginTx(context.WithoutCancel(ctx), nil)
+	tx, err := s.db.BeginTx(context.WithoutCancel(caller), nil)
 	if err != nil {
 		return empty, err
 	}
 	defer tx.Rollback()
+	ctx, stop := context.WithTimeout(caller, 2*time.Minute)
+	defer stop()
 	cfg, err := s.getConfig(ctx, tx)
 	if err != nil {
 		return empty, err
@@ -62,7 +66,7 @@ func (s *Store) changeShares(ctx context.Context, host ShareHost, change func(*s
 	}
 	next := before
 	if change != nil {
-		if err := change(tx, cfg, before); err != nil {
+		if err := change(ctx, tx, cfg, before); err != nil {
 			return empty, err
 		}
 		next, err = listShares(ctx, tx)
@@ -165,7 +169,7 @@ func setPreviousVersionsBackend(ctx context.Context, host ShareHost, roots []str
 
 func (s *Store) SaveShare(ctx context.Context, host ShareHost, sh domain.Share, create bool) (domain.Share, domain.ApplyResult, error) {
 	warn := sh.SMB.Enabled && sh.SMB.TimeMachine
-	res, err := s.changeShares(ctx, host, func(tx *sql.Tx, cfg domain.SystemConfig, shares []domain.Share) error {
+	res, err := s.changeShares(ctx, host, func(ctx context.Context, tx *sql.Tx, cfg domain.SystemConfig, shares []domain.Share) error {
 		if err := setPreviousVersionsBackend(ctx, host, cfg.ShareRoots, &sh); err != nil {
 			return err
 		}
@@ -290,7 +294,7 @@ func (s *Store) writeShare(ctx context.Context, tx *sql.Tx, sh *domain.Share, cr
 }
 
 func (s *Store) DeleteShare(ctx context.Context, host ShareHost, sh domain.Share) (domain.ApplyResult, error) {
-	return s.changeShares(ctx, host, func(tx *sql.Tx, _ domain.SystemConfig, shares []domain.Share) error {
+	return s.changeShares(ctx, host, func(ctx context.Context, tx *sql.Tx, _ domain.SystemConfig, shares []domain.Share) error {
 		cur, err := currentShare(shares, sh)
 		if err != nil {
 			return err
@@ -298,14 +302,14 @@ func (s *Store) DeleteShare(ctx context.Context, host ShareHost, sh domain.Share
 		if err := s.declarativeAllowsTx(ctx, tx, cur.Name); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM shares WHERE name=?`, sh.Name); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM shares WHERE id=?`, cur.ID); err != nil {
 			return err
 		}
 		// Keep backup history and repository credentials available for restores.
-		if _, err := tx.ExecContext(ctx, `UPDATE jobs SET enabled=0,updated_at=? WHERE kind='backup.restic' AND json_extract(spec_json,'$.shareId')=?`, nowUTC(), sh.ID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE jobs SET enabled=0,updated_at=? WHERE kind='backup.restic' AND json_extract(spec_json,'$.shareId')=?`, nowUTC(), cur.ID); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM jobs WHERE kind!='backup.restic' AND lower(json_extract(spec_json, '$.shareName'))=lower(?)`, sh.Name); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM jobs WHERE kind!='backup.restic' AND lower(json_extract(spec_json, '$.shareName'))=lower(?)`, cur.Name); err != nil {
 			return err
 		}
 		return s.recordShareHistoryTx(ctx, tx, cur, "delete", actorFromContext(ctx))

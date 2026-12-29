@@ -133,7 +133,7 @@ func (s *Server) registerRecoveryOps(api huma.API) {
 			if errors.Is(err, store.ErrNotFound) {
 				return nil, huma.Error404NotFound("share history entry not found")
 			}
-			if errors.Is(err, store.ErrHostHasShares) {
+			if errors.Is(err, store.ErrHostHasShares) || errors.Is(err, store.ErrDeclarative) {
 				return nil, huma.Error409Conflict(err.Error())
 			}
 			return nil, huma.Error400BadRequest(err.Error())
@@ -227,11 +227,12 @@ func (s *Server) registerRecoveryOps(api huma.API) {
 			}
 			return nil, huma.Error400BadRequest(err.Error())
 		}
+		ctx = context.WithoutCancel(ctx) // new rules must reach the sessions even if the browser is closed
 		if err := s.Auth.ApplySSORules(ctx); err != nil {
 			return nil, huma.Error500InternalServerError("config imported, but people signed in through single sign-on could not be signed out", err)
 		}
 		if s.Jobs != nil {
-			if err := s.Jobs.Reload(context.WithoutCancel(ctx)); err != nil {
+			if err := s.Jobs.Reload(ctx); err != nil {
 				s.audit(ctx, p, "config.import", "system", "error", "reload jobs: "+err.Error())
 				return nil, huma.Error500InternalServerError("config imported, but schedules could not be refreshed", err)
 			}

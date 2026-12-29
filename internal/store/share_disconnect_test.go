@@ -104,3 +104,59 @@ func TestNarrowedSharesDisconnectTheirClients(t *testing.T) {
 	res, err = st.DeleteShare(ctx, host, docs)
 	check("delete", res.Warnings, err, "papers")
 }
+
+// The path of a request can hold a letter that only folds to one of the name.
+// The share it finds is the one that is deleted.
+func TestDeleteShareFoundByAFoldedName(t *testing.T) {
+	ctx := t.Context()
+	st, _ := openGuardStore(t)
+	host := driver.NewMock()
+	book, _, err := st.SaveShare(ctx, host, domain.Share{Name: "book", Path: "/srv/media", SMB: guardShare.SMB}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	book.Name = "boo\u212a" // the Kelvin sign
+	if _, err := st.DeleteShare(ctx, host, book); err != nil {
+		t.Fatal(err)
+	}
+	if left, err := st.ListShares(ctx); err != nil || len(left) != 0 {
+		t.Errorf("still there: %+v %v", left, err)
+	}
+}
+
+type limitHost struct {
+	*driver.MockHost
+	asked, unlimited int
+}
+
+func (h *limitHost) saw(ctx context.Context) {
+	h.asked++
+	if _, ok := ctx.Deadline(); !ok {
+		h.unlimited++
+	}
+}
+
+func (h *limitHost) Status(ctx context.Context, cfg domain.SystemConfig, shares []domain.Share) (domain.HostStatus, error) {
+	h.saw(ctx)
+	return h.MockHost.Status(ctx, cfg, shares)
+}
+
+func (h *limitHost) InspectShareFolder(ctx context.Context, _ []string, _ string) (domain.ShareFolder, error) {
+	h.saw(ctx)
+	return domain.ShareFolder{FSType: "zfs", OwnDataset: true}, nil
+}
+
+// The database is locked while the host is asked, so a host that does not
+// answer must not be waited for without end.
+func TestShareChangesDoNotWaitForeverForTheHost(t *testing.T) {
+	st, _ := openGuardStore(t)
+	host := &limitHost{MockHost: driver.NewMock()}
+	sh := guardShare
+	sh.SMB.PreviousVersions = true
+	if _, _, err := st.SaveShare(t.Context(), host, sh, true); err != nil {
+		t.Fatal(err)
+	}
+	if host.asked != 2 || host.unlimited != 0 {
+		t.Errorf("asked %d times, %d of them without a time limit", host.asked, host.unlimited)
+	}
+}
