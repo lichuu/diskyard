@@ -248,6 +248,7 @@ func (s *Server) registerRecoveryOps(api huma.API) {
 		out.Body.Summary = fmt.Sprintf("Restored %d share(s), %d job(s), %d alert route(s), %d remote mount(s), %d user link(s)",
 			summary.Shares, summary.Jobs, summary.AlertRoutes, summary.RemoteMounts, summary.UserLinks)
 		out.Body.Counts = summary
+		out.Body.Warnings = summary.Warnings
 		if len(summary.RedactedSecrets) > 0 {
 			out.Body.Warnings = append(out.Body.Warnings,
 				fmt.Sprintf("%d secret(s) were not included in the bundle; re-enter any that do not already exist on this host", len(summary.RedactedSecrets)))

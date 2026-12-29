@@ -68,7 +68,7 @@ Masks and modes for new files and folders, a forced user and group and extra Sam
 
 ## Clients and changes
 
-The Overview lists the connected clients; `diskyard share clients NAME` shows who has one share open. A changed share applies to new connections; clients already connected keep the old settings until they reconnect. To apply a change at once, disconnect them with `diskyard share disconnect NAME` or `--disconnect` on `share edit`.
+The Overview lists the connected clients; `diskyard share clients NAME` shows who has one share open. A change that takes access from someone disconnects the share's SMB clients; those who still have access reconnect on their own. Other changes apply to new connections: clients already connected keep the old settings until they reconnect. To apply such a change at once, disconnect them with `diskyard share disconnect NAME` or `--disconnect` on `share edit`.
 
 ## Hand-written shares
 
