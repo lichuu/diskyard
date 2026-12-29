@@ -43,7 +43,6 @@ var (
 	verifySubsetPctRe   = regexp.MustCompile(`^([0-9]+(\.[0-9]+)?)%$`)
 	verifySubsetGroupRe = regexp.MustCompile(`^([0-9]+)/([0-9]+)$`)
 	verifySubsetSizeRe  = regexp.MustCompile(`^[1-9][0-9]*[kKmMgGtT]$`)
-	repoCredentialsRe   = regexp.MustCompile(`(://)[^/@\s]+@`)
 
 	// verifyRandIntn picks the sample file; tests replace it.
 	verifyRandIntn = func(n int) int {

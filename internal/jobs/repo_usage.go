@@ -106,7 +106,7 @@ func cleanRepoText(text string, creds domain.RepoCredentials, repo string) strin
 	if bare := domain.RepoWithoutLogin(repo); bare != domain.NormalizeRepo(repo) {
 		text = strings.ReplaceAll(text, domain.NormalizeRepo(repo), bare)
 	}
-	return redactRepo(text)
+	return domain.RedactURLUserinfo(text)
 }
 
 // afterRun records what a successful backup added and measures its

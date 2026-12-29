@@ -18,6 +18,7 @@ type toolSession struct {
 	env     []string
 	args    []string // global flags placed before the tool's subcommand
 	secrets []string
+	repo    string
 	dir     string
 }
 
@@ -30,14 +31,15 @@ func (t *toolSession) close() {
 // mask hides every credential value, and any user:pass@ in a URL, in text
 // the tool printed.
 func (t *toolSession) mask(text string) string {
-	if t != nil {
-		for _, s := range t.secrets {
-			if len(s) >= 4 {
-				text = strings.ReplaceAll(text, s, "[REDACTED]")
-			}
+	if t == nil {
+		return domain.RedactURLUserinfo(text)
+	}
+	for _, s := range t.secrets {
+		if len(s) >= 4 {
+			text = strings.ReplaceAll(text, s, "[REDACTED]")
 		}
 	}
-	return repoCredentialsRe.ReplaceAllString(text, "${1}***@")
+	return domain.HideRepoLoginIn(text, t.repo)
 }
 
 // toolAccess is how one backup tool takes its password, its repository
@@ -68,7 +70,7 @@ func newToolSession(tool, repo string, creds domain.RepoCredentials) (*toolSessi
 		return nil, err
 	}
 	access := toolAccesses[tool]
-	s := &toolSession{env: backupToolBaseEnv()}
+	s := &toolSession{env: backupToolBaseEnv(), repo: repo}
 	if creds.Password != "" {
 		s.secrets = append(s.secrets, creds.Password)
 		if access.passwordVar != "" {

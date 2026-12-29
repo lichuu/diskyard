@@ -42,11 +42,6 @@ func validReadDataSubset(v string) bool {
 	return readDataSubsetSizeRe.MatchString(v)
 }
 
-// redactRepo hides URL credentials (rest:https://user:pass@host/) in repository strings.
-func redactRepo(repo string) string {
-	return domain.RedactURLUserinfo(repo)
-}
-
 // redactAddress keeps only the server of a ping or report address: the rest
 // is often its key.
 func redactAddress(raw string) string {
@@ -182,7 +177,7 @@ func (d *backupVerifyDriver) Run(ctx context.Context, jobID string, spec json.Ra
 		for _, v := range secrets {
 			text = sanitizeSecret(text, v)
 		}
-		return redactRepo(text)
+		return domain.HideRepoLoginIn(text, repo)
 	}
 
 	defer func() {
@@ -200,7 +195,7 @@ func (d *backupVerifyDriver) Run(ctx context.Context, jobID string, spec json.Ra
 	}()
 
 	program := domain.BackupEngineName(s.Engine)
-	_, _ = fmt.Fprintf(logOut, "Running %s integrity check on %s", program, redactRepo(repo))
+	_, _ = fmt.Fprintf(logOut, "Running %s integrity check on %s", program, domain.HideRepoLogin(repo))
 	if subset != "" {
 		_, _ = fmt.Fprintf(logOut, " (read-data-subset=%s)", subset)
 	}

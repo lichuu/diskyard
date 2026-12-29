@@ -43,6 +43,8 @@ func TestPullKeyStaysWithItsServer(t *testing.T) {
 func TestRedactJobHidesAddressesHoweverTheyAreWritten(t *testing.T) {
 	for name, spec := range map[string]string{
 		"as documented":    `{"repo":"rest:https://bob:k3y@b.example/","pingUrl":"https://p.example/k3y","report":{"url":"https://r.example/k3y"}}`,
+		"@ in a password":  `{"repo":"rest:https://bob:x@k3y@b.example/"}`,
+		"/ in a password":  `{"repo":"rest:https://bob:x/k3y@b.example/"}`,
 		"other case":       `{"Repo":"rest:https://bob:k3y@b.example/","PINGURL":"https://p.example/k3y","Report":{"URL":"https://r.example/k3y"}}`,
 		"both cases":       `{"pingUrl":"https://p.example/k3y","pingurl":"https://p.example/k3y"}`,
 		"a key twice":      `{"pingUrl":"https://p.example/k3y","pingUrl":""}`,

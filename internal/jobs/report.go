@@ -125,7 +125,7 @@ func (e *Engine) sendReport(j domain.Job, status, summary string, took time.Dura
 		}
 		token = string(b)
 	}
-	if err := postReport(ctx, *r, token, status == "ok", redactRepo(summary), took); err != nil {
+	if err := postReport(ctx, *r, token, status == "ok", domain.RedactURLUserinfo(summary), took); err != nil {
 		_, _ = fmt.Fprintf(logOut, "Report not sent: %v\n", err)
 	}
 }

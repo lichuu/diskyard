@@ -58,11 +58,42 @@ func NormalizeRepo(repo string) string {
 // home folder a relative path starts in.
 func RepoWithoutLogin(repo string) string {
 	r := NormalizeRepo(repo)
-	i := strings.Index(r, "://")
-	if i < 0 {
+	head, login, host, ok := cutRepoLogin(r)
+	if !ok {
 		return r
 	}
-	head, rest := r[:i+3], r[i+3:]
+	user, _, _ := strings.Cut(login, ":")
+	if strings.HasPrefix(r, "sftp:") && user != "" {
+		return head + user + "@" + host
+	}
+	return head + host
+}
+
+// HideRepoLogin is a repository's address with *** for the user name and
+// password a URL can hold.
+func HideRepoLogin(repo string) string {
+	if head, _, host, ok := cutRepoLogin(repo); ok {
+		return head + "***@" + host
+	}
+	return repo
+}
+
+// HideRepoLoginIn hides repo's login, and that of any other address, in text.
+func HideRepoLoginIn(text, repo string) string {
+	if r := NormalizeRepo(repo); r != "" {
+		text = strings.ReplaceAll(text, r, HideRepoLogin(r))
+	}
+	return RedactURLUserinfo(text)
+}
+
+// cutRepoLogin splits a repository's URL around its login, and reports
+// whether it has one.
+func cutRepoLogin(repo string) (head, login, host string, ok bool) {
+	i := strings.Index(repo, "://")
+	if i < 0 {
+		return "", "", "", false
+	}
+	head, rest := repo[:i+3], repo[i+3:]
 	authority, _, _ := strings.Cut(rest, "/")
 	at := strings.LastIndex(authority, "@")
 	if at < 0 {
@@ -74,13 +105,9 @@ func RepoWithoutLogin(repo string) string {
 		}
 	}
 	if at < 0 {
-		return r
+		return "", "", "", false
 	}
-	user, _, _ := strings.Cut(rest[:at], ":")
-	if strings.HasPrefix(r, "sftp:") && user != "" {
-		return head + user + rest[at:]
-	}
-	return head + rest[at+1:]
+	return head, rest[:at], rest[at+1:], true
 }
 
 // RepoID names a repository where its address does not belong, as in the

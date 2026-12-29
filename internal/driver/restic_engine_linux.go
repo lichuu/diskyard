@@ -53,7 +53,7 @@ var resticAccess = toolAccess{
 		} else if m := resticSFTPShortRe.FindStringSubmatch(repo); m != nil {
 			target = m[1]
 		} else {
-			return fmt.Errorf("cannot read the SSH host of sftp repository %q", repo)
+			return fmt.Errorf("cannot read the SSH host of sftp repository %q", domain.HideRepoLogin(repo))
 		}
 		if port != "" {
 			ssh = append(ssh, "-p", port)

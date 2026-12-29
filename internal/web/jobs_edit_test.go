@@ -370,3 +370,33 @@ func TestRejectedRepoCredentialsKeepPassword(t *testing.T) {
 		t.Fatalf("rejected credentials changed the repository password: %q, %v", got, err)
 	}
 }
+
+func TestAuditHidesTheWholeRepoLogin(t *testing.T) {
+	srv, _ := newTestServer(t, false)
+	c := setupAdmin(t, srv)
+	for _, pw := range []string{"fir@SECOND", "fir/SECOND"} {
+		rec := doJSON(srv.Handler(), "PUT", "/api/v1/backups/credentials", map[string]any{
+			"tool": "restic", "repo": "rest:https://bob:" + pw + "@h.example/r", "password": "repo-password",
+		}, c, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%d %s", rec.Code, rec.Body.String())
+		}
+	}
+	entries, err := srv.Store.ListAudit(context.Background(), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, e := range entries {
+		if e.Action != "backup.credentials" {
+			continue
+		}
+		n++
+		if e.Target != "rest:https://***@h.example/r" {
+			t.Errorf("audit target %q", e.Target)
+		}
+	}
+	if n != 2 {
+		t.Errorf("%d entries", n)
+	}
+}

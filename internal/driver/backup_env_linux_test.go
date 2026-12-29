@@ -19,6 +19,19 @@ func envMap(env []string) map[string]string {
 	return m
 }
 
+func TestToolOutputHidesTheWholeLogin(t *testing.T) {
+	for _, repo := range []string{"rest:https://bob:fir@SECOND@h.example/r", "rest:https://bob:fir/SECOND@h.example/r"} {
+		sess, err := newToolSession("restic", repo, domain.RepoCredentials{Password: "repo-pw"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := sess.mask("Fatal: open " + repo + ": refused"); got != "Fatal: open rest:https://***@h.example/r: refused" {
+			t.Errorf("%q", got)
+		}
+		sess.close()
+	}
+}
+
 // Storage credentials reach restic only as its environment, and only those
 // the repository's backend takes.
 func TestToolSessionS3(t *testing.T) {

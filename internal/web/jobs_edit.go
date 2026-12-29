@@ -346,22 +346,11 @@ func (s *Server) registerJobEditOps(api huma.API) {
 		if err := jobs.SetRepoCredentials(ctx, s.Store, tool, repo, in.Body.Password, in.Body.Credentials, in.Body.Clear); err != nil {
 			return nil, jobErr(err)
 		}
-		s.audit(ctx, p, "backup.credentials", redactRepoForAudit(repo), "ok", tool)
+		s.audit(ctx, p, "backup.credentials", domain.HideRepoLogin(repo), "ok", tool)
 		v, err := s.repoCredentialsView(ctx, tool, repo, "", nil)
 		if err != nil {
 			return nil, huma.Error500InternalServerError(err.Error())
 		}
 		return &struct{ Body repoCredentialsView }{Body: v}, nil
 	})
-}
-
-// redactRepoForAudit drops user:password@ from a repository URL.
-func redactRepoForAudit(repo string) string {
-	if i := strings.Index(repo, "://"); i >= 0 {
-		rest := repo[i+3:]
-		if at := strings.Index(rest, "@"); at >= 0 && !strings.Contains(rest[:at], "/") {
-			return repo[:i+3] + "***@" + rest[at+1:]
-		}
-	}
-	return repo
 }
