@@ -330,9 +330,11 @@ func (s *Store) ListShares(ctx context.Context) ([]domain.Share, error) {
 	return listShares(ctx, s.db)
 }
 
-func listShares(ctx context.Context, db interface {
+type sqlQueryer interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}) ([]domain.Share, error) {
+}
+
+func listShares(ctx context.Context, db sqlQueryer) ([]domain.Share, error) {
 	rows, err := db.QueryContext(ctx,
 		`SELECT id, name, path, comment, smb_json, nfs_json, revision, updated_at, no_backup FROM shares ORDER BY lower(name)`)
 	if err != nil {
@@ -423,14 +425,8 @@ func (s *Store) DeleteUserLink(ctx context.Context, shareUser string) error {
 // link. The link goes first: one left behind would give the next user of that
 // name to whoever signs in with the old address.
 func (s *Store) DeleteShareUser(ctx context.Context, name string, deleteOnHost func(context.Context, string) error) error {
-	shares, err := s.ListShares(ctx)
-	if err != nil {
+	if err := shareUserUnused(ctx, s.db, name); err != nil {
 		return err
-	}
-	for _, sh := range shares {
-		if _, used := sh.SMB.Users[name]; used || sh.SMB.ForceUser == name {
-			return fmt.Errorf("%w: user is still referenced by share %s", ErrConflict, sh.Name)
-		}
 	}
 	links, err := s.ListUserLinks(ctx)
 	if err != nil {
@@ -442,15 +438,43 @@ func (s *Store) DeleteShareUser(ctx context.Context, name string, deleteOnHost f
 	// Once begun, finish even if the caller disconnects: an interrupted deletion
 	// can have removed the user already.
 	ctx = context.WithoutCancel(ctx)
-	hostCtx, cancel := context.WithTimeout(ctx, time.Minute)
-	defer cancel()
-	if err := deleteOnHost(hostCtx, name); err != nil {
+	if err := s.deleteUnusedOnHost(ctx, name, deleteOnHost); err != nil {
 		if email := links[name]; email != "" {
 			if linkErr := s.SetUserLink(ctx, name, email); linkErr != nil {
 				return fmt.Errorf("%w; its link to %s could not be put back: %v", err, email, linkErr)
 			}
 		}
 		return err
+	}
+	return nil
+}
+
+// deleteUnusedOnHost holds the writer lock while the host deletes the user, so
+// that no share saved meanwhile names it: the host refuses every change of the
+// shares as long as one names a user that is gone.
+func (s *Store) deleteUnusedOnHost(ctx context.Context, name string, deleteOnHost func(context.Context, string) error) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() // nothing is written
+	if err := shareUserUnused(ctx, tx, name); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	return deleteOnHost(ctx, name)
+}
+
+func shareUserUnused(ctx context.Context, db sqlQueryer, name string) error {
+	shares, err := listShares(ctx, db)
+	if err != nil {
+		return err
+	}
+	for _, sh := range shares {
+		if _, used := sh.SMB.Users[name]; used || sh.SMB.ForceUser == name {
+			return fmt.Errorf("%w: user is still referenced by share %s", ErrConflict, sh.Name)
+		}
 	}
 	return nil
 }

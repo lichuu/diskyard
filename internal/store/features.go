@@ -204,9 +204,7 @@ func (s *Store) ListAlertRoutes(ctx context.Context) ([]domain.AlertRoute, error
 	return out, nil
 }
 
-func listAlertRoutes(ctx context.Context, db interface {
-	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}) ([]domain.AlertRoute, error) {
+func listAlertRoutes(ctx context.Context, db sqlQueryer) ([]domain.AlertRoute, error) {
 	rows, err := db.QueryContext(ctx,
 		`SELECT id, name, kind, enabled, endpoint, min_level, config_json, updated_at,
 		    EXISTS(SELECT 1 FROM secrets WHERE name = 'alert_route:' || alert_routes.id)

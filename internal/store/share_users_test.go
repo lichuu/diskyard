@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"diskyard/internal/domain"
+	"diskyard/internal/driver"
 	"diskyard/internal/store"
 )
 
@@ -54,5 +57,40 @@ func TestDeleteShareUserTakesItsLinkAlong(t *testing.T) {
 		if !errors.Is(err, tc.want) || linkErr != nil || calls != tc.wantCalls || links[tc.user] != tc.wantLink {
 			t.Errorf("%s: %v, %d calls, link %q (%v), want %v, %d calls, link %q", tc.user, err, calls, links[tc.user], linkErr, tc.want, tc.wantCalls, tc.wantLink)
 		}
+	}
+}
+
+// A share saved while the host deletes a user cannot come to name that user:
+// the host would then refuse every later change of the shares.
+func TestNoShareNamesAUserThatIsBeingDeleted(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "db.sqlite"), filepath.Join(dir, "master.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := t.Context()
+	host := driver.NewMock()
+	saved := make(chan error, 1)
+	if err := st.DeleteShareUser(ctx, "alice", func(hostCtx context.Context, name string) error {
+		go func() {
+			_, _, err := st.SaveShare(ctx, host, domain.Share{Name: "media", Path: "/srv/media", SMB: domain.SMBConfig{Enabled: true, Access: domain.AccessPrivate, Users: map[string]string{"alice": domain.PermRW}}}, true)
+			saved <- err
+		}()
+		select {
+		case err := <-saved:
+			t.Errorf("a share was saved while its user was being deleted: %v", err)
+			saved <- err
+		case <-time.After(300 * time.Millisecond):
+		}
+		return host.DeleteUser(hostCtx, name)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-saved; err == nil || !strings.Contains(err.Error(), `share user "alice" does not exist`) {
+		t.Errorf("saving a share for a user that is gone: %v", err)
+	}
+	if _, err := st.ApplyShares(ctx, host); err != nil {
+		t.Errorf("the shares cannot be applied any more: %v", err)
 	}
 }

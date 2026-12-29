@@ -109,6 +109,12 @@ func TestDeclarativeLockRefusesChangesNamingTheFile(t *testing.T) {
 	if _, err := st.DeleteShare(ctx, host, media); !errors.Is(err, store.ErrDeclarative) {
 		t.Fatalf("delete of a managed share: err = %v", err)
 	}
+	// A new name does not get it out of the file's hands.
+	renamed := media
+	renamed.Name = "films"
+	if _, _, err := st.SaveShare(ctx, host, renamed, false); !errors.Is(err, store.ErrDeclarative) {
+		t.Fatalf("rename of a managed share: err = %v", err)
+	}
 	// Objects the file does not manage stay editable.
 	other := guardShare
 	other.Name, other.Path = "docs", "/srv/documents"
