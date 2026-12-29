@@ -458,6 +458,18 @@ func (s *Server) audit(ctx context.Context, p auth.Principal, action, target, ou
 	})
 }
 
+// share reads the share that a request names.
+func (s *Server) share(ctx context.Context, name string) (domain.Share, error) {
+	sh, err := s.Store.GetShare(ctx, name)
+	if errors.Is(err, store.ErrNotFound) {
+		return sh, huma.Error404NotFound("share not found")
+	}
+	if err != nil {
+		return sh, huma.Error500InternalServerError(err.Error())
+	}
+	return sh, nil
+}
+
 // --- OIDC HTTP Redirect Handlers ---
 
 func (s *Server) handleOIDCLogin(w http.ResponseWriter, r *http.Request) {
@@ -974,6 +986,7 @@ func (s *Server) registerShareOps(api huma.API) {
 		}
 		res, err := s.Store.DeleteShare(ctx, s.Host, domain.Share{Name: in.Name, ID: in.ID, Revision: in.Revision})
 		if err != nil {
+			s.audit(ctx, p, "share.delete", in.Name, "error", err.Error())
 			return nil, shareError(err)
 		}
 		_ = s.Jobs.SyncRecycleJobs(context.WithoutCancel(ctx))
@@ -1000,6 +1013,7 @@ func (s *Server) registerShareOps(api huma.API) {
 		}
 		res, err := s.Store.ApplyShares(ctx, s.Host)
 		if err != nil {
+			s.audit(ctx, p, "shares.apply", "", "error", err.Error())
 			return nil, shareError(err)
 		}
 		s.audit(ctx, p, "shares.apply", "", "ok", "")
@@ -1062,6 +1076,7 @@ func (s *Server) registerUserOps(api huma.API) {
 			return nil, err
 		}
 		if err := s.Host.CreateUser(ctx, in.Body.Name, in.Body.Password); err != nil {
+			s.audit(ctx, p, "user.create", in.Body.Name, "error", err.Error())
 			return nil, huma.Error400BadRequest(err.Error())
 		}
 		s.audit(ctx, p, "user.create", in.Body.Name, "ok", "")
@@ -1086,6 +1101,7 @@ func (s *Server) registerUserOps(api huma.API) {
 			return nil, err
 		}
 		if err := s.Host.SetUserPassword(ctx, in.Name, in.Body.Password); err != nil {
+			s.audit(ctx, p, "user.passwd", in.Name, "error", err.Error())
 			return nil, huma.Error400BadRequest(err.Error())
 		}
 		s.audit(ctx, p, "user.passwd", in.Name, "ok", "")
@@ -1110,6 +1126,9 @@ func (s *Server) registerUserOps(api huma.API) {
 			hostErr = s.Host.DeleteUser(ctx, name)
 			return hostErr
 		})
+		if err != nil {
+			s.audit(ctx, p, "user.delete", in.Name, "error", err.Error())
+		}
 		switch {
 		case errors.Is(err, store.ErrConflict):
 			return nil, huma.Error409Conflict(conflictText(err))
@@ -1186,6 +1205,7 @@ func (s *Server) registerFolderOps(api huma.API) {
 			return nil, huma.Error500InternalServerError(err.Error())
 		}
 		if err := s.Host.CreateFolder(ctx, cfg.ShareRoots, in.Body.Path, in.Body.Owner, in.Body.Group, in.Body.Mode); err != nil {
+			s.audit(ctx, p, "folder.create", in.Body.Path, "error", err.Error())
 			return nil, huma.Error400BadRequest(err.Error())
 		}
 		s.audit(ctx, p, "folder.create", in.Body.Path, "ok", "")
@@ -1232,6 +1252,9 @@ func (s *Server) registerFolderOps(api huma.API) {
 		}
 		rep, err := s.Host.SetFolderPerms(ctx, cfg.ShareRoots, in.Body)
 		if err != nil {
+			if !in.Body.DryRun {
+				s.audit(ctx, p, "folder.perms", in.Body.Path, "error", err.Error())
+			}
 			return nil, huma.Error400BadRequest(err.Error())
 		}
 		if !in.Body.DryRun {

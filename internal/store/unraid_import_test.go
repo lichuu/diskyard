@@ -239,6 +239,24 @@ func TestImportUnraidSharesKeepsOwnership(t *testing.T) {
 		}
 	})
 
+	t.Run("a failed import names the accounts it leaves", func(t *testing.T) {
+		st, _ := openGuardStore(t)
+		host := driver.NewMock()
+		root := unraidFixtureRoot(t, st, host)
+		req := domain.ImportUnraidRequest{Dir: dir, Root: root, Names: []string{"films"}}
+		if _, err := st.ImportUnraidShares(ctx, host, req); err != nil {
+			t.Fatal(err)
+		}
+		req.KeepOwnership, req.CreateOwner, req.PasswordsFile = true, true, filepath.Join(dir, "smbpasswd")
+		res, err := st.ImportUnraidShares(ctx, host, req)
+		if err == nil || !strings.Contains(err.Error(), "already exists (no share was imported, but the account unraid-nobody and the share users ann, sam had been created before and stay)") {
+			t.Errorf("err = %v", err)
+		}
+		if res.CreatedOwner != "unraid-nobody" || !slices.Equal(res.Created, []string{"ann", "sam"}) || len(res.Imported) != 0 {
+			t.Errorf("result = %+v", res)
+		}
+	})
+
 	t.Run("an account with ID 99 is used", func(t *testing.T) {
 		st, _ := openGuardStore(t)
 		host := driver.NewMock()
