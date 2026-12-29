@@ -251,7 +251,10 @@ func main() {
 				return err
 			}
 			defer st.Close()
-			cfg, _ := st.GetConfig(cmd.Context())
+			cfg, err := st.GetConfig(cmd.Context())
+			if err != nil {
+				return err
+			}
 			if err := host.SetupSambaInclude(cmd.Context(), cfg); err != nil {
 				return err
 			}
@@ -269,8 +272,14 @@ func main() {
 				return err
 			}
 			defer st.Close()
-			cfg, _ := st.GetConfig(cmd.Context())
-			shares, _ := st.ListShares(cmd.Context())
+			cfg, err := st.GetConfig(cmd.Context())
+			if err != nil {
+				return err
+			}
+			shares, err := st.ListShares(cmd.Context())
+			if err != nil {
+				return err
+			}
 			hs, err := host.Status(cmd.Context(), cfg, shares)
 			if err != nil {
 				return err

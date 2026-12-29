@@ -231,7 +231,10 @@ func (s *Server) baseTools() []toolDef {
 				if err != nil {
 					return nil, err
 				}
-				links, _ := s.Store.ListUserLinks(ctx)
+				links, err := s.Store.ListUserLinks(ctx)
+				if err != nil {
+					return nil, err
+				}
 				for i := range users {
 					users[i].LinkedEmail = links[users[i].Name]
 				}
@@ -274,19 +277,9 @@ func (s *Server) baseTools() []toolDef {
 				if err := json.Unmarshal(args, &p); err != nil {
 					return nil, err
 				}
-				shares, err := s.Store.ListShares(ctx)
-				if err != nil {
+				if err := s.Store.DeleteShareUser(ctx, p.Name, func() error { return s.Host.DeleteUser(ctx, p.Name) }); err != nil {
 					return nil, err
 				}
-				for _, sh := range shares {
-					if _, used := sh.SMB.Users[p.Name]; used || sh.SMB.ForceUser == p.Name {
-						return nil, fmt.Errorf("user %q is still referenced by share %q", p.Name, sh.Name)
-					}
-				}
-				if err := s.Host.DeleteUser(ctx, p.Name); err != nil {
-					return nil, err
-				}
-				_ = s.Store.DeleteUserLink(ctx, p.Name)
 				return map[string]bool{"ok": true}, nil
 			},
 		},

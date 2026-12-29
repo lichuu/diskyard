@@ -28,6 +28,10 @@ func TestUnreadableDatabaseIsNotAMissingAccount(t *testing.T) {
 	}
 	defer db.Close()
 
+	if err := srv.Store.SetUserLink(t.Context(), "alice", "alice@example.com"); err != nil {
+		t.Fatal(err)
+	}
+
 	login := map[string]string{"password": "admin-password-123"}
 	own := map[string]string{"currentPassword": "admin-password-123", "password": "another-password-1"}
 	type call struct {
@@ -72,6 +76,36 @@ func TestUnreadableDatabaseIsNotAMissingAccount(t *testing.T) {
 		{"job runs", `ALTER TABLE job_runs RENAME TO away`, `ALTER TABLE away RENAME TO job_runs`, []call{
 			{"GET", "/api/v1/jobs/runs/x/log", nil, cookie, "", 500, ""},
 		}},
+		{"jobs", `ALTER TABLE jobs RENAME TO away`, `ALTER TABLE away RENAME TO jobs`, []call{
+			{"GET", "/api/v1/status", nil, cookie, "", 500, "jobs"},
+		}},
+		{"runs", `ALTER TABLE job_runs RENAME TO away`, `ALTER TABLE away RENAME TO job_runs`, []call{
+			{"GET", "/api/v1/jobs", nil, cookie, "", 500, "job_runs"},
+		}},
+		{"settings", `UPDATE config SET value_json = '{' || value_json; INSERT INTO config(key, value_json, updated_at) VALUES('alert_settings', '{', ''), ('system', '{', '') ON CONFLICT DO NOTHING`,
+			`UPDATE config SET value_json = substr(value_json, 2) WHERE value_json != '{'; DELETE FROM config WHERE value_json = '{'`, []call{
+				{"GET", "/api/v1/alerts", nil, cookie, "", 500, "decode alert settings"},
+				{"GET", "/api/v1/folders", nil, cookie, "", 500, "decode system config"},
+				{"POST", "/api/v1/folders", map[string]string{"path": "/srv/nas/new"}, cookie, "", 500, "decode system config"},
+				{"GET", "/api/v1/folders/perms?path=/srv/nas", nil, cookie, "", 500, "decode system config"},
+				{"PUT", "/api/v1/folders/perms", map[string]any{"path": "/srv/nas", "recursive": false, "dryRun": true}, cookie, "", 500, "decode system config"},
+				{"GET", "/api/v1/shares/import/preview", nil, cookie, "", 500, "decode system config"},
+				{"POST", "/api/v1/config/import", map[string]any{}, cookie, "", 500, "decode system config"},
+				{"POST", "/api/v1/shares/x/history/1/rollback", nil, cookie, "", 500, "decode system config"},
+			}},
+		{"shares", `ALTER TABLE shares RENAME TO away`, `ALTER TABLE away RENAME TO shares`, []call{
+			{"DELETE", "/api/v1/users/alice", nil, cookie, "", 500, "shares"},
+			{"GET", "/api/v1/shares/import/preview", nil, cookie, "", 500, "shares"},
+			{"GET", "/api/v1/users", nil, cookie, "", 200, `"alice"`},
+		}},
+		{"links", `ALTER TABLE user_links RENAME TO away`, `ALTER TABLE away RENAME TO user_links`, []call{
+			{"DELETE", "/api/v1/users/alice", nil, cookie, "", 500, "user_links"},
+			{"GET", "/api/v1/users", nil, cookie, "", 500, "user_links"},
+		}},
+		{"writing links", `CREATE TRIGGER full_disk BEFORE DELETE ON user_links BEGIN SELECT RAISE(ABORT, 'no space'); END`, `DROP TRIGGER full_disk`, []call{
+			{"DELETE", "/api/v1/users/alice", nil, cookie, "", 500, "no space"},
+			{"GET", "/api/v1/users", nil, cookie, "", 200, `"linkedEmail":"alice@example.com"`},
+		}},
 		{"writing accounts", `CREATE TRIGGER full_disk BEFORE UPDATE ON accounts BEGIN SELECT RAISE(ABORT, 'no space'); END;
 			CREATE TRIGGER full_disk2 BEFORE DELETE ON accounts BEGIN SELECT RAISE(ABORT, 'no space'); END;
 			CREATE TRIGGER full_disk3 BEFORE INSERT ON accounts BEGIN SELECT RAISE(ABORT, 'no space'); END`,
@@ -85,6 +119,12 @@ func TestUnreadableDatabaseIsNotAMissingAccount(t *testing.T) {
 		{"nothing", `SELECT 1`, `SELECT 1`, []call{
 			{"GET", "/api/v1/session", nil, cookie, "", 200, `"authenticated":true`},
 			{"GET", "/api/v1/jobs/runs/x/log", nil, cookie, "", 404, "run not found"},
+			{"GET", "/api/v1/status", nil, cookie, "", 200, ""},
+			{"GET", "/api/v1/jobs", nil, cookie, "", 200, ""},
+			{"GET", "/api/v1/alerts", nil, cookie, "", 200, ""},
+			{"GET", "/api/v1/folders", nil, cookie, "", 200, ""},
+			{"DELETE", "/api/v1/users/nobody", nil, cookie, "", 400, "not found"},
+			{"DELETE", "/api/v1/users/alice", nil, cookie, "", 200, ""},
 			{"POST", "/api/v1/accounts", map[string]string{"name": "Not A Name", "role": "viewer", "password": "eve-password-1"}, cookie, "", 400, "account name must be"},
 			{"POST", "/api/v1/accounts", map[string]string{"name": "bob", "role": "viewer", "password": "bob-password-1"}, cookie, "", 409, "already exists"},
 			{"PUT", "/api/v1/accounts/nobody", map[string]string{"role": "admin"}, cookie, "", 404, "account not found"},

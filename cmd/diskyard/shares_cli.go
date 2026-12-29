@@ -1300,14 +1300,17 @@ func runDoctorLocal(ctx context.Context, dbPath, sockPath string) DoctorReport {
 			Message: fmt.Sprintf("failed to open SQLite database %s: %v", dbPath, err),
 		})
 	} else {
-		cfg, _ = st.GetConfig(ctx)
-		shares, _ = st.ListShares(ctx)
+		cfg, err = st.GetConfig(ctx)
+		if err == nil {
+			shares, err = st.ListShares(ctx)
+		}
 		_ = st.Close()
-		report.Checks = append(report.Checks, DoctorCheck{
-			Name:    "db",
-			Status:  "ok",
-			Message: fmt.Sprintf("SQLite OK (%s, %d shares)", dbPath, len(shares)),
-		})
+		check := DoctorCheck{Name: "db", Status: "ok", Message: fmt.Sprintf("SQLite OK (%s, %d shares)", dbPath, len(shares))}
+		if err != nil {
+			report.Healthy = false
+			check.Status, check.Message = "fail", fmt.Sprintf("cannot read SQLite database %s: %v", dbPath, err)
+		}
+		report.Checks = append(report.Checks, check)
 	}
 
 	// 2. Privileged agent socket check

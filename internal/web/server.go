@@ -713,7 +713,10 @@ func (s *Server) registerStatusAndConfigOps(api huma.API) {
 			return nil, huma.Error502BadGateway("host agent error: " + err.Error())
 		}
 		users, _ := s.Host.ListUsers(ctx)
-		jobsList, _ := s.Store.ListJobs(ctx)
+		jobsList, err := s.Store.ListJobs(ctx)
+		if err != nil {
+			return nil, huma.Error500InternalServerError(err.Error())
+		}
 		stor, _ := s.Host.InspectStorage(ctx)
 		out := &OverviewOut{}
 		out.Body.Host = hostSt
@@ -802,7 +805,10 @@ func (s *Server) registerStatusAndConfigOps(api huma.API) {
 		}
 		s.audit(ctx, p, "config.update", "system", "ok", "")
 		s.Events.Publish("config")
-		updated, _ := s.Store.GetConfig(ctx)
+		updated, err := s.Store.GetConfig(ctx)
+		if err != nil {
+			return nil, huma.Error500InternalServerError(err.Error())
+		}
 		return &struct{ Body domain.SystemConfig }{Body: updated}, nil
 	})
 }
@@ -1021,7 +1027,10 @@ func (s *Server) registerUserOps(api huma.API) {
 		if err != nil {
 			return nil, huma.Error502BadGateway(err.Error())
 		}
-		links, _ := s.Store.ListUserLinks(ctx)
+		links, err := s.Store.ListUserLinks(ctx)
+		if err != nil {
+			return nil, huma.Error500InternalServerError(err.Error())
+		}
 		for i := range users {
 			users[i].LinkedEmail = links[users[i].Name]
 		}
@@ -1094,16 +1103,19 @@ func (s *Server) registerUserOps(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
-		shares, _ := s.Store.ListShares(ctx)
-		for _, sh := range shares {
-			if _, used := sh.SMB.Users[in.Name]; used || sh.SMB.ForceUser == in.Name {
-				return nil, huma.Error409Conflict("user is still referenced by share " + sh.Name)
-			}
-		}
-		if err := s.Host.DeleteUser(ctx, in.Name); err != nil {
+		var hostErr error
+		err = s.Store.DeleteShareUser(ctx, in.Name, func() error {
+			hostErr = s.Host.DeleteUser(ctx, in.Name)
+			return hostErr
+		})
+		switch {
+		case errors.Is(err, store.ErrConflict):
+			return nil, huma.Error409Conflict(conflictText(err))
+		case hostErr != nil:
 			return nil, huma.Error400BadRequest(err.Error())
+		case err != nil:
+			return nil, huma.Error500InternalServerError(err.Error())
 		}
-		_ = s.Store.DeleteUserLink(ctx, in.Name)
 		s.audit(ctx, p, "user.delete", in.Name, "ok", "")
 		s.Events.Publish("users")
 		return &struct{ Body map[string]bool }{Body: map[string]bool{"ok": true}}, nil
@@ -1130,7 +1142,10 @@ func (s *Server) registerFolderOps(api huma.API) {
 		if _, err := requireScope(ctx, "read"); err != nil {
 			return nil, err
 		}
-		cfg, _ := s.Store.GetConfig(ctx)
+		cfg, err := s.Store.GetConfig(ctx)
+		if err != nil {
+			return nil, huma.Error500InternalServerError(err.Error())
+		}
 		list, err := s.Host.ListFolders(ctx, cfg.ShareRoots, in.Path)
 		if err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
@@ -1164,7 +1179,10 @@ func (s *Server) registerFolderOps(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
-		cfg, _ := s.Store.GetConfig(ctx)
+		cfg, err := s.Store.GetConfig(ctx)
+		if err != nil {
+			return nil, huma.Error500InternalServerError(err.Error())
+		}
 		if err := s.Host.CreateFolder(ctx, cfg.ShareRoots, in.Body.Path, in.Body.Owner, in.Body.Group, in.Body.Mode); err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
@@ -1184,7 +1202,10 @@ func (s *Server) registerFolderOps(api huma.API) {
 		if _, err := requireScope(ctx, "read"); err != nil {
 			return nil, err
 		}
-		cfg, _ := s.Store.GetConfig(ctx)
+		cfg, err := s.Store.GetConfig(ctx)
+		if err != nil {
+			return nil, huma.Error500InternalServerError(err.Error())
+		}
 		fp, err := s.Host.GetFolderPerms(ctx, cfg.ShareRoots, in.Path)
 		if err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
@@ -1203,7 +1224,10 @@ func (s *Server) registerFolderOps(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
-		cfg, _ := s.Store.GetConfig(ctx)
+		cfg, err := s.Store.GetConfig(ctx)
+		if err != nil {
+			return nil, huma.Error500InternalServerError(err.Error())
+		}
 		rep, err := s.Host.SetFolderPerms(ctx, cfg.ShareRoots, in.Body)
 		if err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
@@ -1343,7 +1367,10 @@ func (s *Server) registerJobOps(api huma.API) {
 		if !p.Can("jobs:run") {
 			jlist = jobs.RedactJobs(jlist)
 		}
-		runs, _ := s.Store.ListJobRuns(ctx, "", 30)
+		runs, err := s.Store.ListJobRuns(ctx, "", 30)
+		if err != nil {
+			return nil, huma.Error500InternalServerError(err.Error())
+		}
 		out := &struct {
 			Body struct {
 				Jobs []domain.Job    `json:"jobs"`

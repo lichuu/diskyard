@@ -685,3 +685,29 @@ func TestCompatShareMutationsRunLocallyWithoutAPIFlags(t *testing.T) {
 		t.Fatalf("share not deleted")
 	}
 }
+
+func TestDoctorNamesADatabaseItCannotRead(t *testing.T) {
+	tmp := t.TempDir()
+	path := filepath.Join(tmp, "db.sqlite")
+	st, err := store.Open(path, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	report := runDoctorLocal(t.Context(), path, filepath.Join(tmp, "missing.sock"))
+	if c := report.Checks[0]; c.Name != "db" || c.Status != "ok" {
+		t.Errorf("sound database: %+v", c)
+	}
+	db, err := store.OpenRawForTest(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO config(key, value_json, updated_at) VALUES('system', '{', '') ON CONFLICT(key) DO UPDATE SET value_json = '{'`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	report = runDoctorLocal(t.Context(), path, filepath.Join(tmp, "missing.sock"))
+	if c := report.Checks[0]; report.Healthy || c.Name != "db" || c.Status != "fail" || !strings.Contains(c.Message, "decode system config") {
+		t.Errorf("damaged settings: %+v", c)
+	}
+}

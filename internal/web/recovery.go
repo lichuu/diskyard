@@ -122,7 +122,9 @@ func (s *Server) registerRecoveryOps(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
-		if curCfg, err := s.Store.GetConfig(ctx); err == nil && curCfg.Declarative {
+		if curCfg, err := s.Store.GetConfig(ctx); err != nil {
+			return nil, huma.Error500InternalServerError(err.Error())
+		} else if curCfg.Declarative {
 			return nil, huma.Error409Conflict("server is running in --declarative mode")
 		}
 		saved, res, err := s.Store.RollbackShare(ctx, s.Host, in.Name, in.ID, p.Actor)
@@ -191,7 +193,9 @@ func (s *Server) registerRecoveryOps(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
-		if curCfg, err := s.Store.GetConfig(ctx); err == nil && curCfg.Declarative {
+		if curCfg, err := s.Store.GetConfig(ctx); err != nil {
+			return nil, huma.Error500InternalServerError(err.Error())
+		} else if curCfg.Declarative {
 			return nil, huma.Error409Conflict("server is running in --declarative mode")
 		}
 		var bundle store.ConfigBundle
