@@ -83,28 +83,14 @@ func (s *Store) RecordSSOSignIn(ctx context.Context, issuer, subject, actor, rol
 	return tx.Commit()
 }
 
-// revokeSSOActor ends everything actor holds through single sign-on: sessions
-// except keep, connected assistants with their tokens and unredeemed codes,
-// and browsers that get alerts.
+// revokeSSOActor ends everything actor holds through single sign-on, also the
+// browsers that get alerts.
 func revokeSSOActor(ctx context.Context, tx *sql.Tx, actor string, keep []byte) error {
-	if keep == nil {
-		keep = []byte{}
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE actor = ? AND auth_method = 'oidc' AND token_hash != ?`, actor, keep); err != nil {
+	if err := revokeActor(ctx, tx, actor, "oidc", keep); err != nil {
 		return err
 	}
-	for _, q := range []string{
-		`DELETE FROM api_keys WHERE grant_id IN (SELECT id FROM oauth_grants WHERE actor = ?)`,
-		`DELETE FROM oauth_retired_refresh WHERE grant_id IN (SELECT id FROM oauth_grants WHERE actor = ?)`,
-		`DELETE FROM oauth_grants WHERE actor = ?`,
-		`DELETE FROM oauth_codes WHERE actor = ?`,
-		`DELETE FROM push_subscriptions WHERE actor = ?`,
-	} {
-		if _, err := tx.ExecContext(ctx, q, actor); err != nil {
-			return err
-		}
-	}
-	return nil
+	_, err := tx.ExecContext(ctx, `DELETE FROM push_subscriptions WHERE actor = ?`, actor)
+	return err
 }
 
 const ssoUserSelect = `SELECT u.id, u.actor, u.role, u.first_sign_in, u.last_sign_in, u.blocked_at,

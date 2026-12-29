@@ -167,77 +167,140 @@ func (s *Store) CreateFirstAdmin(ctx context.Context, name, hash string) error {
 }
 
 // UpsertAccountPassword sets an account's password, creating it with role
-// when it does not exist (the CLI's passwd for the first admin).
-func (s *Store) UpsertAccountPassword(ctx context.Context, name, role, hash string) error {
+// when it does not exist (the CLI's passwd for the first admin). What it held
+// is revoked, except the session keep.
+func (s *Store) UpsertAccountPassword(ctx context.Context, name, role, hash string, keep []byte) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
 	now := nowUTC()
-	_, err := s.db.ExecContext(ctx,
+	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO accounts(name, role, password_hash, created_at, updated_at) VALUES(?, ?, ?, ?, ?)
 		 ON CONFLICT(name) DO UPDATE SET password_hash = excluded.password_hash, updated_at = excluded.updated_at`,
-		name, role, hash, now, now)
-	return err
+		name, role, hash, now, now); err != nil {
+		return err
+	}
+	if err := revokeActor(ctx, tx, name, "password", keep); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
-// SetAccountPassword replaces an existing account's password hash.
-func (s *Store) SetAccountPassword(ctx context.Context, name, hash string) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE accounts SET password_hash = ?, updated_at = ? WHERE name = ?`, hash, nowUTC(), name)
+// SetAccountPassword replaces an existing account's password hash and revokes
+// what it held, except the session keep.
+func (s *Store) SetAccountPassword(ctx context.Context, name, hash string, keep []byte) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx, `UPDATE accounts SET password_hash = ?, updated_at = ? WHERE name = ?`, hash, nowUTC(), name)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	if err := revokeActor(ctx, tx, name, "password", keep); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
-// SetAccountRole changes a role. keepAdmin refuses demoting the last admin.
+// SetAccountRole changes a role and drops assistant codes approved under the
+// old one. keepAdmin refuses demoting the last admin.
 func (s *Store) SetAccountRole(ctx context.Context, name, role string, keepAdmin bool) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
 	q := `UPDATE accounts SET role = ?, updated_at = ? WHERE name = ?`
 	if keepAdmin && role != domain.RoleAdmin {
 		q += ` AND (role != 'admin' OR (SELECT COUNT(*) FROM accounts WHERE role = 'admin') > 1)`
 	}
-	res, err := s.db.ExecContext(ctx, q, role, nowUTC(), name)
+	res, err := tx.ExecContext(ctx, q, role, nowUTC(), name)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		if _, err := s.GetAccount(ctx, name); err != nil {
-			return err
-		}
-		return ErrLastAdmin
+		return missingOrLastAdmin(ctx, tx, name)
 	}
-	return nil
+	if _, err := tx.ExecContext(ctx, `DELETE FROM oauth_codes WHERE actor = ?`, name); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
-// DeleteAccount removes an account. keepAdmin refuses removing the last
-// admin.
+// missingOrLastAdmin tells why a change that keeps the last admin did not
+// apply to name.
+func missingOrLastAdmin(ctx context.Context, tx *sql.Tx, name string) error {
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM accounts WHERE name = ?`, name).Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return ErrLastAdmin
+}
+
+// DeleteAccount removes an account with its sessions, its assistants and the
+// browsers that get alerts for it. keepAdmin refuses removing the last admin.
 func (s *Store) DeleteAccount(ctx context.Context, name string, keepAdmin bool) error {
+	if err := s.ensurePushSchema(ctx); err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
 	q := `DELETE FROM accounts WHERE name = ?`
 	if keepAdmin {
 		q += ` AND (role != 'admin' OR (SELECT COUNT(*) FROM accounts WHERE role = 'admin') > 1)`
 	}
-	res, err := s.db.ExecContext(ctx, q, name)
+	res, err := tx.ExecContext(ctx, q, name)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		if _, err := s.GetAccount(ctx, name); err != nil {
-			return err
-		}
-		return ErrLastAdmin
+		return missingOrLastAdmin(ctx, tx, name)
 	}
-	return nil
+	if err := revokeActor(ctx, tx, name, "password", nil); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM push_subscriptions WHERE actor = ?`, name); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // --- Session revocation ---
 
-// DeleteSessions removes the sessions of actor signed in with method,
-// except the one whose token hash is keep (nil keeps none).
-func (s *Store) DeleteSessions(ctx context.Context, actor, method string, keep []byte) error {
+// revokeActor ends what actor holds: the sessions signed in with method,
+// except keep, and connected assistants with their tokens and unredeemed
+// codes.
+func revokeActor(ctx context.Context, tx *sql.Tx, actor, method string, keep []byte) error {
 	if keep == nil {
 		keep = []byte{}
 	}
-	_, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE actor = ? AND auth_method = ? AND token_hash != ?`, actor, method, keep)
-	return err
+	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE actor = ? AND auth_method = ? AND token_hash != ?`, actor, method, keep); err != nil {
+		return err
+	}
+	for _, q := range []string{
+		`DELETE FROM api_keys WHERE grant_id IN (SELECT id FROM oauth_grants WHERE actor = ?)`,
+		`DELETE FROM oauth_retired_refresh WHERE grant_id IN (SELECT id FROM oauth_grants WHERE actor = ?)`,
+		`DELETE FROM oauth_grants WHERE actor = ?`,
+		`DELETE FROM oauth_codes WHERE actor = ?`,
+	} {
+		if _, err := tx.ExecContext(ctx, q, actor); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // DeleteSessionsByMethod removes every session signed in with method.
@@ -353,28 +416,6 @@ func (s *Store) DeleteOAuthGrant(ctx context.Context, id string) error {
 		return ErrNotFound
 	}
 	return nil
-}
-
-// DeleteOAuthGrantsByActor revokes every assistant an account approved.
-func (s *Store) DeleteOAuthGrantsByActor(ctx context.Context, actor string) (int, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id FROM oauth_grants WHERE actor = ?`, actor)
-	if err != nil {
-		return 0, err
-	}
-	var ids []string
-	for rows.Next() {
-		var id string
-		if rows.Scan(&id) == nil {
-			ids = append(ids, id)
-		}
-	}
-	rows.Close()
-	for _, id := range ids {
-		if err := s.DeleteOAuthGrant(ctx, id); err != nil && !errors.Is(err, ErrNotFound) {
-			return 0, err
-		}
-	}
-	return len(ids), nil
 }
 
 // RotateOAuthRefresh exchanges a refresh token (by hash) for a new one. A

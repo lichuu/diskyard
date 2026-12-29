@@ -180,14 +180,9 @@ func (m *Manager) SetAccountPassword(ctx context.Context, name, password string,
 		return err
 	}
 	if create {
-		err = m.Store.UpsertAccountPassword(ctx, name, domain.RoleAdmin, hash)
-	} else {
-		err = m.Store.SetAccountPassword(ctx, name, hash)
+		return m.Store.UpsertAccountPassword(ctx, name, domain.RoleAdmin, hash, keep)
 	}
-	if err != nil {
-		return err
-	}
-	return m.RevokeAccount(ctx, name, keep)
+	return m.Store.SetAccountPassword(ctx, name, hash, keep)
 }
 
 // ChangeOwnPassword lets a signed-in account change its password after
@@ -209,20 +204,7 @@ func (m *Manager) ChangeOwnPassword(ctx context.Context, clientIP, name, current
 	if err != nil {
 		return err
 	}
-	if err := m.Store.SetAccountPassword(ctx, name, hash); err != nil {
-		return err
-	}
-	return m.RevokeAccount(ctx, name, keep)
-}
-
-// RevokeAccount signs name out of every password session except keep and
-// disconnects the assistants it approved.
-func (m *Manager) RevokeAccount(ctx context.Context, name string, keep []byte) error {
-	if err := m.Store.DeleteSessions(ctx, name, "password", keep); err != nil {
-		return err
-	}
-	_, err := m.Store.DeleteOAuthGrantsByActor(ctx, name)
-	return err
+	return m.Store.SetAccountPassword(ctx, name, hash, keep)
 }
 
 // CreateAccount adds a local admin or viewer.
@@ -348,10 +330,7 @@ func (m *Manager) actorRole(ctx context.Context, actor string) (string, error) {
 
 // DeleteAccount removes a local account, its sessions and its assistants.
 func (m *Manager) DeleteAccount(ctx context.Context, name string) error {
-	if err := m.Store.DeleteAccount(ctx, name, m.keepAdmin(ctx)); err != nil {
-		return err
-	}
-	return m.RevokeAccount(ctx, name, nil)
+	return m.Store.DeleteAccount(ctx, name, m.keepAdmin(ctx))
 }
 
 func (m *Manager) verify(hash, password string) bool {
