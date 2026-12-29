@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -135,7 +137,7 @@ var ntHashRe = regexp.MustCompile(`^[0-9A-Fa-f]{32}$`)
 // Read reads an Unraid config folder: ident.cfg, passwd, smbpasswd and
 // shares/*.cfg. Missing files are tolerated; the folder itself must exist.
 func Read(dir string) (Config, error) {
-	root, err := os.OpenRoot(dir)
+	root, err := openFolder(dir)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return Config{}, fmt.Errorf("the Unraid config folder %s does not exist", dir)
@@ -167,7 +169,7 @@ func Read(dir string) (Config, error) {
 	if err != nil {
 		note("smbpasswd could not be read: %v", err)
 	}
-	for name := range hashes {
+	for _, name := range slices.Sorted(maps.Keys(hashes)) {
 		if !allNames[name] {
 			note("smbpasswd has a password for %s, which passwd does not list; it is not imported", name)
 		}
@@ -222,6 +224,14 @@ func Read(dir string) (Config, error) {
 // maxFileSize is far above any file Unraid keeps in its config folder.
 const maxFileSize = 1 << 20
 
+// openFolder is os.OpenRoot, which waits for a writer when dir is a named pipe.
+func openFolder(dir string) (*os.Root, error) {
+	if fi, err := os.Stat(dir); err == nil && !fi.IsDir() {
+		return nil, &fs.PathError{Op: "open", Path: dir, Err: syscall.ENOTDIR}
+	}
+	return os.OpenRoot(dir)
+}
+
 // readFile reads one regular file of a config folder. The agent reads the
 // folder as root, and others may be able to write to it, so a link that
 // leaves the folder, a device, a pipe or an oversized file is refused.
@@ -251,7 +261,7 @@ func readFile(root *os.Root, name string) ([]byte, error) {
 
 // ReadSMBPasswd reads an smbpasswd file, refusing what readFile refuses.
 func ReadSMBPasswd(file string) ([]SMBPasswdEntry, error) {
-	root, err := os.OpenRoot(filepath.Dir(file))
+	root, err := openFolder(filepath.Dir(file))
 	if err != nil {
 		return nil, err
 	}
