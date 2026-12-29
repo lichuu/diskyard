@@ -173,3 +173,38 @@ func TestLiveConnectionSaysWhatTheNewestEventIs(t *testing.T) {
 		t.Fatal("a restarted server gives the same ids again")
 	}
 }
+
+// Other open pages list the snapshots again when one is made and when one is deleted.
+func TestSnapshotChangesAreLiveEvents(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "db.sqlite"), filepath.Join(dir, "master.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	if _, err := st.UpsertShareDirect(t.Context(), domain.Share{Name: "media", Path: "/srv/media", SMB: domain.SMBConfig{Enabled: true, Access: domain.AccessPublic}}); err != nil {
+		t.Fatal(err)
+	}
+	host, events, authMgr := driver.NewMock(), NewEventBroker(), auth.NewManager(st)
+	_, key, err := authMgr.CreateAPIKey(t.Context(), "all", []string{"admin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewServer(st, host, authMgr, jobs.NewEngine(st, host, events.Publish), alerts.NewEngine(st, host, events.Publish), metrics.NewCollector(st, host, true), events, "test", "mock", false).Handler()
+	var topics []string
+	events.onPublish(func(topic string) { topics = append(topics, topic) })
+	for _, r := range []struct{ method, path, body string }{
+		{http.MethodPost, "/api/v1/shares/media/snapshots", `{"snapName":"one"}`},
+		{http.MethodDelete, "/api/v1/shares/media/snapshots/one", ""},
+	} {
+		topics = nil
+		req := httptest.NewRequest(r.method, r.path, strings.NewReader(r.body))
+		req.Header.Set("Authorization", "Bearer "+key)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || len(topics) != 1 || topics[0] != "jobs" {
+			t.Errorf("%s %s: %d %s, events %q", r.method, r.path, rec.Code, rec.Body, topics)
+		}
+	}
+}

@@ -133,6 +133,7 @@ func (s *Server) registerFeatureOps(api huma.API) {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
 		s.audit(ctx, p, "snapshot.delete", sh.Name+"@"+in.Snap, "ok", "")
+		s.Events.Publish("jobs")
 		return &struct{ Body map[string]bool }{Body: map[string]bool{"ok": true}}, nil
 	})
 
