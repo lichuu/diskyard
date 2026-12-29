@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -93,6 +94,7 @@ func (s *Store) changeShares(ctx context.Context, host ShareHost, change func(*s
 		}
 		return empty, err
 	}
+	result.Warnings = append(result.Warnings, disconnectNarrowed(ctx, host, before, next)...)
 	return result, nil
 }
 
@@ -163,7 +165,6 @@ func setPreviousVersionsBackend(ctx context.Context, host ShareHost, roots []str
 
 func (s *Store) SaveShare(ctx context.Context, host ShareHost, sh domain.Share, create bool) (domain.Share, domain.ApplyResult, error) {
 	warn := sh.SMB.Enabled && sh.SMB.TimeMachine
-	var before *domain.Share
 	res, err := s.changeShares(ctx, host, func(tx *sql.Tx, cfg domain.SystemConfig, shares []domain.Share) error {
 		if err := setPreviousVersionsBackend(ctx, host, cfg.ShareRoots, &sh); err != nil {
 			return err
@@ -182,7 +183,6 @@ func (s *Store) SaveShare(ctx context.Context, host ShareHost, sh domain.Share, 
 				}
 			}
 			warn = warn && !cur.SMB.TimeMachine
-			before = &cur
 		}
 		if err := s.declarativeAllowsTx(ctx, tx, sh.Name); err != nil {
 			return err
@@ -202,24 +202,30 @@ func (s *Store) SaveShare(ctx context.Context, host ShareHost, sh domain.Share, 
 	if warn {
 		res.Warnings = append(res.Warnings, "Time Machine enabled: restart smbd/avahi-daemon so Macs discover this share.")
 	}
-	if before != nil && domain.SMBAccessNarrowed(*before, sh) {
-		res.Warnings = append(res.Warnings, disconnectAfterChange(ctx, host, before.Name))
-	}
 	return sh, res, nil
 }
 
-// disconnectAfterChange closes the SMB connections to a share whose access
+// disconnectNarrowed closes the SMB connections to every share whose access
 // was narrowed or that is gone: Samba applies share settings only when a
 // client connects, so someone taken off a share would otherwise keep their
 // old access until they disconnect. People who still have access reconnect
-// on their own.
-func disconnectAfterChange(ctx context.Context, host ShareHost, name string) string {
-	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+// on their own. Clients are connected to a name, so shares are matched by it.
+func disconnectNarrowed(ctx context.Context, host ShareHost, before, after []domain.Share) []string {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	if err := host.DisconnectShareClients(dctx, name); err != nil {
-		return fmt.Sprintf("Clients connected to %q keep their old access until they reconnect: disconnecting them failed: %v", name, err)
+	var done []string
+	for _, old := range before {
+		i := slices.IndexFunc(after, func(sh domain.Share) bool { return strings.EqualFold(sh.Name, old.Name) })
+		if !old.SMB.Enabled || i >= 0 && !domain.SMBAccessNarrowed(old, after[i]) {
+			continue
+		}
+		if err := host.DisconnectShareClients(ctx, old.Name); err != nil {
+			done = append(done, fmt.Sprintf("Clients connected to %q keep their old access until they reconnect: disconnecting them failed: %v", old.Name, err))
+			continue
+		}
+		done = append(done, fmt.Sprintf("Disconnected SMB clients of %q so the narrower access applies now; people who still have access reconnect on their own.", old.Name))
 	}
-	return fmt.Sprintf("Disconnected SMB clients of %q so the narrower access applies now; people who still have access reconnect on their own.", name)
+	return done
 }
 
 // renameShareTx gives a share a new name and moves what refers to it by
@@ -284,13 +290,11 @@ func (s *Store) writeShare(ctx context.Context, tx *sql.Tx, sh *domain.Share, cr
 }
 
 func (s *Store) DeleteShare(ctx context.Context, host ShareHost, sh domain.Share) (domain.ApplyResult, error) {
-	smbOn := false
-	res, err := s.changeShares(ctx, host, func(tx *sql.Tx, _ domain.SystemConfig, shares []domain.Share) error {
+	return s.changeShares(ctx, host, func(tx *sql.Tx, _ domain.SystemConfig, shares []domain.Share) error {
 		cur, err := currentShare(shares, sh)
 		if err != nil {
 			return err
 		}
-		smbOn = cur.SMB.Enabled
 		if err := s.declarativeAllowsTx(ctx, tx, cur.Name); err != nil {
 			return err
 		}
@@ -306,10 +310,6 @@ func (s *Store) DeleteShare(ctx context.Context, host ShareHost, sh domain.Share
 		}
 		return s.recordShareHistoryTx(ctx, tx, cur, "delete", actorFromContext(ctx))
 	})
-	if err == nil && smbOn {
-		res.Warnings = append(res.Warnings, disconnectAfterChange(ctx, host, sh.Name))
-	}
-	return res, err
 }
 
 // DeletedShare is a share that is gone but whose history is kept, so it can

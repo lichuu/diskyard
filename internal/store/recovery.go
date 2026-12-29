@@ -87,6 +87,7 @@ type ImportBundleSummary struct {
 	PlacementRules   int      `json:"placementRules"`
 	PlacementBudgets int      `json:"placementBudgets"`
 	RedactedSecrets  []string `json:"redactedSecrets,omitempty"`
+	Warnings         []string `json:"-"`
 }
 
 type sqlExecer interface {
@@ -857,6 +858,7 @@ func (s *Store) ImportConfigBundle(ctx context.Context, host ShareHost, bundle C
 		PlacementRules:   len(bundle.PlacementRules),
 		PlacementBudgets: len(bundle.PlacementBudgets),
 		RedactedSecrets:  bundle.RedactedSecrets,
+		Warnings:         disconnectNarrowed(ctx, host, before, next),
 	}, nil
 }
 
