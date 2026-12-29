@@ -156,16 +156,29 @@ func TestSharesDeletedAndRestoredBesideDamagedSchedules(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &made); err != nil || rec.Code != http.StatusOK {
 		t.Fatalf("create: %d %s", rec.Code, rec.Body)
 	}
-	if err := srv.Store.UpsertJob(ctx, domain.Job{ID: "bad", Name: "bad", Kind: "scrub", Schedule: "never", Enabled: true, Spec: json.RawMessage(`{}`)}); err != nil {
-		t.Fatal(err)
+	for _, id := range []string{"bad", "worse"} {
+		if err := srv.Store.UpsertJob(ctx, domain.Job{ID: id, Name: id, Kind: "recycle.prune", Schedule: "never", Enabled: true, Spec: json.RawMessage(`{}`)}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	rec = doJSON(h, http.MethodDelete, "/api/v1/shares/media?revision="+jsonInt(made.Share.Revision)+"&id="+made.Share.ID, nil, admin, "")
-	if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "schedules could not be refreshed") {
-		t.Fatalf("delete: %d %s", rec.Code, rec.Body)
-	}
-	log, err := srv.Store.ListAudit(ctx, 10)
-	if err != nil || !slices.ContainsFunc(log, func(e domain.AuditEntry) bool { return e.Action == "share.delete" && e.Target == "media" }) {
-		t.Errorf("the deletion is not in the audit log: %v %+v", err, log)
+	for _, tc := range []struct {
+		method, path string
+		body         any
+		action       string
+		target       string
+	}{
+		{http.MethodDelete, "/api/v1/shares/media?revision=" + jsonInt(made.Share.Revision) + "&id=" + made.Share.ID, nil, "share.delete", "media"},
+		{http.MethodPost, "/api/v1/jobs", map[string]any{"name": "tidy", "kind": "recycle.prune", "schedule": "17 3 * * *", "enabled": true, "spec": map[string]any{"shareName": "docs", "olderThanDays": 3}}, "job.create", "tidy"},
+		{http.MethodDelete, "/api/v1/jobs/bad", nil, "job.delete", "bad"},
+	} {
+		rec = doJSON(h, tc.method, tc.path, tc.body, admin, "")
+		if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "schedules could not be refreshed") {
+			t.Fatalf("%s: %d %s", tc.action, rec.Code, rec.Body)
+		}
+		log, err := srv.Store.ListAudit(ctx, 10)
+		if err != nil || !slices.ContainsFunc(log, func(e domain.AuditEntry) bool { return e.Action == tc.action && e.Target == tc.target }) {
+			t.Errorf("%s is not in the audit log: %v %+v", tc.action, err, log)
+		}
 	}
 
 	history, err := srv.Store.ListShareHistory(ctx, "media", 10)
