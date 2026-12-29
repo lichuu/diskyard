@@ -26,7 +26,7 @@ const (
 // HashPassword produces a standard PHC-formatted Argon2id hash.
 func HashPassword(password string) (string, error) {
 	if len(password) < 8 || len(password) > 256 {
-		return "", errors.New("password must be 8-256 bytes")
+		return "", InputError{errors.New("password must be 8-256 bytes")}
 	}
 	salt := make([]byte, argonSaltLen)
 	if _, err := rand.Read(salt); err != nil {

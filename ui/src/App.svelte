@@ -78,6 +78,7 @@
   let accountName = $state('');
   let password = $state('');
   let authErr = $state('');
+  let connectErr = $state('');
   let authBusy = $state(false);
   let liveTick = $state(0);
   let liveTopic = $state('');
@@ -247,6 +248,10 @@
   async function checkSession() {
     const wasAuthenticated = Boolean(session?.authenticated);
     const res = await api.GET('/api/v1/session');
+    if (res.error && !session) {
+      connectErr = apiErr(res.error);
+      setTimeout(checkSession, 5000);
+    }
     if (res.data) {
       session = res.data;
       if (!session.authenticated) resetSessionUI(wasAuthenticated);
@@ -405,7 +410,9 @@
 <svelte:window onkeydown={onGlobalKeydown} onpointerdown={onGlobalPointerdown} />
 
 {#if !session}
-  <div class="auth-wrap"><div class="muted">Connecting to diskyard…</div></div>
+  <div class="auth-wrap">
+    {#if connectErr}<div class="notice bad" style="margin: 0;">{connectErr}</div>{:else}<div class="muted">Connecting to diskyard…</div>{/if}
+  </div>
 {:else if !session.authenticated}
   <div class="auth-wrap">
     <form class="card auth-card stack" onsubmit={submitAuth}>

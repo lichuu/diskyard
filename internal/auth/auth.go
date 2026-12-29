@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"database/sql"
 	"encoding/base32"
 	"encoding/base64"
 	"encoding/hex"
@@ -152,14 +153,22 @@ func hashToken(tok string) []byte {
 
 // --- Local accounts ---
 
-// HasLocalAdmin reports whether a local admin account exists.
-func (m *Manager) HasLocalAdmin(ctx context.Context) bool {
-	n, err := m.Store.CountAdmins(ctx)
-	return err == nil && n > 0
+// InputError is a request turned down for what it asks. An error that is
+// neither this nor one of the named ones means it could not be carried out.
+type InputError struct{ error }
+
+func validateAccount(name, role string) error {
+	if err := domain.ValidateAccount(name, role); err != nil {
+		return InputError{err}
+	}
+	return nil
 }
 
-// HasAdminPassword is HasLocalAdmin, under its older name.
-func (m *Manager) HasAdminPassword(ctx context.Context) bool { return m.HasLocalAdmin(ctx) }
+// HasLocalAdmin reports whether a local admin account exists.
+func (m *Manager) HasLocalAdmin(ctx context.Context) (bool, error) {
+	n, err := m.Store.CountAdmins(ctx)
+	return n > 0, err
+}
 
 // SetAdminPassword sets the password of the account "admin", creating it as
 // an admin if needed, and signs that account out everywhere (`diskyard
@@ -172,7 +181,7 @@ func (m *Manager) SetAdminPassword(ctx context.Context, password string) error {
 // keep, the caller's own) and the assistants it connected. create makes a
 // missing account as an admin.
 func (m *Manager) SetAccountPassword(ctx context.Context, name, password string, create bool, keep []byte) error {
-	if err := domain.ValidateAccount(name, domain.RoleAdmin); err != nil {
+	if err := validateAccount(name, domain.RoleAdmin); err != nil {
 		return err
 	}
 	hash, err := HashPassword(password)
@@ -193,11 +202,14 @@ func (m *Manager) ChangeOwnPassword(ctx context.Context, clientIP, name, current
 		return ErrThrottled
 	}
 	acct, err := m.Store.GetAccount(ctx, name)
-	if err != nil {
+	if errors.Is(err, store.ErrNotFound) {
 		return ErrBadCredentials
 	}
+	if err != nil {
+		return err
+	}
 	if !m.verify(acct.PasswordHash, current) {
-		return errors.New("the current password is wrong")
+		return InputError{errors.New("the current password is wrong")}
 	}
 	m.Limiter.Release(clientIP)
 	hash, err := HashPassword(next)
@@ -209,7 +221,7 @@ func (m *Manager) ChangeOwnPassword(ctx context.Context, clientIP, name, current
 
 // CreateAccount adds a local admin or viewer.
 func (m *Manager) CreateAccount(ctx context.Context, name, role, password string) (domain.Account, error) {
-	if err := domain.ValidateAccount(name, role); err != nil {
+	if err := validateAccount(name, role); err != nil {
 		return domain.Account{}, err
 	}
 	hash, err := HashPassword(password)
@@ -240,7 +252,7 @@ func (m *Manager) keepAdmin(ctx context.Context) bool {
 // once: to its open sessions, and to its assistants, which are disconnected
 // when they hold more than the role allows.
 func (m *Manager) SetAccountRole(ctx context.Context, name, role string) error {
-	if err := domain.ValidateAccount(name, role); err != nil {
+	if err := validateAccount(name, role); err != nil {
 		return err
 	}
 	if err := m.Store.SetAccountRole(ctx, name, role, m.keepAdmin(ctx)); err != nil {
@@ -347,13 +359,20 @@ func (m *Manager) burn(password string) {
 	m.verify(m.dummyHash, password)
 }
 
-func (m *Manager) passwordDisabled(ctx context.Context) bool {
+// passwordDisabled reports whether single sign-on is the only way in.
+func (m *Manager) passwordDisabled(ctx context.Context) (bool, error) {
 	cfg, err := m.Store.GetConfig(ctx)
-	return err == nil && cfg.OIDC != nil && cfg.OIDC.Enabled && cfg.OIDC.DisablePassword
+	return cfg.OIDC != nil && cfg.OIDC.Enabled && cfg.OIDC.DisablePassword, err
 }
 
-// PasswordDisabled reports whether single sign-on is the only way in.
-func (m *Manager) PasswordDisabled(ctx context.Context) bool { return m.passwordDisabled(ctx) }
+// ErrNoAdmin is a sign-in before the first admin account exists.
+var ErrNoAdmin = errors.New("no admin account exists yet: finish the first-run setup")
+
+// Refused reports whether err turns a sign-in down. Any other error means the
+// sign-in could not be checked or recorded.
+func Refused(err error) bool {
+	return errors.Is(err, ErrPasswordDisabled) || errors.Is(err, ErrThrottled) || errors.Is(err, ErrBadCredentials) || errors.Is(err, ErrNoAdmin)
+}
 
 // LoginPassword authenticates a local account and issues a session token.
 // An empty name is "admin", as before accounts had names.
@@ -361,19 +380,26 @@ func (m *Manager) LoginPassword(ctx context.Context, clientIP, name, password st
 	if name == "" {
 		name = DefaultAdmin
 	}
-	if m.passwordDisabled(ctx) {
+	if off, err := m.passwordDisabled(ctx); err != nil {
+		return "", Principal{}, err
+	} else if off {
 		return "", Principal{}, ErrPasswordDisabled
 	}
 	if !m.Limiter.Allow(clientIP) {
 		return "", Principal{}, ErrThrottled
 	}
 	acct, err := m.Store.GetAccount(ctx, name)
-	if err != nil {
+	if errors.Is(err, store.ErrNotFound) {
 		m.burn(password)
-		if !m.HasLocalAdmin(ctx) {
-			return "", Principal{}, errors.New("no admin account exists yet: finish the first-run setup")
+		if found, err := m.HasLocalAdmin(ctx); err != nil {
+			return "", Principal{}, err
+		} else if !found {
+			return "", Principal{}, ErrNoAdmin
 		}
 		return "", Principal{}, ErrBadCredentials
+	}
+	if err != nil {
+		return "", Principal{}, err
 	}
 	if !m.verify(acct.PasswordHash, password) {
 		return "", Principal{}, ErrBadCredentials
@@ -402,7 +428,9 @@ type setupCodeRecord struct {
 // created from the web page, replacing any earlier code. Only someone who can
 // run `sudo -u _diskyard diskyard setup-code` on the server can read it.
 func (m *Manager) NewSetupCode(ctx context.Context) (string, error) {
-	if m.HasLocalAdmin(ctx) {
+	if done, err := m.HasLocalAdmin(ctx); err != nil {
+		return "", err
+	} else if done {
 		return "", ErrSetupDone
 	}
 	raw := make([]byte, 15)
@@ -431,13 +459,18 @@ func (m *Manager) ClaimSetup(ctx context.Context, clientIP, code, name, password
 	if name == "" {
 		name = DefaultAdmin
 	}
-	if m.HasLocalAdmin(ctx) {
+	if done, err := m.HasLocalAdmin(ctx); err != nil {
+		return "", Principal{}, err
+	} else if done {
 		return "", Principal{}, ErrSetupDone
 	}
 	if !m.Limiter.Allow(clientIP) {
 		return "", Principal{}, ErrThrottled
 	}
 	raw, err := m.Store.GetSecret(ctx, setupCodeSecret)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", Principal{}, err
+	}
 	var rec setupCodeRecord
 	if err != nil || json.Unmarshal(raw, &rec) != nil {
 		return "", Principal{}, ErrBadSetupCode
@@ -448,7 +481,7 @@ func (m *Manager) ClaimSetup(ctx context.Context, clientIP, code, name, password
 		return "", Principal{}, ErrBadSetupCode
 	}
 	m.Limiter.Release(clientIP)
-	if err := domain.ValidateAccount(name, domain.RoleAdmin); err != nil {
+	if err := validateAccount(name, domain.RoleAdmin); err != nil {
 		return "", Principal{}, err
 	}
 	hash, err := HashPassword(password)
@@ -712,7 +745,11 @@ func (m *Manager) RefreshAssistant(ctx context.Context, clientID, refreshToken s
 // CheckOIDC refuses a configuration under which single sign-on would let
 // nobody administer the server.
 func (m *Manager) CheckOIDC(ctx context.Context, cfg *domain.OIDCConfig) error {
-	return cfg.Validate(m.HasLocalAdmin(ctx))
+	found, err := m.HasLocalAdmin(ctx)
+	if err != nil {
+		return err
+	}
+	return cfg.Validate(found)
 }
 
 // ssoRulesFlag holds a hash of the single sign-on rules people signed in
