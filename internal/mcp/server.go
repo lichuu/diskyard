@@ -277,7 +277,7 @@ func (s *Server) baseTools() []toolDef {
 				if err := json.Unmarshal(args, &p); err != nil {
 					return nil, err
 				}
-				if err := s.Store.DeleteShareUser(ctx, p.Name, func() error { return s.Host.DeleteUser(ctx, p.Name) }); err != nil {
+				if err := s.Store.DeleteShareUser(ctx, p.Name, s.Host.DeleteUser); err != nil {
 					return nil, err
 				}
 				return map[string]bool{"ok": true}, nil

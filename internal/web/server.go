@@ -1104,8 +1104,8 @@ func (s *Server) registerUserOps(api huma.API) {
 			return nil, err
 		}
 		var hostErr error
-		err = s.Store.DeleteShareUser(ctx, in.Name, func() error {
-			hostErr = s.Host.DeleteUser(ctx, in.Name)
+		err = s.Store.DeleteShareUser(ctx, in.Name, func(ctx context.Context, name string) error {
+			hostErr = s.Host.DeleteUser(ctx, name)
 			return hostErr
 		})
 		switch {

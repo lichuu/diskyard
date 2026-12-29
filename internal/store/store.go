@@ -422,7 +422,7 @@ func (s *Store) DeleteUserLink(ctx context.Context, shareUser string) error {
 // DeleteShareUser removes a share user that no share names, and its sign-on
 // link. The link goes first: one left behind would give the next user of that
 // name to whoever signs in with the old address.
-func (s *Store) DeleteShareUser(ctx context.Context, name string, deleteOnHost func() error) error {
+func (s *Store) DeleteShareUser(ctx context.Context, name string, deleteOnHost func(context.Context, string) error) error {
 	shares, err := s.ListShares(ctx)
 	if err != nil {
 		return err
@@ -439,9 +439,14 @@ func (s *Store) DeleteShareUser(ctx context.Context, name string, deleteOnHost f
 	if err := s.DeleteUserLink(ctx, name); err != nil {
 		return err
 	}
-	if err := deleteOnHost(); err != nil {
+	// Once begun, finish even if the caller disconnects: an interrupted deletion
+	// can have removed the user already.
+	ctx = context.WithoutCancel(ctx)
+	hostCtx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	if err := deleteOnHost(hostCtx, name); err != nil {
 		if email := links[name]; email != "" {
-			if linkErr := s.SetUserLink(context.WithoutCancel(ctx), name, email); linkErr != nil {
+			if linkErr := s.SetUserLink(ctx, name, email); linkErr != nil {
 				return fmt.Errorf("%w; its link to %s could not be put back: %v", err, email, linkErr)
 			}
 		}
