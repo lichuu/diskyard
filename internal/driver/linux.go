@@ -850,10 +850,14 @@ func readGroupGIDs() map[string]int {
 	return out
 }
 
+// invertMap names each ID. Of several names for one ID it takes the first in
+// the alphabet, so that the answer is the same every time.
 func invertMap(m map[string]int) map[int]string {
 	out := make(map[int]string, len(m))
 	for k, v := range m {
-		out[v] = k
+		if other, taken := out[v]; !taken || k < other {
+			out[v] = k
+		}
 	}
 	return out
 }
