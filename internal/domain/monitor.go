@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"net/url"
 	"regexp"
 	"strings"
 )
@@ -34,4 +35,11 @@ func MonitorError(reason string) string {
 	}, RedactURLUserinfo(reason))
 	r := []rune(strings.Join(strings.Fields(reason), " "))
 	return string(r[:min(len(r), maxMonitorError)])
+}
+
+// AddFailPath turns the address of a Healthchecks ping into the one that
+// reports a failure. It works on the escaped path: a %2F is part of a name.
+func AddFailPath(u *url.URL) {
+	u.RawPath = strings.TrimRight(u.EscapedPath(), "/") + "/fail"
+	u.Path, _ = url.PathUnescape(u.RawPath) // an escaped path is always valid
 }
