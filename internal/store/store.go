@@ -548,15 +548,27 @@ func (s *Store) LookupAPIKey(ctx context.Context, keyHash []byte) (domain.APIKey
 	return k, nil
 }
 
+// DeleteAPIKey revokes a key and the browser alerts set up with it.
 func (s *Store) DeleteAPIKey(ctx context.Context, id string) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM api_keys WHERE id = ?`, id)
+	if err := s.ensurePushSchema(ctx); err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM push_subscriptions WHERE actor = (SELECT 'key:' || name FROM api_keys WHERE id = ?)`, id); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM api_keys WHERE id = ?`, id)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	return tx.Commit()
 }
 
 // --- Unified Jobs & Runs ---
