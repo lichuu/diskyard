@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"net"
 	"net/http"
 	"net/netip"
@@ -377,11 +378,38 @@ func csrfMiddleware(next http.Handler) http.Handler {
 
 func (s *Server) attachPrincipalMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if p, err := s.authenticate(r); err == nil {
+		p, err := s.authenticate(r)
+		switch {
+		case err == nil:
 			r = r.WithContext(context.WithValue(store.WithActor(r.Context(), p.Actor), principalKey{}, p))
+		case errors.Is(err, store.ErrNotFound) || r.Context().Err() != nil:
+		default:
+			// Not "nobody": a console told so shows its sign-in page, and an
+			// assistant asks to be connected again.
+			msg := uncheckedSignIn(err)
+			if needsPrincipal(r.URL.Path) {
+				writeJSONError(w, http.StatusInternalServerError, msg)
+				return
+			}
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// needsPrincipal reports whether the answer for path depends on who asks.
+// Signing in and out does not.
+func needsPrincipal(path string) bool {
+	if strings.HasPrefix(path, "/api/") {
+		return !strings.HasPrefix(path, "/api/v1/auth/")
+	}
+	return path == "/metrics" || path == "/oauth/authorize" || isMCPPath(path)
+}
+
+// uncheckedSignIn logs why a sign-in could not be checked and returns what to
+// tell someone who may be anybody.
+func uncheckedSignIn(err error) string {
+	log.Printf("warning: checking a sign-in: %v", err)
+	return "could not check your sign-in: the server cannot read its database"
 }
 
 // authenticate says who sent r, by its API key or session cookie. The error is
@@ -550,8 +578,10 @@ func (s *Server) registerAuthOps(api huma.API) {
 		case errors.Is(err, auth.ErrBadSetupCode), errors.Is(err, auth.ErrThrottled):
 			_ = s.Store.AppendAudit(ctx, domain.AuditEntry{Actor: "anonymous", Action: "auth.setup", Outcome: "denied", Detail: from + ": " + err.Error()})
 			return nil, huma.Error403Forbidden(err.Error())
-		case err != nil:
+		case errors.As(err, new(auth.InputError)):
 			return nil, huma.Error400BadRequest(err.Error())
+		case err != nil:
+			return nil, huma.Error500InternalServerError(uncheckedSignIn(err))
 		}
 		_ = s.Store.AppendAudit(ctx, domain.AuditEntry{Actor: p.Actor, Role: p.Role, Action: "auth.setup", Outcome: "ok", Detail: from})
 		return &AuthCookieOut{
@@ -580,6 +610,9 @@ func (s *Server) registerAuthOps(api huma.API) {
 		tok, p, err := s.Auth.LoginPassword(ctx, ip, name, in.Body.Password)
 		if err != nil {
 			_ = s.Store.AppendAudit(ctx, domain.AuditEntry{Actor: name, Action: "auth.login", Outcome: "denied", Detail: "from " + ip + ": " + err.Error()})
+			if !auth.Refused(err) {
+				return nil, huma.Error500InternalServerError(uncheckedSignIn(err))
+			}
 			return nil, huma.Error401Unauthorized(err.Error())
 		}
 		_ = s.Store.AppendAudit(ctx, domain.AuditEntry{Actor: p.Actor, Role: p.Role, Action: "auth.login", Outcome: "ok", Detail: "from " + ip})
@@ -619,12 +652,13 @@ func (s *Server) sessionInfo(ctx context.Context) domain.SessionInfo {
 
 func (s *Server) sessionInfoFor(ctx context.Context, p auth.Principal) domain.SessionInfo {
 	cfg, _ := s.Store.GetConfig(ctx)
+	hasAdmin, err := s.Auth.HasLocalAdmin(ctx)
 	info := domain.SessionInfo{
 		Authenticated: p.Actor != "",
 		Actor:         p.Actor,
 		Role:          p.Role,
 		AuthMethod:    p.AuthMethod,
-		SetupRequired: !s.Auth.HasAdminPassword(ctx),
+		SetupRequired: err == nil && !hasAdmin,
 		Mode:          s.Mode,
 		Version:       s.Version,
 	}
@@ -1487,8 +1521,10 @@ func (s *Server) registerJobOps(api huma.API) {
 		text, live := s.Jobs.LiveLog(in.RunID)
 		if !live {
 			var err error
-			if text, err = s.Store.GetJobRunLog(ctx, in.RunID); err != nil {
+			if text, err = s.Store.GetJobRunLog(ctx, in.RunID); errors.Is(err, store.ErrNotFound) {
 				return nil, huma.Error404NotFound("run not found")
+			} else if err != nil {
+				return nil, huma.Error500InternalServerError(err.Error())
 			}
 		}
 		out := &struct {

@@ -611,7 +611,9 @@ func serveHTTP(ctx context.Context, srv *http.Server, ln net.Listener, mode stri
 
 func seedDevState(ctx context.Context, st *store.Store, host driver.Host, pw string) error {
 	authMgr := auth.NewManager(st)
-	if !authMgr.HasAdminPassword(ctx) {
+	if found, err := authMgr.HasLocalAdmin(ctx); err != nil {
+		return err
+	} else if !found {
 		if err := authMgr.SetAdminPassword(ctx, pw); err != nil {
 			return err
 		}

@@ -251,7 +251,10 @@ func accountError(err error) error {
 	case errors.Is(err, store.ErrLastAdmin):
 		return huma.Error409Conflict("this is the last admin account: create another admin, or an admin single sign-on rule, first")
 	}
-	return huma.Error400BadRequest(err.Error())
+	if errors.As(err, new(auth.InputError)) {
+		return huma.Error400BadRequest(err.Error())
+	}
+	return huma.Error500InternalServerError(err.Error())
 }
 
 func (s *Server) registerAccessOps(api huma.API) {
@@ -296,7 +299,7 @@ func (s *Server) registerAccessOps(api huma.API) {
 			if strings.Contains(err.Error(), "already exists") {
 				return nil, huma.Error409Conflict(err.Error())
 			}
-			return nil, huma.Error400BadRequest(err.Error())
+			return nil, accountError(err)
 		}
 		s.audit(ctx, p, "account.create", a.Name, "ok", "role="+a.Role)
 		return &AccountOut{Body: a}, nil
@@ -398,7 +401,10 @@ func (s *Server) registerAccessOps(api huma.API) {
 			if errors.Is(err, auth.ErrThrottled) {
 				return nil, huma.Error429TooManyRequests(err.Error())
 			}
-			return nil, huma.Error400BadRequest(err.Error())
+			if errors.Is(err, auth.ErrBadCredentials) {
+				return nil, huma.Error400BadRequest(err.Error())
+			}
+			return nil, accountError(err)
 		}
 		s.audit(ctx, p, "account.password", p.Actor, "ok", "changed; other sessions and assistants revoked; from "+ip)
 		return okOut(), nil
