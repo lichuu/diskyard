@@ -1,13 +1,16 @@
 package web_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 	"testing"
 
+	"diskyard/internal/store"
 	"diskyard/internal/web"
 )
 
@@ -203,5 +206,73 @@ func TestApplyingSharesNeedsTheSharesScope(t *testing.T) {
 	_, tok := createKey(t, h, admin, "reader", "read")
 	if r := doJSON(h, http.MethodPost, "/api/v1/shares/apply", nil, nil, tok); r.Code != http.StatusForbidden {
 		t.Fatalf("a key that only reads applied the shares: %d %s", r.Code, r.Body.String())
+	}
+}
+
+func TestTakenNamesAreExplained(t *testing.T) {
+	srv, _ := newTestServer(t, false)
+	h, admin := srv.Handler(), setupAdmin(t, srv)
+	route := func(id, name string) map[string]any {
+		return map[string]any{"route": map[string]any{
+			"id": id, "name": name, "kind": "webhook", "enabled": true, "endpoint": "https://example.invalid/hook", "minLevel": "warning",
+		}}
+	}
+	job := func(name string) map[string]any {
+		return map[string]any{"name": name, "kind": "backup.restic", "schedule": "0 2 * * *", "enabled": true,
+			"spec": map[string]any{"repo": "/backup/repo", "paths": []string{"/srv/media"}}, "secret": "repo-password"}
+	}
+	createKey(t, h, admin, "backup", "read")
+	if r := doJSON(h, http.MethodPost, "/api/v1/jobs", job("nightly"), admin, ""); r.Code != http.StatusOK {
+		t.Fatalf("first job: %d %s", r.Code, r.Body.String())
+	}
+	if r := doJSON(h, http.MethodPost, "/api/v1/alerts/routes", route("", "phone"), admin, ""); r.Code != http.StatusOK {
+		t.Fatalf("first destination: %d %s", r.Code, r.Body.String())
+	}
+	if r := doJSON(h, http.MethodPost, "/api/v1/alerts/routes", route("other", "chat"), admin, ""); r.Code != http.StatusOK {
+		t.Fatalf("second destination: %d %s", r.Code, r.Body.String())
+	}
+	for _, tc := range []struct {
+		name, path string
+		body       any
+		want       string
+	}{
+		{"key", "/api/v1/keys", map[string]any{"name": "Backup", "scopes": []string{"read"}}, `an API key named "Backup" already exists`},
+		{"job", "/api/v1/jobs", job("Nightly"), `a job named "Nightly" already exists`},
+		{"new destination", "/api/v1/alerts/routes", route("", "Phone"), `an alert destination named "Phone" already exists`},
+		{"renamed destination", "/api/v1/alerts/routes", route("other", "phone"), `an alert destination named "phone" already exists`},
+	} {
+		r := doJSON(h, http.MethodPost, tc.path, tc.body, admin, "")
+		var got struct {
+			Detail string `json:"detail"`
+		}
+		_ = json.Unmarshal(r.Body.Bytes(), &got)
+		if r.Code != http.StatusConflict || got.Detail != tc.want {
+			t.Errorf("%s: %d %q, want 409 %q", tc.name, r.Code, got.Detail, tc.want)
+		}
+	}
+}
+
+func TestRevokingAKeySaysWhenItFailed(t *testing.T) {
+	dir := t.TempDir()
+	srv, _ := newTestServerIn(t, dir, false)
+	h, admin := srv.Handler(), setupAdmin(t, srv)
+	if r := doJSON(h, http.MethodDelete, "/api/v1/keys/nope", nil, admin, ""); r.Code != http.StatusNotFound {
+		t.Fatalf("unknown key: %d %s", r.Code, r.Body.String())
+	}
+	createKey(t, h, admin, "ci", "read")
+	keys, err := srv.Store.ListAPIKeys(context.Background())
+	if err != nil || len(keys) != 1 {
+		t.Fatalf("keys: %v %v", keys, err)
+	}
+	raw, err := store.OpenRawForTest(filepath.Join(dir, "db.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(`CREATE TRIGGER stop BEFORE DELETE ON api_keys BEGIN SELECT RAISE(ABORT, 'disk trouble'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if r := doJSON(h, http.MethodDelete, "/api/v1/keys/"+keys[0].ID, nil, admin, ""); r.Code != http.StatusInternalServerError {
+		t.Fatalf("a key that is still valid was reported as %d %s", r.Code, r.Body.String())
 	}
 }

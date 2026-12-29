@@ -278,6 +278,9 @@ func (s *Store) UpsertAlertRoute(ctx context.Context, r domain.AlertRoute, secre
 		r.ID, r.Name, r.Kind, enabled, r.Endpoint, r.MinLevel, string(cfgRaw), nowUTC(),
 	)
 	if err != nil {
+		if strings.Contains(err.Error(), "alert_routes.name") {
+			return fmt.Errorf("%w: an alert destination named %q already exists", ErrConflict, r.Name)
+		}
 		return err
 	}
 	// Keep the route and its credentials together. A new kind must never

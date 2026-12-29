@@ -1582,6 +1582,9 @@ func (s *Server) registerSystemOps(api huma.API) {
 			return nil, err
 		}
 		k, tok, err := s.Auth.CreateAPIKey(ctx, in.Body.Name, in.Body.Scopes)
+		if errors.Is(err, store.ErrConflict) {
+			return nil, huma.Error409Conflict(conflictText(err))
+		}
 		if err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
@@ -1610,8 +1613,10 @@ func (s *Server) registerSystemOps(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
-		if err := s.Store.DeleteAPIKey(ctx, in.ID); err != nil {
+		if err := s.Store.DeleteAPIKey(ctx, in.ID); errors.Is(err, store.ErrNotFound) {
 			return nil, huma.Error404NotFound("key not found")
+		} else if err != nil {
+			return nil, huma.Error500InternalServerError(err.Error())
 		}
 		s.audit(ctx, p, "key.delete", in.ID, "ok", "")
 		return &struct{ Body map[string]bool }{Body: map[string]bool{"ok": true}}, nil

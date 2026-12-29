@@ -91,7 +91,13 @@ func (s *Server) registerAlertOps(api huma.API) {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
 		if err := s.Store.UpsertAlertRoute(ctx, r, in.Body.Secret); err != nil {
-			return nil, huma.Error409Conflict(err.Error())
+			switch {
+			case errors.Is(err, store.ErrConflict):
+				return nil, huma.Error409Conflict(conflictText(err))
+			case errors.Is(err, store.ErrDeclarative):
+				return nil, huma.Error409Conflict(err.Error())
+			}
+			return nil, huma.Error500InternalServerError(err.Error())
 		}
 		s.audit(ctx, p, action, r.Name, "ok", r.Kind)
 		saved, err := s.Store.GetAlertRoute(ctx, r.ID)

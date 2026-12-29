@@ -489,6 +489,7 @@ func (s *Store) PruneExpiredSessions(ctx context.Context) error {
 
 // --- API Keys ---
 
+// CreateAPIKey stores a key by its token's hash; ErrConflict if the name is taken.
 func (s *Store) CreateAPIKey(ctx context.Context, key domain.APIKey, keyHash []byte) error {
 	scopesRaw, err := json.Marshal(key.Scopes)
 	if err != nil {
@@ -498,6 +499,9 @@ func (s *Store) CreateAPIKey(ctx context.Context, key domain.APIKey, keyHash []b
 		`INSERT INTO api_keys(id, name, prefix, key_hash, scopes_json, created_at, expires_at, grant_id) VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
 		key.ID, key.Name, key.Prefix, keyHash, string(scopesRaw), nowUTC(), key.ExpiresAt, key.GrantID,
 	)
+	if err != nil && strings.Contains(err.Error(), "api_keys.name") {
+		return fmt.Errorf("%w: an API key named %q already exists", ErrConflict, key.Name)
+	}
 	return err
 }
 
@@ -688,6 +692,9 @@ func upsertJob(ctx context.Context, exec sqlExecer, j domain.Job, now string) er
 		j.ID, j.Name, j.Kind, j.Schedule, enabled, spec, j.CreatedAt, now,
 	)
 	if err != nil {
+		if strings.Contains(err.Error(), "jobs.name") {
+			return fmt.Errorf("%w: a job named %q already exists", ErrConflict, j.Name)
+		}
 		return err
 	}
 	n, err := res.RowsAffected()
