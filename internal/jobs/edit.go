@@ -373,9 +373,10 @@ func CreateJob(ctx context.Context, st *store.Store, j domain.Job, secret string
 		if j.Spec, err = saveReportToken(ctx, w, j.ID, nil, spec, reportToken); err != nil {
 			return err
 		}
-		if err := w.SaveJob(ctx, j, false, false); err != nil {
+		err = w.SaveJob(ctx, j, false, false)
+		if err != nil && !errors.Is(err, store.ErrConflict) {
 			return fmt.Errorf("%w: %w", store.ErrConflict, err)
 		}
-		return nil
+		return err
 	})
 }

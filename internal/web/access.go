@@ -238,6 +238,12 @@ func okOut() *OKOut {
 	return o
 }
 
+// conflictText is what a store.ErrConflict says about the clash, without the
+// sentinel's own word in front.
+func conflictText(err error) string {
+	return strings.TrimPrefix(err.Error(), store.ErrConflict.Error()+": ")
+}
+
 func accountError(err error) error {
 	switch {
 	case errors.Is(err, store.ErrNotFound):

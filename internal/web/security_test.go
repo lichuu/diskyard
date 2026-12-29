@@ -24,7 +24,12 @@ import (
 
 func newTestServer(t *testing.T, secureCookies bool) (*web.Server, *auth.Manager) {
 	t.Helper()
-	dir := t.TempDir()
+	return newTestServerIn(t, t.TempDir(), secureCookies)
+}
+
+// newTestServerIn keeps its database in dir, as db.sqlite.
+func newTestServerIn(t *testing.T, dir string, secureCookies bool) (*web.Server, *auth.Manager) {
+	t.Helper()
 	st, err := store.Open(filepath.Join(dir, "db.sqlite"), filepath.Join(dir, "master.key"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
