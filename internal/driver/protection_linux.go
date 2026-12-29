@@ -601,7 +601,10 @@ func (h *LinuxHost) ListSnapshots(ctx context.Context, shareName, sharePath stri
 		}
 	}
 	// Btrfs .snapshots directory fallback
-	snapDir := filepath.Join(sharePath, ".snapshots")
+	snapDir, err := btrfsSnapDir(sharePath, false)
+	if err != nil {
+		return []domain.Snapshot{}, nil
+	}
 	entries, err := os.ReadDir(snapDir)
 	if err != nil {
 		return []domain.Snapshot{}, nil

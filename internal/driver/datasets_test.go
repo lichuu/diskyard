@@ -778,11 +778,45 @@ func TestSnapshotBrowseRefusesPlantedSymlinks(t *testing.T) {
 	if files, err := h.ListSnapshotFiles(ctx, roots, share, "etc", ""); err == nil {
 		t.Fatalf("listed a directory outside the share through a planted symlink: %+v", files)
 	}
+	if snaps, err := h.ListSnapshots(ctx, "share", share); err != nil || len(snaps) != 0 {
+		t.Fatalf("listed folders outside the share as snapshots: %+v, %v", snaps, err)
+	}
 	if p, err := h.RestoreSnapshotFile(ctx, roots, share, "etc", "shadow", share); err == nil {
 		t.Fatalf("restored a file from outside the share through a planted symlink: %s", p)
 	}
 	if entries, _ := os.ReadDir(share); len(entries) != 2 {
 		t.Fatalf("restore left something in the share: %v", entries)
+	}
+}
+
+// Opening a named pipe waits for a writer, so nothing but a folder is opened.
+func TestSnapshotBrowseDoesNotWaitForAPipe(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	share := filepath.Join(base, "share")
+	snap := filepath.Join(share, ".snapshots", "s1")
+	if err := os.MkdirAll(snap, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pipe := filepath.Join(snap, "pipe")
+	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := NewLinux().ListSnapshotFiles(context.Background(), []string{base}, share, "s1", "pipe")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), `"pipe" is not a directory`) {
+			t.Fatalf("listing a pipe: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		if f, err := os.OpenFile(pipe, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+			f.Close()
+		}
+		t.Fatal("listing a pipe waits for a writer")
 	}
 }
 

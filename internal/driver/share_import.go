@@ -803,6 +803,9 @@ func parseExports(files []importFile) []*nfsExport {
 				continue
 			}
 			fields := exportsTokens(l)
+			if len(fields) == 0 { // only ""
+				continue
+			}
 			p := unescapeMountPath(fields[0])
 			if !filepath.IsAbs(p) {
 				continue

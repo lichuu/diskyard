@@ -352,18 +352,19 @@ func (h *LinuxHost) ListSnapshotFiles(_ context.Context, roots []string, sharePa
 	if dirName == "" {
 		dirName = "."
 	}
-	d, err := snap.Open(dirName)
-	if err != nil {
-		return nil, err
-	}
-	defer d.Close()
-	fi, err := d.Stat()
+	fi, err := snap.Stat(dirName)
 	if err != nil {
 		return nil, err
 	}
 	if !fi.IsDir() {
 		return nil, fmt.Errorf("%q is not a directory", cleanRel)
 	}
+	// Opening a named pipe would wait for a writer.
+	d, err := snap.OpenFile(dirName, os.O_RDONLY|syscall.O_DIRECTORY, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer d.Close()
 	entries, err := d.ReadDir(-1)
 	if err != nil {
 		return nil, err

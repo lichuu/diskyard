@@ -293,3 +293,22 @@ func TestImportAbsoluteNoSpaceIncludeClean(t *testing.T) {
 		t.Fatalf("expected clean import for absolute include, got warnings=%v restrictions=%v unsupported=%q", imp.Warnings, imp.Restrictions, imp.Unsupported)
 	}
 }
+
+// A line of nothing but quotes names no folder. It used to stop the agent's answer.
+func TestImportSkipsAnExportsLineOfQuotes(t *testing.T) {
+	t.Parallel()
+	got := parseExports([]importFile{{Path: "/etc/exports", Text: "\"\"\n\"\" \"\"\n/srv/media *(ro)\n"}})
+	if len(got) != 1 || got[0].Path != "/srv/media" {
+		t.Fatalf("exports: %+v", got)
+	}
+}
+
+// Go walks a map in another order every time.
+func TestTwoNamesForOneIDAlwaysGiveTheSame(t *testing.T) {
+	t.Parallel()
+	for range 100 {
+		if got := invertMap(map[string]int{"zeta": 7, "media": 7, "other": 7, "root": 0}); got[7] != "media" || got[0] != "root" {
+			t.Fatalf("names: %v", got)
+		}
+	}
+}
