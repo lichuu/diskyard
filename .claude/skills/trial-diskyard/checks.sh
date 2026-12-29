@@ -305,6 +305,12 @@ still_mounted() { api GET /api/v1/remotes | jq -e --arg id "$busy_id" '.mounts[]
 check "the busy mount stays managed" still_mounted
 for id in $(api GET /api/v1/remotes | jq -r '.. | objects | select(.mountpoint? != null) | .id'); do api DELETE "/api/v1/remotes/$id" >/dev/null 2>&1; done
 check "removing them unmounts them" bash -c '! mountpoint -q /mnt/rnfs && ! mountpoint -q /mnt/rsmb'
+# A server that was switched off answers nothing, not even a goodbye.
+ip addr add 192.0.2.77/32 dev lo
+check "mount a share of a server that will be switched off" api POST /api/v1/remotes "{\"mount\":{\"id\":\"roff\",\"name\":\"roff\",\"protocol\":\"smb\",\"source\":\"//192.0.2.77/docs\",\"mountpoint\":\"/mnt/roff\",\"username\":\"alice\"},\"password\":\"$PW\"}"
+ip addr del 192.0.2.77/32 dev lo
+check "its folder can still be removed" api DELETE /api/v1/remotes/roff
+check "and is no longer mounted" bash -c '! grep -q " /mnt/roff " /proc/self/mounts'
 
 section "backup and restore"
 mkdir -p /srv/backups; echo "keep me" > /srv/docs/keep.txt

@@ -618,8 +618,10 @@ func Apply(ctx context.Context, st *store.Store, host store.ShareHost, decl Decl
 		if cur, ok := existingMountByID[m.ID]; ok && remoteMountChanged(cur, m) {
 			if !canUnmount {
 				summary.Warnings = append(summary.Warnings, fmt.Sprintf("remote mount %q changed but this host cannot unmount the old one at %s", m.Name, cur.Mountpoint))
-			} else if err := remountPrep(ctx, st, host, unmounter.UnmountRemote, cur); err != nil {
+			} else if left, err := remountPrep(ctx, st, host, unmounter.UnmountRemote, cur); err != nil {
 				return summary, fmt.Errorf("unmount changed remote mount %q at %s: %w", m.Name, cur.Mountpoint, err)
+			} else if left != nil {
+				summary.Warnings = append(summary.Warnings, fmt.Sprintf("remote mount %q changed and the old one at %s may still be mounted: %v", m.Name, cur.Mountpoint, left))
 			}
 		}
 		if err := st.UpsertRemoteMount(ctx, m); err != nil {
@@ -639,19 +641,21 @@ func remoteMountChanged(cur, want domain.RemoteMount) bool {
 }
 
 // remountPrep unmounts the stored mount, holding its mount-operation lock so a
-// concurrent reconciler cannot remount it in between.
-func remountPrep(ctx context.Context, st *store.Store, host store.ShareHost, unmount func(context.Context, string) error, cur domain.RemoteMount) error {
+// concurrent reconciler cannot remount it in between. left is why it could not
+// be unmounted when nothing answers there: that must not keep the server down.
+func remountPrep(ctx context.Context, st *store.Store, host store.ShareHost, unmount func(context.Context, string) error, cur domain.RemoteMount) (left, err error) {
 	release, ok := st.TryMountOperation(cur.ID)
 	if !ok {
-		return errors.New("mount operation in progress; retry shortly")
+		return nil, errors.New("mount operation in progress; retry shortly")
 	}
 	defer release()
+	err = unmount(ctx, cur.Mountpoint)
 	if m, ok := host.(interface {
 		IsMounted(context.Context, string) bool
-	}); ok && !m.IsMounted(ctx, cur.Mountpoint) {
-		return nil
+	}); err != nil && ok && !m.IsMounted(ctx, cur.Mountpoint) {
+		return err, nil
 	}
-	return unmount(ctx, cur.Mountpoint)
+	return nil, err
 }
 
 // ApplyDeclarativeFlag loads and applies the declarative config file at path when non-empty.
