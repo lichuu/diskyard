@@ -3,6 +3,7 @@ package declarative
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -577,5 +578,42 @@ func TestApplyUnmountsChangedRemoteMount(t *testing.T) {
 	mounts, err := st.ListRemoteMounts(ctx)
 	if err != nil || len(mounts) != 1 || mounts[0].Mountpoint != moved.Mountpoint {
 		t.Fatalf("expected the stored mount moved to %s, got %+v (err=%v)", moved.Mountpoint, mounts, err)
+	}
+}
+
+type stuckMountHost struct {
+	*driver.MockHost
+	mounted    bool
+	unmountErr error
+	unmounts   int
+}
+
+func (h *stuckMountHost) IsMounted(context.Context, string) bool { return h.mounted }
+func (h *stuckMountHost) UnmountRemote(context.Context, string) error {
+	h.unmounts++
+	return h.unmountErr
+}
+
+// A mount whose server is off does not look mounted. It is unmounted all the
+// same, and one that cannot be is named without keeping the server down.
+func TestApplyUnmountsAChangedMountThatDoesNotAnswer(t *testing.T) {
+	old := domain.RemoteMount{ID: "rm-a", Name: "archive", Protocol: "nfs", Source: "192.0.2.50:/srv/a", Mountpoint: "/mnt/remote/a"}
+	moved := old
+	moved.Mountpoint = "/mnt/remote/b"
+	for _, tc := range []struct {
+		mounted    bool
+		unmountErr error
+		warnings   int
+		wantErr    bool
+	}{{false, nil, 0, false}, {false, errors.New("no answer"), 1, false}, {true, errors.New("target is busy"), 0, true}} {
+		st := openTestStore(t)
+		host := &stuckMountHost{MockHost: driver.NewMock(), mounted: tc.mounted, unmountErr: tc.unmountErr}
+		if _, err := Apply(t.Context(), st, host, DeclarativeFile{Version: 1, RemoteMounts: []domain.RemoteMount{old}}); err != nil {
+			t.Fatal(err)
+		}
+		sum, err := Apply(t.Context(), st, host, DeclarativeFile{Version: 1, RemoteMounts: []domain.RemoteMount{moved}})
+		if host.unmounts != 1 || (err != nil) != tc.wantErr || len(sum.Warnings) != tc.warnings {
+			t.Errorf("mounted %t, unmount %v: %d unmounts, error %v, warnings %q", tc.mounted, tc.unmountErr, host.unmounts, err, sum.Warnings)
+		}
 	}
 }

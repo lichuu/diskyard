@@ -1,6 +1,7 @@
 package driver
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -1717,42 +1718,95 @@ func (h *LinuxHost) UnmountRemote(ctx context.Context, mountpoint string) error 
 	if err := domain.ValidateAbsPath(mountpoint); err != nil {
 		return err
 	}
-	// Only an explicit "not a mountpoint" is safe to treat as already detached.
-	_, stderr, code, err := runTool(ctx, "mountpoint", []string{"-q", "--", mountpoint}, "")
-	if err == nil && code == 32 {
+	folder, stack, err := mountsAt(mountpoint)
+	if err != nil {
+		return fmt.Errorf("cannot tell what is mounted on %s: %w", mountpoint, err)
+	}
+	if len(stack) == 0 {
 		return nil
 	}
-	if err != nil || code != 0 {
-		return fmt.Errorf("cannot verify mountpoint: %s %v", strings.TrimSpace(stderr), err)
+	if fstype := stack[len(stack)-1]; !slices.Contains([]string{"cifs", "smb3", "nfs", "nfs4"}, fstype) {
+		return fmt.Errorf("%s is not a share of another machine (%s is mounted there)", mountpoint, fstype)
 	}
-	mounts, err := os.ReadFile("/proc/self/mounts")
-	if err != nil {
-		return err
+	p := findTool("umount")
+	if p == "" {
+		return errors.New("umount is not installed")
 	}
-	if fstype := mountedFSType(string(mounts), mountpoint); !slices.Contains([]string{"cifs", "smb3", "nfs", "nfs4"}, fstype) {
-		return fmt.Errorf("%s is not a share of another machine (%s is mounted there)", mountpoint, cmp.Or(fstype, "something else"))
+	// Without -c and -i umount asks the folder and the other machine first,
+	// and one that is switched off never answers.
+	cmd := exec.Command(p, "-c", "-i", "--", folder)
+	cmd.Env = []string{"LC_ALL=C", "PATH=" + toolPath}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("umount failed: %w", err)
 	}
-	_, stderr, code, err = runTool(ctx, "umount", []string{mountpoint}, "")
-	if err != nil || code != 0 {
-		return fmt.Errorf("umount failed: %s %v", strings.TrimSpace(stderr), err)
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	// The kernel takes a share off its folder at once and then writes what is
+	// unsaved. That has no end while the other machine is off, and must not be
+	// cut short while it is on.
+	gone := func() bool {
+		_, now, err := mountsAt(mountpoint)
+		return err == nil && len(now) < len(stack)
 	}
-	return nil
-}
-
-// mountedFSType is the type of the filesystem on top at mountpoint, from
-// /proc/self/mounts.
-func mountedFSType(mounts, mountpoint string) string {
-	real, err := RealPath(mountpoint)
-	if err != nil {
-		return ""
-	}
-	fstype := ""
-	for line := range strings.Lines(mounts) {
-		if f := strings.Fields(line); len(f) > 2 && unescapeMountPath(f[1]) == real {
-			fstype = f[2]
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	look := time.NewTicker(time.Second)
+	defer look.Stop()
+	for {
+		select {
+		case err := <-done:
+			if err != nil {
+				return fmt.Errorf("umount failed: %s", cmp.Or(strings.TrimSpace(stderr.String()), err.Error()))
+			}
+			return nil
+		case <-look.C:
+			if gone() {
+				return nil
+			}
+		case <-ctx.Done():
+			if gone() {
+				return nil
+			}
+			_ = cmd.Process.Kill()
+			return fmt.Errorf("umount failed: %w", ctx.Err())
 		}
 	}
-	return fstype
+}
+
+// mountTable is a variable for the tests.
+var mountTable = "/proc/self/mounts"
+
+// mountsAt is mountpoint without links, and the types of the filesystems
+// mounted there, the one on top last.
+func mountsAt(mountpoint string) (string, []string, error) {
+	mounts, err := os.ReadFile(mountTable)
+	if err != nil {
+		return "", nil, err
+	}
+	typesAt := func(folder string) (types []string) {
+		for line := range strings.Lines(string(mounts)) {
+			if f := strings.Fields(line); len(f) > 2 && unescapeMountPath(f[1]) == folder {
+				types = append(types, f[2])
+			}
+		}
+		return types
+	}
+	// The folder itself is looked at last: one whose server went away does
+	// not answer.
+	dir, err := RealPath(filepath.Dir(mountpoint))
+	if err != nil {
+		return "", nil, err
+	}
+	folder := filepath.Join(dir, filepath.Base(mountpoint))
+	if types := typesAt(folder); len(types) > 0 {
+		return folder, types, nil
+	}
+	if folder, err = RealPath(mountpoint); err != nil {
+		return "", nil, err
+	}
+	return folder, typesAt(folder), nil
 }
 
 // DatasetMountpoint is the mountpoint property of a ZFS dataset, or "" when
