@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -68,31 +69,45 @@ func CheckSecretUse(ctx context.Context, st *store.Store, j domain.Job, cur json
 
 // RedactJob returns j as someone who may not change jobs sees it: without
 // the credentials its addresses can hold (a password in a repository URL, the
-// key in a ping or report address).
+// key in a ping or report address). A spec that cannot be read is left out.
 func RedactJob(j domain.Job) domain.Job {
 	var m map[string]any
-	if json.Unmarshal(j.Spec, &m) != nil || m == nil {
+	// Numbers stay as they were written: one that no float64 holds would
+	// otherwise fail the decode.
+	dec := json.NewDecoder(bytes.NewReader(j.Spec))
+	dec.UseNumber()
+	if err := dec.Decode(&m); err != nil {
+		j.Spec = json.RawMessage("{}")
 		return j
 	}
-	changed := false
-	if repo, ok := m["repo"].(string); ok && redactRepo(repo) != repo {
-		m["repo"], changed = redactRepo(repo), true
+	if m == nil {
+		return j
 	}
-	if ping, ok := m["pingUrl"].(string); ok && ping != "" {
-		m["pingUrl"], changed = redactAddress(ping), true
-	}
-	if r, ok := m["report"].(map[string]any); ok {
-		if u, ok := r["url"].(string); ok && u != "" {
-			r["url"], changed = redactAddress(u), true
+	redactField(m, "repo", redactRepo)
+	redactField(m, "pingUrl", redactAddress)
+	for k, v := range m {
+		if r, ok := v.(map[string]any); ok && strings.EqualFold(k, "report") {
+			redactField(r, "url", redactAddress)
 		}
 	}
-	if !changed {
-		return j
+	// Written again even when nothing was hidden: a key given twice keeps
+	// only the value that was looked at.
+	b, err := json.Marshal(m)
+	if err != nil {
+		b = []byte("{}")
 	}
-	if b, err := json.Marshal(m); err == nil {
-		j.Spec = b
-	}
+	j.Spec = b
 	return j
+}
+
+// redactField hides the field name of m, in any case: a job reads its spec
+// with encoding/json, which takes "PingURL" for pingUrl.
+func redactField(m map[string]any, name string, hide func(string) string) {
+	for k, v := range m {
+		if s, ok := v.(string); ok && s != "" && strings.EqualFold(k, name) {
+			m[k] = hide(s)
+		}
+	}
 }
 
 // RedactJobs is RedactJob on a list.
