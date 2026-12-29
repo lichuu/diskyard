@@ -63,9 +63,9 @@ func (s *Server) registerFeatureOps(api huma.API) {
 		if _, err := requireScope(ctx, "read"); err != nil {
 			return nil, err
 		}
-		sh, err := s.Store.GetShare(ctx, in.Name)
+		sh, err := s.share(ctx, in.Name)
 		if err != nil {
-			return nil, huma.Error404NotFound("share not found")
+			return nil, err
 		}
 		snaps, err := s.Host.ListSnapshots(ctx, sh.Name, sh.Path)
 		if err != nil {
@@ -96,12 +96,13 @@ func (s *Server) registerFeatureOps(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
-		sh, err := s.Store.GetShare(ctx, in.Name)
+		sh, err := s.share(ctx, in.Name)
 		if err != nil {
-			return nil, huma.Error404NotFound("share not found")
+			return nil, err
 		}
 		snap, err := s.Host.CreateSnapshot(ctx, sh.Name, sh.Path, in.Body.SnapName)
 		if err != nil {
+			s.audit(ctx, p, "snapshot.create", sh.Name+"@"+in.Body.SnapName, "error", err.Error())
 			return nil, huma.Error400BadRequest(err.Error())
 		}
 		s.audit(ctx, p, "snapshot.create", sh.Name+"@"+snap.Name, "ok", snap.Backend)
@@ -123,11 +124,12 @@ func (s *Server) registerFeatureOps(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
-		sh, err := s.Store.GetShare(ctx, in.Name)
+		sh, err := s.share(ctx, in.Name)
 		if err != nil {
-			return nil, huma.Error404NotFound("share not found")
+			return nil, err
 		}
 		if err := s.Host.DeleteSnapshot(ctx, sh.Name, sh.Path, in.Snap); err != nil {
+			s.audit(ctx, p, "snapshot.delete", sh.Name+"@"+in.Snap, "error", err.Error())
 			return nil, huma.Error400BadRequest(err.Error())
 		}
 		s.audit(ctx, p, "snapshot.delete", sh.Name+"@"+in.Snap, "ok", "")
@@ -187,6 +189,7 @@ func (s *Server) registerFeatureOps(api huma.API) {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
 		if err := s.Host.SaveCloudRemote(ctx, in.Body.Remote, secrets); err != nil {
+			s.audit(ctx, p, "cloud.remote.save", in.Body.Remote.Name, "error", err.Error())
 			return nil, huma.Error400BadRequest(err.Error())
 		}
 		s.audit(ctx, p, "cloud.remote.save", in.Body.Remote.Name, "ok", in.Body.Remote.Provider)
@@ -214,6 +217,7 @@ func (s *Server) registerFeatureOps(api huma.API) {
 			return nil, remoteInUseError(in.Name, users)
 		}
 		if err := s.Host.DeleteCloudRemote(ctx, in.Name); err != nil {
+			s.audit(ctx, p, "cloud.remote.delete", in.Name, "error", err.Error())
 			return nil, huma.Error400BadRequest(err.Error())
 		}
 		s.audit(ctx, p, "cloud.remote.delete", in.Name, "ok", "")
@@ -308,6 +312,7 @@ func (s *Server) registerFeatureOps(api huma.API) {
 		}
 		m, err := s.Store.CreateRemoteMount(ctx, s.Host, in.Body.Mount, in.Body.Password)
 		if err != nil {
+			s.audit(ctx, p, "remote.mount", in.Body.Mount.Name, "error", err.Error())
 			if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrDeclarative) {
 				return nil, huma.Error409Conflict(err.Error())
 			}
@@ -386,6 +391,7 @@ func (s *Server) registerFeatureOps(api huma.API) {
 			return nil, err
 		}
 		if err := s.Host.DisconnectShareClients(ctx, in.Name); err != nil {
+			s.audit(ctx, p, "share.disconnect", in.Name, "error", err.Error())
 			return nil, huma.Error400BadRequest(err.Error())
 		}
 		s.audit(ctx, p, "share.disconnect", in.Name, "ok", "")
@@ -528,6 +534,9 @@ func (s *Server) registerFeatureOps(api huma.API) {
 			return nil, err
 		}
 		res, err := s.Store.ImportUnraidShares(ctx, s.Host, in.Body)
+		if len(res.Created) > 0 {
+			s.Events.Publish("users")
+		}
 		if err != nil {
 			s.audit(ctx, p, "share.import.unraid", strings.Join(in.Body.Names, ","), "error", err.Error())
 			if errors.Is(err, store.ErrHostHasShares) || errors.Is(err, store.ErrDeclarative) {
@@ -541,9 +550,6 @@ func (s *Server) registerFeatureOps(api huma.API) {
 		}
 		s.audit(ctx, p, "share.import.unraid", strings.Join(res.Imported, ","), "ok", strings.Join(detail, "; "))
 		s.Events.Publish("shares")
-		if len(res.Created) > 0 {
-			s.Events.Publish("users")
-		}
 		return &struct {
 			Body domain.ImportUnraidResult
 		}{Body: res}, nil

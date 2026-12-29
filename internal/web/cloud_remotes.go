@@ -114,6 +114,7 @@ func (s *Server) registerCloudRemoteOps(api huma.API) {
 		}
 		names, err := s.Host.ImportCloudRemotes(ctx, in.Body.Names)
 		if err != nil {
+			s.audit(ctx, p, "cloud.remote.import", strings.Join(in.Body.Names, ","), "error", err.Error())
 			return nil, huma.Error400BadRequest(err.Error())
 		}
 		s.audit(ctx, p, "cloud.remote.import", strings.Join(names, ","), "ok", "")

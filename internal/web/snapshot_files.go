@@ -33,9 +33,9 @@ func (s *Server) registerSnapshotFileOps(api huma.API) {
 		if _, err := requireScope(ctx, "read"); err != nil {
 			return nil, err
 		}
-		sh, err := s.Store.GetShare(ctx, in.Name)
+		sh, err := s.share(ctx, in.Name)
 		if err != nil {
-			return nil, huma.Error404NotFound("share not found")
+			return nil, err
 		}
 		cfg, err := s.Store.GetConfig(ctx)
 		if err != nil {
@@ -80,9 +80,9 @@ func (s *Server) registerSnapshotFileOps(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
-		sh, err := s.Store.GetShare(ctx, in.Name)
+		sh, err := s.share(ctx, in.Name)
 		if err != nil {
-			return nil, huma.Error404NotFound("share not found")
+			return nil, err
 		}
 		cfg, err := s.Store.GetConfig(ctx)
 		if err != nil {
@@ -133,9 +133,9 @@ func (s *Server) registerSnapshotFileOps(api huma.API) {
 		if _, err := requireScope(ctx, "read"); err != nil {
 			return nil, err
 		}
-		sh, err := s.Store.GetShare(ctx, in.Name)
+		sh, err := s.share(ctx, in.Name)
 		if err != nil {
-			return nil, huma.Error404NotFound("share not found")
+			return nil, err
 		}
 		cfg, err := s.Store.GetConfig(ctx)
 		if err != nil {
@@ -174,9 +174,9 @@ func (s *Server) registerSnapshotFileOps(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
-		sh, err := s.Store.GetShare(ctx, in.Name)
+		sh, err := s.share(ctx, in.Name)
 		if err != nil {
-			return nil, huma.Error404NotFound("share not found")
+			return nil, err
 		}
 		cfg, err := s.Store.GetConfig(ctx)
 		if err != nil {

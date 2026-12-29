@@ -169,7 +169,18 @@ func (s *Store) ImportUnraidShares(ctx context.Context, host ShareHost, req doma
 		return nil
 	})
 	if err != nil {
-		return domain.ImportUnraidResult{Imported: []string{}}, err
+		// The shares are undone, the accounts on the host are not.
+		var kept []string
+		if result.CreatedOwner != "" {
+			kept = append(kept, "the account "+result.CreatedOwner)
+		}
+		if len(result.Created) > 0 {
+			kept = append(kept, "the share users "+strings.Join(result.Created, ", "))
+		}
+		if len(kept) > 0 {
+			err = fmt.Errorf("%w (no share was imported, but %s had been created before and stay)", err, strings.Join(kept, " and "))
+		}
+		return domain.ImportUnraidResult{Imported: []string{}, Created: result.Created, CreatedOwner: result.CreatedOwner}, err
 	}
 	return result, nil
 }
