@@ -15,6 +15,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net/http"
@@ -404,6 +405,41 @@ func TestPushToSubscribersPrunesStaleSubscriptions(t *testing.T) {
 	}
 	if subs, _ := st2.ListPushSubscriptions(ctx, ""); len(subs) != 2 {
 		t.Fatalf("subscriptions lost across restart: %d", len(subs))
+	}
+}
+
+type pushTransport func(*http.Request) (*http.Response, error)
+
+func (f pushTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestPushReachesDevicesBehindSilentOnes(t *testing.T) {
+	st := openPushStore(t, t.TempDir())
+	defer st.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	for i := range 4 {
+		if _, err := st.SavePushSubscription(ctx, newFakeUA(t, fmt.Sprintf("https://push.example.com/%d", i)).sub); err != nil {
+			t.Fatal(err)
+		}
+	}
+	subs, err := st.ListPushSubscriptions(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := subs[len(subs)-1].Endpoint
+	// Only the last device answers. The others use up the whole time of one request.
+	client := &http.Client{Timeout: time.Second, Transport: pushTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() != last {
+			<-r.Context().Done()
+		}
+		if err := r.Context().Err(); err != nil {
+			return nil, err
+		}
+		return &http.Response{StatusCode: http.StatusCreated, Body: http.NoBody, Header: http.Header{}, Request: r}, nil
+	})}
+	rep, err := PushToSubscribers(ctx, st, client, "", "", []byte("pool degraded"))
+	if err == nil || rep.Sent != 1 || rep.Failed != 3 {
+		t.Fatalf("report %+v, error %v", rep, err)
 	}
 }
 
