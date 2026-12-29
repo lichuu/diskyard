@@ -77,10 +77,7 @@ func validatePushEndpoint(endpoint string) error {
 		}
 	}
 	u, err := url.Parse(endpoint)
-	if err != nil {
-		return fmt.Errorf("invalid push endpoint: %w", err)
-	}
-	if u.Scheme != "https" || u.Host == "" || u.Opaque != "" {
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.Opaque != "" {
 		return errors.New("push endpoint must be an https:// URL")
 	}
 	if u.User != nil {

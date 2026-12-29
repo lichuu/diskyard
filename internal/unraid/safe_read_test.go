@@ -1,11 +1,13 @@
 package unraid
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // Others may be able to write to the folder the agent reads as root.
@@ -97,5 +99,53 @@ func TestReadPreviewsFirstSMBPasswordEntry(t *testing.T) {
 	}
 	if len(cfg.Users) != 1 || cfg.Users[0].HasSMBPassword || !strings.Contains(strings.Join(cfg.Notes, "\n"), "a password must be set") {
 		t.Errorf("preview should reflect the first entry used during import: %+v", cfg)
+	}
+}
+
+// Opening a named pipe waits for a writer.
+func TestReadDoesNotWaitForAPipe(t *testing.T) {
+	pipe := filepath.Join(t.TempDir(), "config")
+	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan [2]error, 1)
+	go func() {
+		_, folder := Read(pipe)
+		_, file := ReadSMBPasswd(filepath.Join(pipe, "smbpasswd"))
+		done <- [2]error{folder, file}
+	}()
+	select {
+	case got := <-done:
+		for _, err := range got {
+			if err == nil || !strings.Contains(err.Error(), "not a directory") {
+				t.Errorf("reading a pipe: %v", err)
+			}
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("reading a pipe waits for a writer")
+	}
+}
+
+// Go walks a map in another order every time.
+func TestReadNotesComeInTheSameOrder(t *testing.T) {
+	dir := t.TempDir()
+	var file, want strings.Builder
+	for _, name := range []string{"ann", "bob", "carol", "dora", "emil", "fritz"} {
+		fmt.Fprintf(&want, "smbpasswd has a password for %s, which passwd does not list; it is not imported\n", name)
+	}
+	for _, name := range []string{"fritz", "carol", "ann", "emil", "dora", "bob"} {
+		fmt.Fprintf(&file, "%s:1000:X:0123456789abcdef0123456789abcdef:\n", name)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "smbpasswd"), []byte(file.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for range 20 {
+		cfg, err := Read(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(cfg.Notes, "\n") + "\n"; got != want.String() {
+			t.Fatalf("notes:\n%swant:\n%s", got, want.String())
+		}
 	}
 }
