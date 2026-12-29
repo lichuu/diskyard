@@ -81,7 +81,12 @@ func TestReadersSeeNoCredentialsInJobs(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("create: %d %s", rec.Code, rec.Body)
 	}
-	secrets := []string{"hunter2", "uuid-1234", "uuid-5678"}
+	if rec := doJSON(h, "POST", "/api/v1/jobs", map[string]any{
+		"name": "Check 2", "enabled": true, "kind": "backup.verify", "secret": "pw",
+		"spec": map[string]any{"repo": "/mnt/repo", "PingURL": "https://hc.example/uuid-9012"}}, admin, ""); rec.Code != http.StatusOK {
+		t.Fatalf("create with a key in another case: %d %s", rec.Code, rec.Body)
+	}
+	secrets := []string{"hunter2", "uuid-1234", "uuid-5678", "uuid-9012"}
 	read := doJSON(h, "GET", "/api/v1/jobs", nil, nil, keyWith(t, srv.Auth, "reader", "read")).Body.String()
 	full := doJSON(h, "GET", "/api/v1/jobs", nil, admin, "").Body.String()
 	for _, s := range secrets {

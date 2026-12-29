@@ -3,6 +3,7 @@ package jobs_test
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"diskyard/internal/domain"
@@ -33,6 +34,33 @@ func TestPullKeyStaysWithItsServer(t *testing.T) {
 	} {
 		if err != nil {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// A job reads its spec with encoding/json, which takes keys in any case. What
+// a reader sees must hide the same addresses.
+func TestRedactJobHidesAddressesHoweverTheyAreWritten(t *testing.T) {
+	for name, spec := range map[string]string{
+		"as documented":    `{"repo":"rest:https://bob:k3y@b.example/","pingUrl":"https://p.example/k3y","report":{"url":"https://r.example/k3y"}}`,
+		"other case":       `{"Repo":"rest:https://bob:k3y@b.example/","PINGURL":"https://p.example/k3y","Report":{"URL":"https://r.example/k3y"}}`,
+		"both cases":       `{"pingUrl":"https://p.example/k3y","pingurl":"https://p.example/k3y"}`,
+		"a key twice":      `{"pingUrl":"https://p.example/k3y","pingUrl":""}`,
+		"a huge number":    `{"pingUrl":"https://p.example/k3y","n":1e700}`,
+		"cut off":          `{"pingUrl":"https://p.example/k3y"`,
+		"not an object":    `["https://p.example/k3y"]`,
+		"empty":            ``,
+		"more behind it":   `{"pingUrl":""}{"pingUrl":"https://p.example/k3y"}`,
+		"report is a list": `{"pingUrl":"https://p.example/k3y","report":[]}`,
+	} {
+		got := jobs.RedactJob(domain.Job{Spec: json.RawMessage(spec)}).Spec
+		if !json.Valid(got) || strings.Contains(string(got), "k3y") {
+			t.Errorf("%s: a reader sees %s", name, got)
+		}
+	}
+	for _, spec := range []string{`{"keep":12345678901234567890,"paths":["/srv/a"],"repo":"/mnt/repo"}`, `null`} {
+		if got := string(jobs.RedactJob(domain.Job{Spec: json.RawMessage(spec)}).Spec); got != spec {
+			t.Errorf("%s became %s", spec, got)
 		}
 	}
 }
