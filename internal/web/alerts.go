@@ -49,7 +49,10 @@ func (s *Server) registerAlertOps(api huma.API) {
 				routes[i].Config = nil
 			}
 		}
-		settings, _ := s.Store.GetAlertSettings(ctx)
+		settings, err := s.Store.GetAlertSettings(ctx)
+		if err != nil {
+			return nil, huma.Error500InternalServerError(err.Error())
+		}
 		return &struct{ Body alertsBody }{Body: alertsBody{Active: active, Routes: routes, Settings: settings}}, nil
 	})
 

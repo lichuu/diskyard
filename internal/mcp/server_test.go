@@ -371,7 +371,7 @@ func TestShareRevisionAndIDEnforcementViaMCP(t *testing.T) {
 }
 
 func TestDeleteUserRefusedWhenInUseViaMCP(t *testing.T) {
-	srv, _, host, _, _ := newTestMCPServer(t)
+	srv, st, host, _, _ := newTestMCPServer(t)
 	admin := auth.Principal{Actor: "key:admin", Role: "admin", AuthMethod: "apikey", Scopes: []string{"admin"}}
 
 	// Bind alice to a share
@@ -396,8 +396,14 @@ func TestDeleteUserRefusedWhenInUseViaMCP(t *testing.T) {
 	if pw := callToolHTTP(t, srv, admin, "set_user_password", map[string]string{"name": "tempuser", "password": "another-password-456"}); pw.Error != nil || pw.Result.IsError {
 		t.Fatalf("set_user_password tempuser: %+v", pw)
 	}
+	if err := st.SetUserLink(t.Context(), "tempuser", "temp@example.com"); err != nil {
+		t.Fatal(err)
+	}
 	if dl := callToolHTTP(t, srv, admin, "delete_user", map[string]string{"name": "tempuser"}); dl.Error != nil || dl.Result.IsError {
 		t.Fatalf("delete_user tempuser: %+v", dl)
+	}
+	if links, err := st.ListUserLinks(t.Context()); err != nil || len(links) != 0 {
+		t.Fatalf("links after delete_user: %v %v", links, err)
 	}
 
 	users, _ := host.ListUsers(context.Background())
@@ -412,6 +418,20 @@ func TestDeleteUserRefusedWhenInUseViaMCP(t *testing.T) {
 	}
 	if !foundAlice || foundTemp {
 		t.Fatalf("unexpected users state: foundAlice=%v foundTemp=%v", foundAlice, foundTemp)
+	}
+}
+
+func TestListUsersReportsAnUnreadableDatabaseViaMCP(t *testing.T) {
+	srv, st, _, _, _ := newTestMCPServer(t)
+	admin := auth.Principal{Actor: "key:admin", Role: "admin", AuthMethod: "apikey", Scopes: []string{"admin"}}
+	if res := callToolHTTP(t, srv, admin, "list_users", nil); res.Error != nil || res.Result.IsError {
+		t.Fatalf("list_users: %+v", res)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if res := callToolHTTP(t, srv, admin, "list_users", nil); res.Error == nil && !res.Result.IsError {
+		t.Fatalf("list_users without a database: %+v", res)
 	}
 }
 

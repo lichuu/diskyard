@@ -1005,7 +1005,10 @@ func (m *Manager) loadOIDC(ctx context.Context) (*domain.OIDCConfig, *oauth2.Con
 	if sysCfg.OIDC == nil || !sysCfg.OIDC.Enabled || sysCfg.OIDC.Issuer == "" {
 		return nil, nil, nil, errors.New("OIDC is not enabled")
 	}
-	secretBytes, _ := m.Store.GetSecret(ctx, OIDCSecretName)
+	secretBytes, err := m.Store.GetSecret(ctx, OIDCSecretName)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, nil, nil, err
+	}
 	provider, err := m.oidcProvider(ctx, sysCfg.OIDC.Issuer)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("oidc discovery: %w", err)

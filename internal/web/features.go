@@ -406,8 +406,14 @@ func (s *Server) registerFeatureOps(api huma.API) {
 		if _, err := requireScope(ctx, "shares:write"); err != nil {
 			return nil, err
 		}
-		cfg, _ := s.Store.GetConfig(ctx)
-		existing, _ := s.Store.ListShares(ctx)
+		cfg, err := s.Store.GetConfig(ctx)
+		if err != nil {
+			return nil, huma.Error500InternalServerError(err.Error())
+		}
+		existing, err := s.Store.ListShares(ctx)
+		if err != nil {
+			return nil, huma.Error500InternalServerError(err.Error())
+		}
 		list, err := s.Host.InspectImportableShares(ctx, cfg, existing)
 		if err != nil {
 			return nil, huma.Error502BadGateway(err.Error())

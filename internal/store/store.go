@@ -419,6 +419,37 @@ func (s *Store) DeleteUserLink(ctx context.Context, shareUser string) error {
 	return err
 }
 
+// DeleteShareUser removes a share user that no share names, and its sign-on
+// link. The link goes first: one left behind would give the next user of that
+// name to whoever signs in with the old address.
+func (s *Store) DeleteShareUser(ctx context.Context, name string, deleteOnHost func() error) error {
+	shares, err := s.ListShares(ctx)
+	if err != nil {
+		return err
+	}
+	for _, sh := range shares {
+		if _, used := sh.SMB.Users[name]; used || sh.SMB.ForceUser == name {
+			return fmt.Errorf("%w: user is still referenced by share %s", ErrConflict, sh.Name)
+		}
+	}
+	links, err := s.ListUserLinks(ctx)
+	if err != nil {
+		return err
+	}
+	if err := s.DeleteUserLink(ctx, name); err != nil {
+		return err
+	}
+	if err := deleteOnHost(); err != nil {
+		if email := links[name]; email != "" {
+			if linkErr := s.SetUserLink(context.WithoutCancel(ctx), name, email); linkErr != nil {
+				return fmt.Errorf("%w; its link to %s could not be put back: %v", err, email, linkErr)
+			}
+		}
+		return err
+	}
+	return nil
+}
+
 // --- Sessions ---
 
 type Session struct {
