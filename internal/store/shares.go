@@ -182,6 +182,9 @@ func (s *Store) SaveShare(ctx context.Context, host ShareHost, sh domain.Share, 
 				sh.Name = cur.Name
 			}
 			if sh.Name != cur.Name {
+				if err := s.declarativeAllowsTx(ctx, tx, cur.Name); err != nil {
+					return err
+				}
 				if err := s.renameShareTx(ctx, tx, shares, cur, sh.Name); err != nil {
 					return err
 				}
