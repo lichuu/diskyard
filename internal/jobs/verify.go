@@ -269,7 +269,7 @@ func (d *backupVerifyDriver) sendVerifyPing(ctx context.Context, pingURL string,
 		if err != nil {
 			return err
 		}
-		u.Path = strings.TrimRight(u.Path, "/") + "/fail"
+		domain.AddFailPath(u)
 		targetURL = u.String()
 	}
 	// Report failures even when the run itself was canceled or timed out.

@@ -147,11 +147,7 @@ func postReport(ctx context.Context, r jobReport, token string, ok bool, summary
 		u.RawQuery = q.Encode()
 	default:
 		if !ok {
-			// On the escaped path: a %2F in the address is part of a name.
-			u.RawPath = strings.TrimRight(u.EscapedPath(), "/") + "/fail"
-			if u.Path, err = url.PathUnescape(u.RawPath); err != nil {
-				return errors.New("the report address is not valid")
-			}
+			domain.AddFailPath(u)
 		}
 		body = strings.NewReader(summary)
 	}

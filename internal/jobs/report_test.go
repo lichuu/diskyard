@@ -241,5 +241,11 @@ func TestReportFailureAddress(t *testing.T) {
 		if got := <-target; got != want {
 			t.Errorf("%q reported to %s, want %s", path, got, want)
 		}
+		if err := (&backupVerifyDriver{}).sendVerifyPing(t.Context(), srv.URL+path, false, "problem"); err != nil {
+			t.Fatal(err)
+		}
+		if got := <-target; got != want {
+			t.Errorf("a verify job reported %q to %s, want %s", path, got, want)
+		}
 	}
 }

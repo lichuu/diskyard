@@ -331,7 +331,7 @@ func appendFailPath(endpoint string) (string, error) {
 	if err != nil {
 		return "", errors.New("heartbeat endpoint is not a valid URL")
 	}
-	u.Path = strings.TrimRight(u.Path, "/") + "/fail"
+	domain.AddFailPath(u)
 	return u.String(), nil
 }
 
@@ -368,6 +368,9 @@ func redactURLError(err error) error {
 	var ue *url.Error
 	if !errors.As(err, &ue) {
 		return err
+	}
+	if ue.Op == "parse" { // the reason quotes a part of the address
+		return errors.New("endpoint is not a valid URL")
 	}
 	host := "endpoint"
 	if u, perr := url.Parse(ue.URL); perr == nil && u.Host != "" {

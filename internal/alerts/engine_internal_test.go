@@ -151,6 +151,7 @@ func TestHeartbeatPingAddresses(t *testing.T) {
 		{name: "kuma healthy", endpoint: "https://kuma.example/api/push/tok?status=up", ok: true, reason: "ok", want: "GET https://kuma.example/api/push/tok?status=up"},
 		{name: "kuma explicit", endpoint: "https://kuma.example/api/push/tok?status=up", config: map[string]string{"failEndpoint": "https://kuma.example/api/push/tok?status=down"}, reason: "x", want: "POST https://kuma.example/api/push/tok?status=down"},
 		{name: "healthchecks", endpoint: "https://hc-ping.com/uuid", reason: "x", want: "POST https://hc-ping.com/uuid/fail"},
+		{name: "healthchecks with an escaped slash", endpoint: "https://hc-ping.com/key/a%2Fb/?x=1", reason: "x", want: "POST https://hc-ping.com/key/a%2Fb/fail?x=1"},
 		{name: "healthchecks healthy", endpoint: "https://hc-ping.com/uuid", ok: true, reason: "ok", want: "GET https://hc-ping.com/uuid"},
 		{name: "healthchecks named external", endpoint: "https://hc-ping.com/key/external", reason: "x", want: "POST https://hc-ping.com/key/external/fail"},
 		{name: "healthchecks named external, healthy", endpoint: "https://hc-ping.com/key/external", ok: true, reason: "ok", want: "POST https://hc-ping.com/key/external"},
@@ -173,6 +174,22 @@ func TestHeartbeatPingAddresses(t *testing.T) {
 				t.Fatalf("got  %q\nwant %q", got, c.want)
 			}
 		})
+	}
+}
+
+// An address is often a key. The reason why it cannot be read quotes parts of
+// it, and the error reaches the log and the API.
+func TestUnreadableAddressStaysOutOfErrors(t *testing.T) {
+	e := &Engine{client: &http.Client{Transport: &recordingTransport{status: 200}}}
+	for _, endpoint := range []string{"https://ntfy.example:s3cret", "https://ntfy.example/%s3cret"} {
+		for name, err := range map[string]error{
+			"json":      e.postJSON(t.Context(), endpoint, "x", ""),
+			"heartbeat": e.pingHeartbeat(t.Context(), domain.AlertRoute{Kind: "heartbeat", Endpoint: endpoint}, "", true, "ok"),
+		} {
+			if err == nil || strings.Contains(err.Error(), "s3") {
+				t.Errorf("%s to %s: %v", name, endpoint, err)
+			}
+		}
 	}
 }
 
