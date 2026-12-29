@@ -154,7 +154,7 @@ func (d *backupWatchDriver) Run(ctx context.Context, jobID string, spec json.Raw
 		for _, v := range secrets {
 			text = sanitizeSecret(text, v)
 		}
-		return redactRepo(text)
+		return domain.HideRepoLoginIn(text, repo)
 	}
 
 	var (
@@ -174,7 +174,7 @@ func (d *backupWatchDriver) Run(ctx context.Context, jobID string, spec json.Raw
 		return "", fmt.Errorf("unsupported backup watch tool %q", s.Tool)
 	}
 
-	displayRepo := redactRepo(repo)
+	displayRepo := domain.HideRepoLogin(repo)
 	_, _ = fmt.Fprintf(logOut, "Watching %s repository %s (maxAgeHours=%d)\n", s.Tool, displayRepo, maxAgeHours)
 
 	timeout := cmp.Or(d.timeout, watchTimeout)
@@ -468,7 +468,7 @@ func missingWatchInputs(tool, repo string, creds domain.RepoCredentials) error {
 	if len(missing) == 0 {
 		return nil
 	}
-	return fmt.Errorf("cannot check %s repository %s: %s not set (Protection -> the job's Edit, or Backups -> Storage credentials)", tool, redactRepo(repo), strings.Join(missing, ", "))
+	return fmt.Errorf("cannot check %s repository %s: %s not set (Protection -> the job's Edit, or Backups -> Storage credentials)", tool, domain.HideRepoLogin(repo), strings.Join(missing, ", "))
 }
 
 // watchSnapshot is one snapshot of a listing that names its folders.

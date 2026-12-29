@@ -300,7 +300,7 @@ func (m *MockHost) RunBackup(_ context.Context, req domain.BackupRequest, logOut
 	}
 	m.mu.Unlock()
 	if logOut != nil {
-		_, _ = fmt.Fprintf(logOut, "%s backup --tag %s %v -> %s\nsnapshot %s saved\n", engine, tag, paths, repo, id)
+		_, _ = fmt.Fprintf(logOut, "%s backup --tag %s %v -> %s\nsnapshot %s saved\n", engine, tag, paths, domain.HideRepoLogin(repo), id)
 	}
 	return domain.BackupResult{
 		Summary: fmt.Sprintf("Saved %s snapshot %s (tag %s)", engine, id, tag),

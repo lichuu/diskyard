@@ -83,7 +83,7 @@ func RedactJob(j domain.Job) domain.Job {
 	if m == nil {
 		return j
 	}
-	redactField(m, "repo", redactRepo)
+	redactField(m, "repo", domain.HideRepoLogin)
 	redactField(m, "pingUrl", redactAddress)
 	for k, v := range m {
 		if r, ok := v.(map[string]any); ok && strings.EqualFold(k, "report") {

@@ -101,7 +101,7 @@ func (s *Server) checkBackupRepoPolicy(tool, repo string) error {
 		return nil
 	}
 	if !filepath.IsAbs(local) {
-		return fmt.Errorf("local %s repository %q must be an absolute path inside agent policy shareRoots", tool, repo)
+		return fmt.Errorf("local %s repository %q must be an absolute path inside agent policy shareRoots", tool, domain.HideRepoLogin(repo))
 	}
 	if err := s.checkPathInsidePolicy(local); err != nil {
 		return fmt.Errorf("%s repository: %w", tool, err)
@@ -147,7 +147,7 @@ func backupRepoLocalPath(tool, repo string) (string, bool, error) {
 	case "pbs":
 		// [[user@]host[:port]:]datastore — an API endpoint, never a path.
 		if strings.Contains(repo, "/") {
-			return "", false, fmt.Errorf("pbs repository %q is not a valid [[user@]host[:port]:]datastore", repo)
+			return "", false, fmt.Errorf("pbs repository %q is not a valid [[user@]host[:port]:]datastore", domain.HideRepoLogin(repo))
 		}
 		return "", false, nil
 	default:

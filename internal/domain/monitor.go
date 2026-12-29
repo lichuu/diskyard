@@ -8,10 +8,12 @@ import (
 // maxMonitorError is how much of a reason goes into a monitor's address.
 const maxMonitorError = 300
 
-var urlUserinfoRe = regexp.MustCompile(`(://)[^/@\s]+@`)
+// A password can hold an @ itself: the last one ends it.
+var urlUserinfoRe = regexp.MustCompile(`(://)[^/\s]+@`)
 
 // RedactURLUserinfo hides the credentials in addresses such as
-// rest:https://user:pass@host/ wherever they appear in s.
+// rest:https://user:pass@host/ wherever they appear in s. HideRepoLogin does
+// it for a single address, HideRepoLoginIn where the address is known.
 func RedactURLUserinfo(s string) string {
 	return urlUserinfoRe.ReplaceAllString(s, "${1}***@")
 }

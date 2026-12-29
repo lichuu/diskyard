@@ -90,7 +90,7 @@ func newRusticSession(repo string, creds domain.RepoCredentials) (*toolSession, 
 	if err != nil {
 		return nil, rusticAddr{}, err
 	}
-	s := &toolSession{env: backupToolBaseEnv()}
+	s := &toolSession{env: backupToolBaseEnv(), repo: repo}
 	if creds.Password != "" {
 		s.secrets = append(s.secrets, creds.Password)
 		s.env = append(s.env, "RUSTIC_PASSWORD="+creds.Password)
@@ -148,7 +148,7 @@ func rusticAddress(repo string, env map[string]string) (rusticAddr, error) {
 	case "local":
 		p := strings.TrimPrefix(repo, "local:")
 		if !filepath.IsAbs(p) || filepath.Clean(p) != p {
-			return rusticAddr{}, fmt.Errorf("rustic takes a local repository only by its full path, not %q", repo)
+			return rusticAddr{}, fmt.Errorf("rustic takes a local repository only by its full path, not %q", domain.HideRepoLogin(repo))
 		}
 		// "local:" always: Rustic reads a path with a colon in it as
 		// <backend>:<location> otherwise.
@@ -203,7 +203,7 @@ func s3Address(repo string) (endpoint, bucket, root string, err error) {
 func rusticS3(repo string, env map[string]string) (rusticAddr, error) {
 	endpoint, bucket, root, err := s3Address(repo)
 	if err != nil {
-		return rusticAddr{}, fmt.Errorf("rustic cannot use S3 repository %q: %w", repo, err)
+		return rusticAddr{}, fmt.Errorf("rustic cannot use S3 repository %q: %w", domain.HideRepoLogin(repo), err)
 	}
 	region := env["AWS_DEFAULT_REGION"]
 	if region == "" {

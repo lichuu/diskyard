@@ -166,19 +166,6 @@ func jsonInt(n int) string {
 	return string(b)
 }
 
-func TestRedactRepo(t *testing.T) {
-	cases := map[string]string{
-		"rest:https://alice:hunter2@backup.local:8000/nas": "rest:https://***@backup.local:8000/nas",
-		"s3:s3.amazonaws.com/bucket":                       "s3:s3.amazonaws.com/bucket",
-		"/mnt/repo":                                        "/mnt/repo",
-	}
-	for in, want := range cases {
-		if got := redactRepo(in); got != want {
-			t.Fatalf("redactRepo(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
-
 // verifyHostSpy is the mock host plus a record of the verification the
 // root agent was asked to run.
 type verifyHostSpy struct {

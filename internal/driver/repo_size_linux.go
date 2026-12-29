@@ -71,7 +71,7 @@ func (h *LinuxHost) MeasureRepository(ctx context.Context, repo string, creds do
 	ctx, cancel := context.WithTimeout(ctx, maxMeasureTime)
 	defer cancel()
 	// What a server answers ends up in errors, and it may repeat the key.
-	mask := &toolSession{}
+	mask := &toolSession{repo: repo}
 	for _, f := range domain.RepoCredentialFields("restic", repo) {
 		if v := creds.Env[f.Key]; v != "" && f.Secret {
 			mask.secrets = append(mask.secrets, v)

@@ -551,7 +551,7 @@ func sftpAddress(repo string) (sftpTarget, error) {
 func rusticSFTP(repo string, env map[string]string) (rusticAddr, error) {
 	t, err := sftpAddress(repo)
 	if err != nil {
-		return rusticAddr{}, fmt.Errorf("rustic cannot use SFTP repository %q: %w", repo, err)
+		return rusticAddr{}, fmt.Errorf("rustic cannot use SFTP repository %q: %w", domain.HideRepoLogin(repo), err)
 	}
 	if env == nil {
 		return rusticAddr{repository: "rclone:" + rcloneRemoteName + ":" + t.path}, nil

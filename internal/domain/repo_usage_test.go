@@ -27,6 +27,36 @@ func TestRepoWithoutLogin(t *testing.T) {
 	}
 }
 
+func TestHideRepoLogin(t *testing.T) {
+	for in, want := range map[string]string{
+		"rest:https://user:pa55word@h:8000/nas":    "rest:https://***@h:8000/nas",
+		"rest:https://user:fir@SEC@h/nas":          "rest:https://***@h/nas",
+		"rest:https://user:fir/SEC@h:8000/nas":     "rest:https://***@h:8000/nas",
+		"rest:https://user:fir/S@EC@h:8000/nas":    "rest:https://***@h:8000/nas",
+		"rest:https://user:fir SEC#?%@h:8000/nas/": "rest:https://***@h:8000/nas/",
+		"rest:https://h:8000/a@b":                  "rest:https://h:8000/a@b",
+		"s3:s3.amazonaws.com/bucket":               "s3:s3.amazonaws.com/bucket",
+		"sftp:bob@h:/srv/r":                        "sftp:bob@h:/srv/r",
+		"/mnt/a@b":                                 "/mnt/a@b",
+		"":                                         "",
+	} {
+		if got := HideRepoLogin(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+	repo := "rest:https://user:fir/SEC RET@h:8000/nas/"
+	text := "open " + repo + ": no\nand rest:https://a:one@TWO@x.example/b, rest:https://c:three@y.example/d"
+	want := "open rest:https://***@h:8000/nas/: no\nand rest:https://***@x.example/b, rest:https://***@y.example/d"
+	if got := HideRepoLoginIn(text, repo); got != want {
+		t.Errorf("%q, want %q", got, want)
+	}
+	for _, repo := range []string{"", "/", "/srv/r"} {
+		if got := HideRepoLoginIn("a /srv/r b", repo); got != "a /srv/r b" {
+			t.Errorf("%q: %q", repo, got)
+		}
+	}
+}
+
 func TestRepoCost(t *testing.T) {
 	for repo, known := range map[string]bool{
 		"b2:bucket:nas": true, "s3:https://s3.us-west-004.backblazeb2.com/b/r": true, "s3:s3.eu-central-003.backblazeb2.com/b": true,
