@@ -21,6 +21,7 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -400,10 +401,18 @@ func PushToSubscribers(ctx context.Context, st *store.Store, client *http.Client
 	if client == nil {
 		client = defaultPushClient()
 	}
+	// All at once: a device that does not answer must not use up the time of the others.
+	results := make([]error, len(subs))
+	var wg sync.WaitGroup
+	for i, sub := range subs {
+		wg.Go(func() {
+			results[i] = SendWebPush(ctx, client, sub, keys.PublicKey, keys.PrivateKey, subject, payload)
+		})
+	}
+	wg.Wait()
 	var errs []error
-	for _, sub := range subs {
-		err := SendWebPush(ctx, client, sub, keys.PublicKey, keys.PrivateKey, subject, payload)
-		switch {
+	for i, sub := range subs {
+		switch err := results[i]; {
 		case err == nil:
 			rep.Sent++
 		case errors.Is(err, ErrPushSubscriptionGone):
