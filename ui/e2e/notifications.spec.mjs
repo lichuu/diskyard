@@ -60,6 +60,10 @@ async function clearDismissals(page) {
   expect(status).toBe(200);
 }
 
+// What the server keeps. The console shows a change first and saves it after,
+// so wait for the save: poll this after a click.
+const stored = (page) => page.evaluate(async () => (await (await fetch('/api/v1/me/dismissed-notices')).json()).dismissed);
+
 const bell = (page) => page.getByRole('button', { name: /^Notifications/ });
 const panel = (page) => page.getByRole('dialog', { name: 'Notifications' });
 const shown = (page) => panel(page).getByRole('list', { name: 'Needs a look' }).getByRole('listitem');
@@ -155,6 +159,7 @@ test('a dismissed notice stays away after a reload and in another browser, and c
   await expect(shown(page)).toHaveCount(before - 1);
   if (before > 1) await expect(bell(page)).toHaveAccessibleName(`Notifications, ${before - 1} need a look`);
   await expect(panel(page)).toContainText('Dismissed (1)');
+  await expect.poll(() => stored(page)).toHaveLength(1);
 
   await page.reload();
   await openBell(page);
@@ -195,9 +200,8 @@ test('clear all puts everything away, failures only for a day', async ({ page })
   await expect(hidden(page)).toHaveCount(n);
   await expect(hidden(page).filter({ hasText: 'Pool cache' })).toContainText(/Hidden until \d{1,2}:\d\d.* (today|tomorrow)/);
   // The server holds the failure for a day, the rest while unchanged.
-  const stored = await page.evaluate(async () => (await (await fetch('/api/v1/me/dismissed-notices')).json()).dismissed);
-  expect(stored).toHaveLength(n);
-  const failures = stored.filter((d) => d.until);
+  await expect.poll(() => stored(page)).toHaveLength(n);
+  const failures = (await stored(page)).filter((d) => d.until);
   expect(failures.length).toBeGreaterThanOrEqual(1);
   for (const d of failures) {
     const left = Date.parse(d.until) - Date.now();
@@ -216,6 +220,7 @@ test('a dismissed notice comes back when it gets worse', async ({ page }) => {
   const pool = () => shown(page).filter({ hasText: 'Pool cache (btrfs)' });
   await pool().getByRole('button', { name: 'Dismiss' }).click();
   await expect(pool()).toHaveCount(0);
+  await expect.poll(() => stored(page)).toHaveLength(1);
 
   // Same warning, read again: still away.
   await openBell(page);
@@ -229,7 +234,7 @@ test('a dismissed notice comes back when it gets worse', async ({ page }) => {
   await expect(pool()).toContainText('98% full');
   await expect(pool().getByRole('button', { name: 'Hide for a day' })).toBeVisible();
   // The old dismissal no longer applies, so it was dropped.
-  await expect.poll(() => page.evaluate(async () => (await (await fetch('/api/v1/me/dismissed-notices')).json()).dismissed)).toEqual([]);
+  await expect.poll(() => stored(page)).toEqual([]);
 });
 
 const degradedTank = {
