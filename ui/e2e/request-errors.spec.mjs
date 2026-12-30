@@ -40,3 +40,12 @@ test('an unreadable account reply leaves Create account ready to retry', async (
   await expect(form.locator('.notice.bad')).toBeVisible();
   await expect(save).toBeEnabled();
 });
+
+test('a lost folder listing reports the error in the picker', async ({ page }) => {
+  await page.goto('/#/shares');
+  await expect(page.locator('[data-share="media"]')).toBeVisible();
+  await page.route('**/api/v1/folders*', (route) => route.abort());
+  await page.getByText('New share', { exact: true }).click();
+  await page.getByText('Browse', { exact: true }).click();
+  await expect(page.locator('.folder-picker .notice.bad')).toBeVisible();
+});

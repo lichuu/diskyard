@@ -331,3 +331,38 @@ test('saving a share once keeps its original size limit', async ({ page }) => {
   expect(saves).toHaveLength(0);
   await expect(form).toHaveCount(0);
 });
+
+test('the folder list follows the last path opened', async ({ page }) => {
+  await signIn(page);
+  await page.goto('/#/shares/folders');
+  const first = await holdResponse(page, '**/folders?path=*tank', { folders: [{ path: '/mnt/tank/old' }] });
+  await page.route('**/folders?path=*media', (route) => route.fulfill({ json: { folders: [{ path: '/srv/media/new' }] } }));
+  await page.locator('[data-folder="/mnt/tank"] .folder-link').click();
+  await first.started;
+  await page.locator('[data-folder="/srv/media"] .folder-link').click();
+  const selected = page.locator('[data-folder="/srv/media/new"]');
+  await expect(selected).toBeVisible();
+  await first.finish();
+  await expect(selected).toBeVisible();
+});
+
+test('the folder picker follows the last path opened', async ({ page }) => {
+  await signIn(page);
+  await page.goto('/#/shares');
+  await expect(shareRow(page, 'media')).toBeVisible();
+  await page.getByText('New share', { exact: true }).click();
+  const picker = page.locator('.folder-picker');
+  await page.route('**/api/v1/folders*', (route) => route.fulfill({ json: { folders: [
+    { name: 'first', path: '/srv/first' }, { name: 'last', path: '/srv/last' },
+  ] } }));
+  await page.getByText('Browse', { exact: true }).click();
+  const first = await holdResponse(page, '**/folders?path=*first', { folders: [] });
+  await page.route('**/folders?path=*last', (route) => route.fulfill({ json: { folders: [] } }));
+  await picker.getByText('first/').click();
+  await first.started;
+  await picker.getByText('last/').click();
+  await expect(picker).toContainText('No folders inside /srv/last');
+  await first.finish();
+  await picker.getByText('Use this folder').click();
+  await expect(page.getByLabel('Folder', { exact: true })).toHaveValue('/srv/last');
+});

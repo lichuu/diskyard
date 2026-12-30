@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { api, apiErr } from '../lib/client';
+  import { api, apiErr, requestError } from '../lib/client';
   import { folderBreadcrumbs, parentFolderPath } from '../lib/folderBrowser';
   import type { FolderEntry } from '../lib/shares';
 
@@ -24,10 +24,13 @@
 
   const crumbs = $derived(folderBreadcrumbs(browsePath, roots));
 
+  let folderRequest = 0;
   async function open(path: string) {
+    const request = ++folderRequest;
     loading = true;
     err = '';
-    const res = await api.GET('/api/v1/folders', path ? { params: { query: { path } } } : {});
+    const res = await api.GET('/api/v1/folders', path ? { params: { query: { path } } } : {}).catch(requestError);
+    if (request !== folderRequest) return;
     loading = false;
     if (res.error) {
       err = apiErr(res.error);

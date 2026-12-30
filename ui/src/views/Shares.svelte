@@ -221,7 +221,9 @@
   let newDefAclName = $state('');
   let newDefAclPerm = $state('rwx');
 
+  let loadRequest = 0;
   async function loadAll(silent = false) {
+    const request = ++loadRequest;
     if (!silent) err = '';
     const [sessRes, sRes, uRes, fRes, cRes] = await Promise.all([
       api.GET('/api/v1/session').catch(requestError),
@@ -230,6 +232,7 @@
       api.GET('/api/v1/folders', folderBrowsePath ? { params: { query: { path: folderBrowsePath } } } : {}).catch(requestError),
       api.GET('/api/v1/config').catch(requestError),
     ]);
+    if (request !== loadRequest) return;
     if (cRes.data) shareHost = cRes.data.shareHost ?? '';
     if (sessRes.data) {
       session = sessRes.data;
