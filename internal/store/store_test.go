@@ -301,3 +301,44 @@ func TestListSharesDuringApply(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSimultaneousDatabaseOpen(t *testing.T) {
+	for _, upgrade := range []bool{false, true} {
+		path := filepath.Join(t.TempDir(), "diskyard.db")
+		if upgrade {
+			st, err := store.Open(path, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			st.Close()
+			db, err := store.OpenRawForTest(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = db.Exec("ALTER TABLE shares DROP COLUMN no_backup")
+			db.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		start := make(chan struct{})
+		done := make(chan error)
+		for range 8 {
+			go func() {
+				<-start
+				st, err := store.Open(path, "")
+				if err == nil {
+					_, err = st.ListShares(t.Context())
+					st.Close()
+				}
+				done <- err
+			}()
+		}
+		close(start)
+		for range 8 {
+			if err := <-done; err != nil {
+				t.Errorf("open (upgrade=%t): %v", upgrade, err)
+			}
+		}
+	}
+}

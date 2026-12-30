@@ -20,6 +20,7 @@ import (
 	"diskyard/internal/domain"
 
 	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 //go:embed migrations/*.sql
@@ -64,7 +65,7 @@ func Open(dbPath, masterKeyPath string) (*Store, error) {
 	}
 	dsn := dbPath
 	if dbPath != ":memory:" {
-		dsn = fmt.Sprintf("file:%s?_txlock=immediate&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)&_pragma=synchronous(FULL)", dbPath)
+		dsn = fmt.Sprintf("file:%s?_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)&_pragma=synchronous(FULL)", dbPath)
 	}
 	db := sql.OpenDB(uncancelled{dsn})
 	// Single writer pool avoids SQLITE_BUSY contention while allowing WAL reads.
@@ -75,6 +76,21 @@ func Open(dbPath, masterKeyPath string) (*Store, error) {
 			return nil, err
 		}
 	} else {
+		// Two first opens can both try to switch to WAL. SQLite can return
+		// SQLITE_BUSY immediately when neither can upgrade its read lock.
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			_, err := db.Exec("PRAGMA journal_mode=WAL")
+			if err == nil {
+				break
+			}
+			var e *sqlite.Error
+			if !errors.As(err, &e) || e.Code()&0xff != sqlite3.SQLITE_BUSY || time.Now().After(deadline) {
+				_ = db.Close()
+				return nil, fmt.Errorf("enable WAL: %w", err)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
 		// Fail closed on incomplete or corrupted database files instead of risking silent data loss.
 		var check string
 		err := db.QueryRow(`PRAGMA quick_check(1)`).Scan(&check)
@@ -99,7 +115,18 @@ func Open(dbPath, masterKeyPath string) (*Store, error) {
 
 	pool := &database{DB: db, reader: db}
 	s := &Store{db: pool, secretStore: secretStore{q: pool, box: box}, dbPath: dbPath, keyPath: masterKeyPath}
+	// Open still owns the only connection. Hold the writer from the first
+	// schema check through the last upgrade, including the version records.
+	if _, err := db.Exec("BEGIN IMMEDIATE"); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	if err := s.migrate(context.Background()); err != nil {
+		_, _ = db.Exec("ROLLBACK")
+		_ = db.Close()
+		return nil, err
+	}
+	if _, err := db.Exec("COMMIT"); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
