@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { api, apiErr } from '../lib/client';
+  import { api, apiErr, requestError } from '../lib/client';
   import { clearDirty, trackDirty } from '../lib/dirty.svelte';
   import { sshHostError, type ResticRepoSuggestion } from '../lib/helpers';
   import { SCHEDULE_CHOICES, moveFolderHasNfs, scheduleChoice, scheduleFor, type FolderRuleLike } from '../lib/protection';
@@ -249,7 +249,7 @@
     credErr = '';
     const res = await api.GET('/api/v1/backups/credentials', {
       params: { query: { tool, repo: cleanRepo } },
-    });
+    }).catch(requestError);
     if (request !== requestNumber || key !== repoKey) return;
     credLoading = false;
     if (res.error) {
@@ -368,7 +368,7 @@
     if (savedPrice && hasPrice && currentRepoInfo) {
       const next = pricePerTB === null ? { freeGB: 0 } : { pricePerTB, freeGB: priceFreeGB ?? 0 };
       if (next.pricePerTB !== savedPrice.pricePerTB || next.freeGB !== savedPrice.freeGB) {
-        const set = await api.PUT('/api/v1/backups/price', { body: { repo: currentRepoInfo.repo, ...next } });
+        const set = await api.PUT('/api/v1/backups/price', { body: { repo: currentRepoInfo.repo, ...next } }).catch(requestError);
         if (set.error) {
           saving = false;
           formErr = apiErr(set.error);
@@ -381,7 +381,7 @@
     const res = await api.PUT('/api/v1/jobs/{id}', {
       params: { path: { id: job.id } },
       body: built.body,
-    });
+    }).catch(requestError);
     saving = false;
 
     if (res.error) {

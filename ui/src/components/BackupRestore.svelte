@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { api, apiErr, fmtBytes } from '../lib/client';
+  import { api, apiErr, requestError, fmtBytes } from '../lib/client';
   import {
     backupBreadcrumbs,
     baseName,
@@ -69,7 +69,7 @@
     snapsLoading = true;
     snapsErr = '';
     const source = loadedFor;
-    const res = await api.GET('/api/v1/jobs/{id}/backups', { params: { path: { id: job.id } } });
+    const res = await api.GET('/api/v1/jobs/{id}/backups', { params: { path: { id: job.id } } }).catch(requestError);
     if (source !== loadedFor) return;
     snapsLoading = false;
     if (res.error) {
@@ -91,7 +91,7 @@
     if (!listing) {
       const res = await api.GET('/api/v1/jobs/{id}/backups/{snapshot}/files', {
         params: { path: { id: job.id, snapshot: snap.id }, query: { path } },
-      });
+      }).catch(requestError);
       if (res.data) {
         listing = { folder: res.data.path, files: res.data.files ?? [], truncated: Boolean(res.data.truncated) };
         known.set(key, listing);
@@ -141,7 +141,7 @@
     const res = await api.POST('/api/v1/jobs/{id}/backups/{snapshot}/restore', {
       params: { path: { id: job.id, snapshot: snap.id } },
       body: built.body,
-    });
+    }).catch(requestError);
     starting = false;
     if (res.error) {
       startErr = apiErr(res.error);

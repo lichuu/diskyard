@@ -74,3 +74,34 @@ test('a lost storage log stops loading and shows the error', async ({ page }) =>
   await row.locator('.row-toggle').click();
   await expect(row.locator('.notice.bad')).toBeVisible();
 });
+
+for (const [action, path] of [['History', 'runs*'], ['Restore', 'backups'], ['Edit', 'job']]) {
+  test(`a lost job request shows the error in ${action}`, async ({ page }) => {
+    await page.goto('/#/protection');
+    const card = page.locator('li[data-job="job-backup-docs"]');
+    const url = '**/api/v1/jobs/job-backup-docs' + (action === 'Edit' ? '' : '/' + path);
+    await page.route(url, (route) => route.abort());
+    await card.locator('summary', { hasText: 'More' }).click();
+    await card.getByRole('button', { name: action, exact: true }).click();
+    if (action === 'Edit') await card.getByRole('button', { name: 'Save changes' }).click();
+    await expect(card.locator('.notice.bad').first()).toBeVisible();
+    await expect(card.getByText(/^(Loading|Reading the backups|Saving)…$/)).toHaveCount(0);
+  });
+}
+
+test('a failed job log shows an error and can be refreshed', async ({ page }) => {
+  await page.route('**/jobs/job-backup-docs/runs*', (route) => route.fulfill({ json: {
+    runs: [{ id: 'xyz', status: 'ok', startedAt: '2026-01-01T00:00:00Z', trigger: 'manual' }],
+  } }));
+  const url = '**/jobs/runs/xyz/log';
+  await page.route(url, (route) => route.abort(), { times: 1 });
+  await page.goto('/#/protection');
+  const card = page.locator('[data-job="job-backup-docs"]');
+  await card.locator('summary', { hasText: 'More' }).click();
+  await card.getByRole('button', { name: 'History', exact: true }).click();
+  await card.getByText('Show log').click();
+  await expect(card.locator('.run-log .notice.bad')).toBeVisible();
+  await page.route(url, (route) => route.fulfill({ json: { log: 'finished' } }));
+  await card.getByText('Refresh log').click();
+  await expect(card.locator('.run-log pre')).toHaveText('finished');
+});

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { api, apiErr } from '../lib/client';
+  import { api, apiErr, requestError } from '../lib/client';
   import { runTone, runWord, tookWords, triggerWords, whenWords } from '../lib/protection';
   import RunLog from './RunLog.svelte';
   import type { components } from '../lib/api.gen';
@@ -34,7 +34,7 @@
     }
     const res = await api.GET('/api/v1/jobs/{id}/runs', {
       params: { path: { id: job.id }, query: { limit } },
-    });
+    }).catch(requestError);
     loading = false;
     if (res.error) {
       if (!silent) err = apiErr(res.error);
