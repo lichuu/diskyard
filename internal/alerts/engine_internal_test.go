@@ -149,6 +149,8 @@ func TestHeartbeatPingAddresses(t *testing.T) {
 		{name: "provider without an external address", endpoint: "https://status.example/nas", config: map[string]string{"provider": "gatus"}, reason: "x"},
 		{name: "healthy", endpoint: gatus, ok: true, reason: "ok", want: "POST " + gatus + "?success=true"},
 		{name: "healthy keeps address", endpoint: gatus + "?success=true&duration=1s", ok: true, reason: "ok", want: "POST " + gatus + "?success=true&duration=1s"},
+		{name: "healthy keeps raw query", endpoint: gatus + "?a=%ff&c;d&%zz=1", ok: true, want: "POST " + gatus + "?a=%ff&c;d&%zz=1&success=true"},
+		{name: "healthy fills empty success", endpoint: gatus + "?success=&c;d", ok: true, want: "POST " + gatus + "?success=true&c;d"},
 
 		{name: "kuma", endpoint: "https://kuma.example/api/push/tok?status=up", reason: "x"},
 		{name: "kuma healthy", endpoint: "https://kuma.example/api/push/tok?status=up", ok: true, reason: "ok", want: "GET https://kuma.example/api/push/tok?status=up"},

@@ -299,12 +299,23 @@ func gatusHealthyURL(endpoint string) (string, error) {
 	if err != nil {
 		return "", errors.New("heartbeat endpoint is not a valid URL")
 	}
-	q := u.Query()
-	if q.Get("success") != "" {
+	if u.Query().Get("success") != "" {
 		return endpoint, nil
 	}
-	q.Set("success", "true")
-	u.RawQuery = q.Encode()
+	// Keep the other fields byte for byte, even ones ParseQuery skips.
+	fields := strings.Split(u.RawQuery, "&")
+	for i, field := range fields {
+		key, value, _ := strings.Cut(field, "=")
+		if name, err := url.QueryUnescape(key); err == nil && name == "success" && value == "" {
+			fields[i] = "success=true"
+			u.RawQuery = strings.Join(fields, "&")
+			return u.String(), nil
+		}
+	}
+	if u.RawQuery != "" {
+		u.RawQuery += "&"
+	}
+	u.RawQuery += "success=true"
 	return u.String(), nil
 }
 
