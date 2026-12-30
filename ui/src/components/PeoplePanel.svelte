@@ -4,7 +4,7 @@
   // here; their roles come from the provider's groups. Local accounts get a
   // password, a role and can be deleted, keeping the last-admin rule.
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
-  import { api, apiErr } from '../lib/client';
+  import { api, apiErr, requestError } from '../lib/client';
   import {
     buildCreateAccountPayload,
     buildResetAccountPasswordPayload,
@@ -151,7 +151,7 @@
       return;
     }
     creating = true;
-    const res = await api.POST('/api/v1/accounts', { body: built.body });
+    const res = await api.POST('/api/v1/accounts', { body: built.body }).catch(requestError);
     creating = false;
     if (res.error) {
       createErr = apiErr(res.error);
@@ -193,7 +193,7 @@
     const res = await api.PUT('/api/v1/accounts/{name}', {
       params: { path: { name: account.name } },
       body: built.body,
-    });
+    }).catch(requestError);
     busy = null;
     if (res.error) {
       toast.err(apiErr(res.error));
@@ -227,7 +227,7 @@
     const res = await api.PUT('/api/v1/accounts/{name}/password', {
       params: { path: { name: account.name } },
       body: built.body,
-    });
+    }).catch(requestError);
     busy = null;
     if (res.error) {
       resetErr = apiErr(res.error);
@@ -253,7 +253,7 @@
     busy = `local:${account.name}`;
     const res = await api.DELETE('/api/v1/accounts/{name}', {
       params: { path: { name: account.name } },
-    });
+    }).catch(requestError);
     busy = null;
     if (res.error) {
       toast.err(apiErr(res.error));
@@ -272,10 +272,10 @@
     const opts = { params: { path: { id: p.sso.id } } };
     const res =
       action === 'block'
-        ? await api.POST('/api/v1/sso-users/{id}/block', opts)
+        ? await api.POST('/api/v1/sso-users/{id}/block', opts).catch(requestError)
         : action === 'unblock'
-          ? await api.POST('/api/v1/sso-users/{id}/unblock', opts)
-          : await api.POST('/api/v1/sso-users/{id}/sign-out', opts);
+          ? await api.POST('/api/v1/sso-users/{id}/unblock', opts).catch(requestError)
+          : await api.POST('/api/v1/sso-users/{id}/sign-out', opts).catch(requestError);
     busy = null;
     if (res.error) {
       toast.err(apiErr(res.error));

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api, apiErr } from '../lib/client';
+  import { api, apiErr, requestError } from '../lib/client';
   import {
     buildChangeOwnPasswordPayload,
     canChangeOwnPassword,
@@ -47,7 +47,7 @@
       return;
     }
     saving = true;
-    const res = await api.PUT('/api/v1/me/password', { body: built.body });
+    const res = await api.PUT('/api/v1/me/password', { body: built.body }).catch(requestError);
     saving = false;
     if (res.error) {
       err = apiErr(res.error);

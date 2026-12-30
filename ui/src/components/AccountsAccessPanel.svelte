@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { api, apiErr } from '../lib/client';
+  import { api, apiErr, requestError } from '../lib/client';
   import {
     isAdminSession,
     type Account,
@@ -47,9 +47,9 @@
       err = '';
     }
     const [accRes, ssoRes, appRes] = await Promise.all([
-      api.GET('/api/v1/accounts'),
-      api.GET('/api/v1/sso-users'),
-      api.GET('/api/v1/oauth/apps'),
+      api.GET('/api/v1/accounts').catch(requestError),
+      api.GET('/api/v1/sso-users').catch(requestError),
+      api.GET('/api/v1/oauth/apps').catch(requestError),
     ]);
     loading = false;
     const errs: string[] = [];

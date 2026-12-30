@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api, apiErr } from '../lib/client';
+  import { api, apiErr, requestError } from '../lib/client';
   import {
     formatShortTimestamp,
     oauthGrantDisplayName,
@@ -36,7 +36,7 @@
     revokingId = grant.id;
     const res = await api.DELETE('/api/v1/oauth/apps/{id}', {
       params: { path: { id: grant.id } },
-    });
+    }).catch(requestError);
     revokingId = null;
     if (res.error) {
       toast.err(apiErr(res.error));
