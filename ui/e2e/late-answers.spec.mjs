@@ -27,6 +27,60 @@ test('a lost connection keeps the folder path and the folder list together', asy
   await expect(page.locator('.notice.bad')).toBeVisible();
 });
 
+test.afterEach(async ({ page, baseURL }) => removeMounts(page, baseURL));
+
+async function addMount(page, baseURL, name) {
+  const res = await page.request.post('/api/v1/remotes', {
+    headers: { Origin: baseURL },
+    data: { mount: { id: '', name, protocol: 'nfs', source: '192.0.2.50:/srv/' + name, mountpoint: '/mnt/' + name, username: '', mounted: false } },
+  });
+  expect(res.ok(), await res.text()).toBe(true);
+}
+
+async function removeMounts(page, baseURL) {
+  const { mounts } = await (await page.request.get('/api/v1/remotes')).json();
+  for (const m of mounts ?? []) await page.request.delete('/api/v1/remotes/' + m.id, { headers: { Origin: baseURL } });
+}
+
+// Another person's saved settings: the page reads storage again.
+async function announce(page, baseURL) {
+  const { $schema, ...config } = await (await page.request.get('/api/v1/config')).json();
+  const res = await page.request.put('/api/v1/config', { headers: { Origin: baseURL }, data: { config } });
+  expect(res.ok(), await res.text()).toBe(true);
+}
+
+const mountRow = (page, name) => page.getByRole('button', { name: `Details of ${name}`, exact: true });
+
+test('a slow storage read cannot take a new remote mount off the list', async ({ page, baseURL }) => {
+  await page.goto('/#/storage/remotes');
+  await expect(page.locator('.live-dot.ok').first()).toBeAttached();
+  await expect(page.getByRole('button', { name: 'Add remote mount' })).toBeVisible();
+  const old = await holdResponse(page, '**/api/v1/storage');
+  await announce(page, baseURL);
+  await old.started;
+  await page.getByRole('button', { name: 'Add remote mount' }).click();
+  await page.getByLabel('Name', { exact: true }).fill('second-nas');
+  await page.getByRole('button', { name: /^Connect/ }).click();
+  await expect(mountRow(page, 'second-nas')).toBeVisible();
+  await old.finish();
+  await expect(mountRow(page, 'second-nas')).toBeVisible();
+});
+
+test('a change made while storage is being read is shown afterwards', async ({ page, baseURL }) => {
+  await page.goto('/#/storage/remotes');
+  await expect(page.locator('.live-dot.ok').first()).toBeAttached();
+  await expect(page.getByRole('button', { name: 'Add remote mount' })).toBeVisible();
+  const old = await holdResponse(page, '**/api/v1/storage');
+  await announce(page, baseURL);
+  await old.started;
+  await addMount(page, baseURL, 'second-nas');
+  await announce(page, baseURL);
+  // The page is told at most twice a second.
+  await page.waitForTimeout(1500);
+  await old.finish();
+  await expect(mountRow(page, 'second-nas')).toBeVisible();
+});
+
 for (const link of [false, true]) {
   test(`${link ? 'an email' : 'a password'} saved late leaves the other user’s form open`, async ({ page }) => {
     await page.goto('/#/shares/users');

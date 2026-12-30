@@ -4,6 +4,7 @@
   import { api, apiErr, requestError, fmtBytes } from '../lib/client';
   import { isReadOnlySession, type SessionLike } from '../lib/access';
   import { sortReplacementCandidates } from '../lib/helpers';
+  import { answerOrder } from '../lib/latest';
   import { fmtLastScrub, fmtPowerOn, unacknowledgedErrors } from '../lib/disks';
   import { isAdminSession } from '../lib/accounts';
   import { poolFill } from '../lib/overview';
@@ -520,14 +521,22 @@
     }
   }
 
-  // An operation ended while the page was loading, so what that load read may
-  // be from before the end.
+  // Something changed while the page was loading, so what that load read may
+  // be from before the change.
   let staleLoad = false;
+  const loadOrder = answerOrder();
 
   async function load(silent = false) {
-    if (loading && silent) return;
+    if (loading && silent) {
+      staleLoad = true;
+      return;
+    }
     loading = true;
-    if (!silent) err = '';
+    if (!silent) {
+      err = '';
+      loadOrder.forget();
+    }
+    const newest = loadOrder.ask();
     try {
       const [stRes, , rmRes, sessRes] = await Promise.all([
         api.GET('/api/v1/storage').catch(requestError),
@@ -536,6 +545,7 @@
         session ? Promise.resolve({ data: session, error: undefined }) : api.GET('/api/v1/session').catch(requestError),
       ]);
       if (sessRes.data) session = sessRes.data;
+      if (!newest()) return;
       if (stRes.error) {
         if (!silent) err = apiErr(stRes.error);
       } else if (stRes.data) {
