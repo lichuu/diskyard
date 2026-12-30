@@ -785,11 +785,14 @@ func storageResult(ctx context.Context, step domain.StorageStep, logOut io.Write
 		}
 		return btrfsScrubResult(out, logOut)
 	case "snapraid":
-		out, _, code, err := runLongTool(ctx, "snapraid", []string{"status"}, nil)
+		out, stderr, code, err := runLongTool(ctx, "snapraid", []string{"status"}, nil)
 		if err != nil {
 			return err
 		}
 		st := parseSnapRAIDStatus(out, code)
+		if st.ErrorCount == 0 && code != 0 {
+			return fmt.Errorf("cannot tell whether errors are left: snapraid status: %s", toolFailure(stderr, code, nil))
+		}
 		_, _ = fmt.Fprintf(logOut, "Result: %d errors in the array\n", st.ErrorCount)
 		if st.ErrorCount > 0 {
 			return fmt.Errorf("SnapRAID reports %d errors: run Fix", st.ErrorCount)

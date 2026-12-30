@@ -443,8 +443,8 @@ func checkPlacementAssignments(rule domain.PlacementRule, assignments []domain.A
 		}
 		want[a.DirPath]++
 	}
-	for dir, n := range want {
-		switch n {
+	for _, dir := range rule.Paths()[1:] {
+		switch n := want[dir]; n {
 		case 0:
 			return fmt.Errorf("no recorded storage for branch directory %s", dir)
 		case 1:

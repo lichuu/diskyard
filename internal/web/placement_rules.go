@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 
 	"diskyard/internal/auth"
@@ -185,7 +187,7 @@ func (s *Server) placementPools(ctx context.Context, rules []domain.PlacementRul
 		}
 	}
 	pools := make(map[string]string, len(dirs))
-	for dir := range dirs {
+	for _, dir := range slices.Sorted(maps.Keys(dirs)) {
 		id, err := s.Host.PlacementPoolID(ctx, dir)
 		if err != nil {
 			return nil, fmt.Errorf("cannot read the storage under %s: %w", dir, err)
