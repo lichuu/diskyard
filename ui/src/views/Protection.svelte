@@ -575,7 +575,10 @@
     });
   });
 
+  let browseRequest = 0;
   function closeBrowser() {
+    browseRequest++;
+    browseLoading = false;
     browseShare = '';
     browseSnap = '';
     browsePath = '';
@@ -586,9 +589,11 @@
 
   async function loadSnapFiles(snapName: string, relPath = '') {
     if (!browseShare || !snapName) return;
+    const request = ++browseRequest;
     browseLoading = true;
     browseErr = '';
     const res = await listSnapshotFiles(browseShare, snapName, relPath);
+    if (request !== browseRequest) return;
     browseLoading = false;
     if (res.error) {
       browseErr = res.error;
@@ -600,7 +605,6 @@
       if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
       return a.name.localeCompare(b.name);
     });
-    browseSnap = snapName;
     browsePath = relPath;
     browseFiles = entries;
   }
@@ -611,6 +615,9 @@
       snapRestoreDest = resolveSharePath(shares, share);
     }
     browseShare = share;
+    browseSnap = snapName;
+    browsePath = '';
+    browseFiles = [];
     void loadSnapFiles(snapName, '');
   }
 
@@ -624,6 +631,7 @@
 
   async function restoreFromSnapshot(entry: SnapshotFile) {
     if (!browseShare || !browseSnap || snapRestoringPath) return;
+    const request = browseRequest;
     const targetDir = snapRestoreDest.trim();
     const ok = await confirmAction({
       title: `Restore "${entry.name}"?`,
@@ -631,7 +639,7 @@
       confirmLabel: 'Restore',
       danger: false,
     });
-    if (!ok) return;
+    if (!ok || request !== browseRequest) return;
     browseErr = '';
     snapRestoreResult = '';
     snapRestoringPath = entry.path;
@@ -641,11 +649,12 @@
         targetDir: targetDir || undefined,
       });
       if (res.error) {
-        browseErr = res.error;
+        if (request === browseRequest) browseErr = res.error;
         toast.err(res.error);
       } else if (res.data) {
-        snapRestoreResult = res.data.summary || `Restored to ${res.data.restoredPath}`;
-        toast.ok(snapRestoreResult);
+        const summary = res.data.summary || `Restored to ${res.data.restoredPath}`;
+        if (request === browseRequest) snapRestoreResult = summary;
+        toast.ok(summary);
       }
     } finally {
       snapRestoringPath = '';

@@ -12,14 +12,14 @@ export const test = base.extend({
 export { expect };
 
 // Let a later request finish first, then wait for the browser to read this one.
-export async function holdResponse(page, url) {
+export async function holdResponse(page, url, json) {
   const held = Promise.withResolvers();
   const release = Promise.withResolvers();
   await page.route(url, async (route) => {
-    const response = await route.fetch();
+    const reply = json ? { json } : { response: await route.fetch() };
     held.resolve(route.request());
     await release.promise;
-    await route.fulfill({ response });
+    await route.fulfill(reply);
   }, { times: 1 });
   return {
     started: held.promise,

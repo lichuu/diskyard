@@ -1,4 +1,4 @@
-import { test, expect } from './test.mjs';
+import { test, expect, holdResponse } from './test.mjs';
 
 // The Snapshots tab of Protection reads one list per share. Only that tab
 // asks for them, and what it shows follows every change.
@@ -219,4 +219,26 @@ test('taking, restoring from and deleting a snapshot keep the list and its numbe
   await expect(media).toHaveCount(before);
   await expect(files).toHaveCount(0);
   await expect.poll(total).toBe(all);
+});
+
+test('a late file list cannot change which snapshot Restore uses', async ({ page }) => {
+  await signIn(page);
+  await fakeHost(page, { snaps: { alpha: [snap('alpha', 'a1', '01')], beta: [snap('beta', 'b1', '02')] } });
+  const listing = (name) => ({ files: [{ name, path: name, isDir: false, sizeBytes: 1 }] });
+  const first = await holdResponse(page, '**/alpha/snapshots/a1/files', listing('first.txt'));
+  await page.route('**/beta/snapshots/b1/files', (route) => route.fulfill({ json: listing('second.txt') }));
+  await page.goto('/#/protection/snapshots');
+  await cards(page, 'alpha').getByText('Browse files').click();
+  await first.started;
+  await cards(page, 'beta').getByText('Browse files').click();
+  const files = page.getByRole('region', { name: 'Files in the snapshot' });
+  await expect(files).toContainText('second.txt');
+  await first.finish();
+  await page.route('**/snapshots/*/restore', (route) => route.abort());
+  await files.getByRole('button', { name: 'Restore', exact: true }).click();
+  const sent = page.waitForRequest('**/snapshots/*/restore');
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Restore' }).click();
+  const request = await sent;
+  expect(new URL(request.url()).pathname).toBe('/api/v1/shares/beta/snapshots/b1/restore');
+  expect(request.postDataJSON().path).toBe('second.txt');
 });
