@@ -16,14 +16,14 @@ import (
 // newImportCmd is `share import`. With
 // no share named it only shows what would be imported: importing needs the
 // shares' names or an explicit --all.
-func newImportCmd(op cliOpener, use string) *cobra.Command {
+func newImportCmd(op cliOpener) *cobra.Command {
 	opts := &cliClientOpts{local: newLocalTransport(op)}
 	var (
 		all, preview, acceptAll bool
 		acknowledge             []string
 	)
 	cmd := &cobra.Command{
-		Use:   use + " [NAME...]",
+		Use:   "import [NAME...]",
 		Short: "Import hand-written shares from smb.conf and /etc/exports (no NAME: preview only)",
 		Long: `Import hand-written Samba and NFS shares into diskyard.
 
@@ -46,7 +46,7 @@ with --acknowledge NAME (or --accept-dropped for every named share).`,
 				if opts.wantJSON(cmd) {
 					return writeJSONOut(w, resp.Importable)
 				}
-				return printImportPreview(w, resp.Importable, use)
+				return printImportPreview(w, resp.Importable, cmd.CommandPath())
 			}
 			if all && len(args) > 0 {
 				return fmt.Errorf("give share names or --all, not both")
@@ -90,7 +90,7 @@ with --acknowledge NAME (or --accept-dropped for every named share).`,
 	return cmd
 }
 
-func printImportPreview(w io.Writer, list []domain.ImportableShare, use string) error {
+func printImportPreview(w io.Writer, list []domain.ImportableShare, command string) error {
 	if len(list) == 0 {
 		_, err := fmt.Fprintln(w, "No hand-written shares to import.")
 		return err
@@ -131,6 +131,6 @@ func printImportPreview(w io.Writer, list []domain.ImportableShare, use string) 
 			_, _ = fmt.Fprintf(w, "  warning: %s\n", warn)
 		}
 	}
-	_, err := fmt.Fprintf(w, "\nNothing was imported. To import: diskyard %s NAME... (or --all).\n", use)
+	_, err := fmt.Fprintf(w, "\nNothing was imported. To import: %s NAME... (or --all).\n", command)
 	return err
 }

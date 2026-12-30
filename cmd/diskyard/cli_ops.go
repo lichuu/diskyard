@@ -114,7 +114,7 @@ func newShareCmd(op cliOpener) *cobra.Command {
 			return opts.emit(cmd, out)
 		},
 	})
-	cmd.AddCommand(newImportCmd(op, "import"))
+	cmd.AddCommand(newImportCmd(op))
 	return cmd
 }
 
