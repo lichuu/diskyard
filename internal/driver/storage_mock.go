@@ -137,7 +137,7 @@ func (e mockStorageEnv) Disk(path string) (blockDev, error) {
 		n.ByID = pickByID(n.Path, e.byID)
 		return n, nil
 	}
-	return blockDev{}, errors.New("no such device")
+	return blockDev{}, errNoDevice
 }
 
 func treeContainsPath(n blockDev, path string) bool {

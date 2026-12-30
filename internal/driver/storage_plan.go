@@ -80,6 +80,8 @@ type vgInfo struct {
 	LVs []lvInfo
 }
 
+var errNoDevice = errors.New("no such device")
+
 type lvInfo struct {
 	Name, Path string
 }
@@ -96,7 +98,7 @@ type dirState struct {
 // storageEnv is what planning needs to know about the machine.
 type storageEnv interface {
 	// Disk returns the block device at path (symlinks resolved) with
-	// everything built on it. It fails when there is no such device.
+	// everything built on it. It fails with errNoDevice when there is none.
 	Disk(path string) (blockDev, error)
 	// ZFSMembers names every disk and partition (kernel names) in an
 	// imported ZFS pool, with the pool.
@@ -1954,7 +1956,7 @@ func (b *planBuilder) destroy() error {
 		}
 		top, err := b.env.Disk(arr.Dev)
 		if err != nil {
-			return err
+			return fmt.Errorf("cannot check what uses %s: %w", arr.Dev, err)
 		}
 		if why := b.inUseOther(arr.Dev, firstMount(top)); why != "" {
 			return fmt.Errorf("%s can't be stopped: %s", arr.Dev, why)
@@ -1997,8 +1999,11 @@ func (b *planBuilder) destroy() error {
 		b.warn("Every logical volume in %s and every file on them is destroyed.", r.Pool)
 		for _, lv := range vg.LVs {
 			d, err := b.env.Disk(lv.Path)
+			if errors.Is(err, errNoDevice) {
+				continue // not active, so nothing can use it
+			}
 			if err != nil {
-				continue
+				return fmt.Errorf("cannot check what uses %s: %w", lv.Path, err)
 			}
 			if why := b.inUseOther(lv.Path, firstMount(d)); why != "" {
 				return fmt.Errorf("%s can't be removed: %s", lv.Path, why)
@@ -2050,7 +2055,7 @@ func (b *planBuilder) fsUUID(dev string) string {
 func (b *planBuilder) inUseOther(dev, ownMount string) string {
 	d, err := b.env.Disk(dev)
 	if err != nil {
-		return ""
+		return "cannot check what uses it: " + err.Error()
 	}
 	var walk func(n *blockDev)
 	walk = func(n *blockDev) {

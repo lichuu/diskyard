@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -40,8 +41,11 @@ func (e linuxStorageEnv) Disk(path string) (blockDev, error) {
 		return blockDev{}, fmt.Errorf("invalid device path %q", path)
 	}
 	real, err := filepath.EvalSymlinks(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return blockDev{}, errNoDevice
+	}
 	if err != nil {
-		return blockDev{}, errors.New("no such device")
+		return blockDev{}, err
 	}
 	if !strings.HasPrefix(real, "/dev/") {
 		return blockDev{}, errors.New("not a device")

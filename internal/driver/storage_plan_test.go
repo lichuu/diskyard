@@ -14,19 +14,20 @@ import (
 // fakeEnv is a machine for planning tests: blank 1 TB disks sdb..sdf (and a
 // 2 TB sdz), a system disk sda, and disks in various kinds of use.
 type fakeEnv struct {
-	disks    map[string]blockDev
-	zfsMem   map[string]string
-	zfs      map[string]zfsPoolInfo
-	md       map[string]mdArrayInfo
-	btrfs    map[string]btrfsInfo
-	vgs      map[string]vgInfo
-	mergerfs []mergerFSMount
-	files    map[string]string
-	dirs     map[string]dirState
-	missing  map[string]bool // tools that are not installed
-	exported []string
-	examine  map[string]string
-	busy     map[string]*domain.PoolActivity // kind:pool
+	unreadable map[string]bool // devices lsblk says nothing about
+	disks      map[string]blockDev
+	zfsMem     map[string]string
+	zfs        map[string]zfsPoolInfo
+	md         map[string]mdArrayInfo
+	btrfs      map[string]btrfsInfo
+	vgs        map[string]vgInfo
+	mergerfs   []mergerFSMount
+	files      map[string]string
+	dirs       map[string]dirState
+	missing    map[string]bool // tools that are not installed
+	exported   []string
+	examine    map[string]string
+	busy       map[string]*domain.PoolActivity // kind:pool
 	// Placement activation fixtures: what sits under a directory, the
 	// machine's root disk, the mergerfs version, and whether systemd runs.
 	observed  map[string]domain.ObservedAssignment
@@ -72,12 +73,15 @@ func newFakeEnv() *fakeEnv {
 }
 
 func (e *fakeEnv) Disk(path string) (blockDev, error) {
+	if e.unreadable[path] {
+		return blockDev{}, errors.New("lsblk: it gave no answer")
+	}
 	for _, d := range e.disks {
 		if d.Path == path || (d.ByID != "" && d.ByID == path) {
 			return d, nil
 		}
 	}
-	return blockDev{}, errors.New("no such device")
+	return blockDev{}, errNoDevice
 }
 func (e *fakeEnv) ZFSMembers() map[string]string { return e.zfsMem }
 
@@ -998,5 +1002,26 @@ func TestReplaceMDKeepsTheLastCopy(t *testing.T) {
 		if refused := err != nil && strings.Contains(err.Error(), "would lose its data without /dev/sdq"); refused != c.refused || (err != nil && !refused) {
 			t.Errorf("%+v: %v", c, err)
 		}
+	}
+}
+
+func TestDestroyNeedsToKnowWhatUsesTheDevice(t *testing.T) {
+	env := newFakeEnv()
+	env.btrfs["md9"] = btrfsInfo{Devices: []string{"/dev/sdb", "/dev/sdc"}}
+	env.vgs["md9"] = vgInfo{LVs: []lvInfo{{Name: "files", Path: "/dev/md9/files"}}}
+	env.md["md9"] = mdArrayInfo{Dev: "/dev/md9"}
+	kinds := map[string]string{"btrfs": "/dev/sdc", "lvm": "/dev/md9/files", "mdadm": "/dev/md9"}
+	for kind, dev := range kinds {
+		env.unreadable = map[string]bool{dev: true}
+		p, err := plan(t, env, domain.StorageOpRequest{Action: "destroy_pool", Kind: kind, Pool: "md9"})
+		if err == nil || !strings.Contains(err.Error(), dev) {
+			t.Errorf("%s with an unreadable device: %v\n%s", kind, err, script(p))
+		}
+	}
+	// A volume that is not active has no device, and nothing can use it.
+	env.unreadable = nil
+	p, err := plan(t, env, domain.StorageOpRequest{Action: "destroy_pool", Kind: "lvm", Pool: "md9"})
+	if err != nil || !strings.Contains(script(p), "vgremove --yes md9") {
+		t.Errorf("a group with an inactive volume: %v\n%s", err, script(p))
 	}
 }
