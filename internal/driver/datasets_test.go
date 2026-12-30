@@ -196,9 +196,9 @@ esac
 		}
 		logText := string(rawLog)
 		for _, want := range []string{
-			"subvolume create " + sharePath,
-			"quota enable " + sharePath,
-			"qgroup limit 250G " + sharePath,
+			"subvolume create /proc/self/fd/3/photos",
+			"quota enable /proc/self/fd/3",
+			"qgroup limit 250G /proc/self/fd/3",
 		} {
 			if !strings.Contains(logText, want) {
 				t.Errorf("expected btrfs call %q in log:\n%s", want, logText)
