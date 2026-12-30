@@ -99,3 +99,11 @@ test('Save cloud storage sends once and allows retry', async ({ page }) => {
   await page.getByLabel('Application key', { exact: true }).fill('my-key');
   await submitTwice(page, page.getByText('Save', { exact: true }), 'cloud/remotes');
 });
+
+test('Send a test sends once and allows retry', async ({ page }) => {
+  const destination = { id: 'one', name: 'To phone', kind: 'ntfy', endpoint: 'https://example.com/topic' };
+  await page.route('**/api/v1/alerts', (route) => route.fulfill({ json: { routes: [destination] } }));
+  await page.goto('/#/system/alerts');
+  const card = page.locator('li.card').filter({ hasText: 'To phone' });
+  await submitTwice(page, card.getByText('Send a test'), 'alerts/routes/one/test');
+});

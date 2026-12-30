@@ -484,9 +484,13 @@
     else if (id === 'off') await disablePush();
   }
 
+  let testingRoutes = $state<Record<string, boolean>>({});
   async function testAlertRoute(id: string) {
+    if (testingRoutes[id]) return;
+    testingRoutes[id] = true;
     err = '';
     const res = await api.POST('/api/v1/alerts/routes/{id}/test', { params: { path: { id } } }).catch(requestError);
+    delete testingRoutes[id];
     if (res.error) {
       err = apiErr(res.error);
       toast.err(err);
@@ -825,7 +829,7 @@
             </div>
             {#if health.tone === 'broken' && r.lastError}<p class="small flat bad-text">{r.lastError}</p>{/if}
             <div class="card-acts">
-              <button class="btn primary" type="button" disabled={!r.endpoint} onclick={() => r.id && testAlertRoute(r.id)}>Send a test</button>
+              <button class="btn primary" type="button" disabled={!r.id || !r.endpoint || testingRoutes[r.id]} onclick={() => r.id && testAlertRoute(r.id)}>Send a test</button>
               <MoreMenu
                 actions={[
                   { id: 'edit', label: 'Edit' },
