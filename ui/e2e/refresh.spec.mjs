@@ -70,3 +70,23 @@ test('discarding single sign-on settings clears the typed secret too', async ({ 
   await enable.check();
   await expect(secret).toHaveValue('');
 });
+
+test('a replacement disk is no longer selected after another disk takes its path', async ({ page }) => {
+  await page.goto('/#/storage');
+  const tank = page.locator('li[data-pool="tank"]');
+  await tank.getByRole('button', { name: /^Actions for/ }).click();
+  await page.getByRole('menuitem', { name: /^Replace disk/ }).click();
+  const chosen = tank.locator('input[name="replace-disk"][value="/dev/sdd"]');
+  await chosen.check();
+  await page.route('**/api/v1/storage', async (route) => {
+    const json = await (await route.fetch()).json();
+    const disk = json.disks.find((d) => d.path === '/dev/sdd');
+    disk.serial = 'another-serial';
+    disk.model = 'Another disk';
+    await route.fulfill({ json });
+  });
+  await page.getByRole('button', { name: 'More', exact: true }).click();
+  await page.getByRole('menuitem', { name: /^Rescan/ }).click();
+  await expect(tank).toContainText('Another disk');
+  await expect(tank.locator('input[name="replace-disk"]:checked')).toHaveCount(0);
+});

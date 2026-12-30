@@ -467,9 +467,14 @@
   function reconcileStateWithReport(next: Report) {
     const nextDisks = next.disks ?? [];
     const nextPools = next.pools ?? [];
-    const availPaths = nextDisks.filter((d) => d.available).map((d) => d.path);
+    const previous = new Map(allDisks.map((d) => [d.path, d]));
+    const unchanged = nextDisks.filter((d) => {
+      const old = previous.get(d.path);
+      return old && old.byId === d.byId && old.serial === d.serial && old.sizeBytes === d.sizeBytes;
+    });
+    const availPaths = unchanged.filter((d) => d.available).map((d) => d.path);
 
-    const keepPaths = keepableDisks(nextDisks, nextPools.map((p) => ({ label: poolLabel(p), name: p.name, kind: p.kind }))).map((d) => d.path);
+    const keepPaths = keepableDisks(unchanged, nextPools.map((p) => ({ label: poolLabel(p), name: p.name, kind: p.kind }))).map((d) => d.path);
     selectedDevs = pruneSelectedPaths(selectedDevs, [...availPaths, ...keepPaths]);
     createParityDevs = pruneSelectedPaths(
       createParityDevs,
@@ -488,29 +493,15 @@
         const act = activePoolAction.action;
         activePoolAction = { action: act, pool: freshPool };
         if (act === 'readd_disk') {
-          const readdPaths = nextDisks
+          const readdPaths = unchanged
             .filter((d) => canReaddCandidateDisk(d, nextPools, freshPool.name))
             .map((d) => d.path);
           actionDevs = pruneSelectedPaths(actionDevs, readdPaths);
-          if (actionDevs.length === 0 && readdPaths.length > 0 && !actionUseCustomDev) {
-            actionDevs = [readdPaths[0]];
-          }
         } else if (act === 'replace_disk' && freshPool.kind === 'snapraid') {
           const dataIds = snapRAIDDataMembers<PoolMember>(freshPool).map((m) => m.name);
-          const unchanged = nextDisks.filter(d => {
-            const old = allDisks.find(prev => prev.path === d.path);
-            return d.available && old && old.byId === d.byId && old.serial === d.serial && old.sizeBytes === d.sizeBytes;
-          });
-          actionReplacePairs = reconcileReplacePairs(actionReplacePairs, dataIds, unchanged.map(d => d.path));
+          actionReplacePairs = reconcileReplacePairs(actionReplacePairs, dataIds, availPaths);
         } else if (act === 'add_disk' || act === 'attach_disk' || act === 'replace_disk') {
           actionDevs = pruneSelectedPaths(actionDevs, availPaths);
-          if (
-            (act === 'attach_disk' || act === 'replace_disk' || actionDiskReq.max === 1) &&
-            actionDevs.length === 0 &&
-            availPaths.length > 0
-          ) {
-            actionDevs = [availPaths[0]];
-          }
         }
         if (
           act === 'attach_disk' ||
