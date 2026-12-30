@@ -1,4 +1,4 @@
-import { test, expect } from './test.mjs';
+import { test, expect, holdResponse } from './test.mjs';
 
 async function signIn(page) {
   await page.goto('/');
@@ -604,4 +604,18 @@ test('menu entries are one label, with no second line under them', async ({ page
   await visit(page, 'Protection');
   await page.locator('main details.more > summary').first().click();
   await oneLine(page.locator('main details.more[open] .menu-item'));
+});
+
+test('a settings refresh that finishes after typing leaves the draft alone', async ({ page }) => {
+  await signIn(page);
+  await page.goto('/#/system/config');
+  const host = page.getByLabel('Server address for shares');
+  await expect(host).toBeVisible();
+  const held = await holdResponse(page, '**/api/v1/config');
+  await page.getByText('Refresh', { exact: true }).click();
+  await held.started;
+  await host.fill('draft.example.com');
+  await held.finish();
+  await expect(host).toHaveValue('draft.example.com');
+  await expect(page.getByText('Not saved', { exact: true })).toBeVisible();
 });

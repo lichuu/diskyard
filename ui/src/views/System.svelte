@@ -260,7 +260,7 @@
       admin ? api.GET('/api/v1/keys').catch(requestError) : null,
       api.GET('/api/v1/audit', { params: { query: { limit: 100 } } }).catch(requestError),
     ]);
-    if (cRes.data && (!silent || !configDirty)) {
+    if (cRes.data && !configDirty) {
       hydrateConfig(cRes.data);
     } else if (cRes.error && !silent) {
       err = apiErr(cRes.error);
