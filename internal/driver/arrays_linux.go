@@ -1134,7 +1134,7 @@ func (h *LinuxHost) DisconnectShareClients(ctx context.Context, shareName string
 	}
 	_, stderr, code, err := runTool(ctx, "smbcontrol", []string{"smbd", "close-share", shareName}, "")
 	if err != nil || code != 0 {
-		return fmt.Errorf("smbcontrol close-share %s: %s %v", shareName, strings.TrimSpace(stderr), err)
+		return fmt.Errorf("smbcontrol close-share %s: %s", shareName, toolFailure(stderr, code, err))
 	}
 	return nil
 }

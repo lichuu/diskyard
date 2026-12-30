@@ -131,7 +131,7 @@ func (h *LinuxHost) EnsureShareDataset(ctx context.Context, roots []string, targ
 		}
 		out, stderr, code, err := runTool(ctx, "zfs", []string{"list", "-Ho", "name,mountpoint"}, "")
 		if err != nil || code != 0 {
-			return fmt.Errorf("zfs list failed: %s %v", strings.TrimSpace(stderr), err)
+			return fmt.Errorf("zfs list failed: %s", toolFailure(stderr, code, err))
 		}
 		ds, exists, err := resolveZFSDatasetForPath(out, targetPath)
 		if err != nil {
@@ -144,17 +144,17 @@ func (h *LinuxHost) EnsureShareDataset(ctx context.Context, roots []string, targ
 				return err
 			}
 			if _, stderr, code, err := runTool(ctx, "zfs", []string{"create", "-p", ds}, ""); err != nil || code != 0 {
-				return fmt.Errorf("zfs create %s: %s %v", ds, strings.TrimSpace(stderr), err)
+				return fmt.Errorf("zfs create %s: %s", ds, toolFailure(stderr, code, err))
 			}
 		}
 		if quotaGB > 0 {
 			prop := fmt.Sprintf("quota=%dG", quotaGB)
 			if _, stderr, code, err := runTool(ctx, "zfs", []string{"set", prop, ds}, ""); err != nil || code != 0 {
-				return fmt.Errorf("zfs set %s %s: %s %v", prop, ds, strings.TrimSpace(stderr), err)
+				return fmt.Errorf("zfs set %s %s: %s", prop, ds, toolFailure(stderr, code, err))
 			}
 		} else if exists {
 			if _, stderr, code, err := runTool(ctx, "zfs", []string{"set", "quota=none", ds}, ""); err != nil || code != 0 {
-				return fmt.Errorf("zfs set quota=none %s: %s %v", ds, strings.TrimSpace(stderr), err)
+				return fmt.Errorf("zfs set quota=none %s: %s", ds, toolFailure(stderr, code, err))
 			}
 		}
 		return nil
@@ -172,7 +172,7 @@ func (h *LinuxHost) EnsureShareDataset(ctx context.Context, roots []string, targ
 				return err
 			}
 			if _, stderr, code, err := runTool(ctx, "btrfs", []string{"subvolume", "create", targetPath}, ""); err != nil || code != 0 {
-				return fmt.Errorf("btrfs subvolume create %s: %s %v", targetPath, strings.TrimSpace(stderr), err)
+				return fmt.Errorf("btrfs subvolume create %s: %s", targetPath, toolFailure(stderr, code, err))
 			}
 		}
 		if quotaGB > 0 {
@@ -180,12 +180,12 @@ func (h *LinuxHost) EnsureShareDataset(ctx context.Context, roots []string, targ
 			_, _, _, _ = runTool(ctx, "btrfs", []string{"quota", "enable", targetPath}, "")
 			limit := fmt.Sprintf("%dG", quotaGB)
 			if _, stderr, code, err := runTool(ctx, "btrfs", []string{"qgroup", "limit", limit, targetPath}, ""); err != nil || code != 0 {
-				return fmt.Errorf("btrfs qgroup limit %s %s: %s %v", limit, targetPath, strings.TrimSpace(stderr), err)
+				return fmt.Errorf("btrfs qgroup limit %s %s: %s", limit, targetPath, toolFailure(stderr, code, err))
 			}
 		} else if alreadySubvol {
 			_, stderr, code, err := runTool(ctx, "btrfs", []string{"qgroup", "limit", "none", targetPath}, "")
 			if err != nil || (code != 0 && !strings.Contains(strings.ToLower(stderr), "not enabled")) {
-				return fmt.Errorf("btrfs qgroup limit none %s: %s %v", targetPath, strings.TrimSpace(stderr), err)
+				return fmt.Errorf("btrfs qgroup limit none %s: %s", targetPath, toolFailure(stderr, code, err))
 			}
 		}
 		return nil

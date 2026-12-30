@@ -149,6 +149,23 @@ func runToolHeld(ctx context.Context, tool string, args []string, stdin string, 
 	return names.Replace(out.String()), names.Replace(errb.String()), code, err
 }
 
+// toolFailure words why a tool that runTool ran has failed: what it wrote, or
+// else how it ended.
+func toolFailure(stderr string, code int, err error) string {
+	text := strings.TrimSpace(stderr)
+	switch {
+	case err != nil && text != "":
+		return text + ": " + err.Error()
+	case err != nil:
+		return err.Error()
+	case text != "":
+		return text
+	case code < 0:
+		return "it gave no answer within 30 s, or was stopped"
+	}
+	return fmt.Sprintf("exit status %d", code)
+}
+
 // runLongTool runs an allowlisted system tool without a hardcoded 30s timeout
 // (bounded solely by ctx) for long-running storage operations such as btrfs
 // scrub/replace, snapraid diff/sync/scrub, and pool creation. When logOut is
@@ -402,7 +419,7 @@ func (h *LinuxHost) applyShares(ctx context.Context, cfg domain.SystemConfig, sh
 		}
 		if findTool("smbcontrol") != "" {
 			if _, stderr, code, err := runTool(ctx, "smbcontrol", []string{"all", "reload-config"}, ""); err != nil || code != 0 {
-				warnings = append(warnings, "Samba config saved, reload warning: "+strings.TrimSpace(stderr))
+				warnings = append(warnings, "Samba config saved, reload warning: "+toolFailure(stderr, code, err))
 			}
 		}
 	} else if hasNFS(shares) || fileExists(cfg.NFSExports) {
@@ -552,7 +569,7 @@ func (h *LinuxHost) CreateUser(ctx context.Context, name, password string) error
 	}
 	_, stderr, code, err := runTool(ctx, "smbpasswd", []string{"-s", "-a", name}, password+"\n"+password+"\n")
 	if err != nil || code != 0 {
-		return fmt.Errorf("smbpasswd -a %s: %s %v", name, strings.TrimSpace(stderr), err)
+		return fmt.Errorf("smbpasswd -a %s: %s", name, toolFailure(stderr, code, err))
 	}
 	return nil
 }
@@ -569,7 +586,7 @@ func (h *LinuxHost) SetUserPassword(ctx context.Context, name, password string) 
 	}
 	_, stderr, code, err := runTool(ctx, "smbpasswd", []string{"-s", name}, password+"\n"+password+"\n")
 	if err != nil || code != 0 {
-		return fmt.Errorf("smbpasswd %s: %s %v", name, strings.TrimSpace(stderr), err)
+		return fmt.Errorf("smbpasswd %s: %s", name, toolFailure(stderr, code, err))
 	}
 	return nil
 }
@@ -583,7 +600,7 @@ func (h *LinuxHost) DeleteUser(ctx context.Context, name string) error {
 	}
 	_, stderr, code, err := runTool(ctx, "smbpasswd", []string{"-x", name}, "")
 	if err != nil || code != 0 {
-		return fmt.Errorf("smbpasswd -x %s: %s %v", name, strings.TrimSpace(stderr), err)
+		return fmt.Errorf("smbpasswd -x %s: %s", name, toolFailure(stderr, code, err))
 	}
 	if readPasswdComments()[name] == managedUserComment && !h.accountsDeclared() {
 		_, _, _, _ = runTool(ctx, "userdel", []string{"--", name}, "")

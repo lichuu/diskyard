@@ -112,7 +112,7 @@ func (h *LinuxHost) addAccount(ctx context.Context, name, attrs string, args []s
 	}
 	_, stderr, code, err := runTool(ctx, "useradd", args, "")
 	if err != nil || code != 0 {
-		return fmt.Errorf("useradd %s: %s %v", name, strings.TrimSpace(stderr), err)
+		return fmt.Errorf("useradd %s: %s", name, toolFailure(stderr, code, err))
 	}
 	return nil
 }

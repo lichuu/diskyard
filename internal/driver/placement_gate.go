@@ -1198,7 +1198,7 @@ func (linuxGateHost) liveShares(ctx context.Context, smb, nfs bool) (map[string]
 	if smb {
 		out, stderr, code, err := runTool(ctx, "testparm", []string{"-s"}, "")
 		if err != nil || code != 0 {
-			return nil, nil, fmt.Errorf("testparm -s: %v %s", err, strings.TrimSpace(stderr))
+			return nil, nil, fmt.Errorf("testparm -s: %s", toolFailure(stderr, code, err))
 		}
 		section := ""
 		for _, line := range strings.Split(out, "\n") {
@@ -1215,7 +1215,7 @@ func (linuxGateHost) liveShares(ctx context.Context, smb, nfs bool) (map[string]
 	if nfs {
 		out, stderr, code, err := runTool(ctx, "exportfs", []string{"-s"}, "")
 		if err != nil || code != 0 {
-			return nil, nil, fmt.Errorf("exportfs -s: %v %s", err, strings.TrimSpace(stderr))
+			return nil, nil, fmt.Errorf("exportfs -s: %s", toolFailure(stderr, code, err))
 		}
 		for _, line := range strings.Split(out, "\n") {
 			if f := strings.Fields(line); len(f) > 0 && strings.HasPrefix(f[0], "/") {

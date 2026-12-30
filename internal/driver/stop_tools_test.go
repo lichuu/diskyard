@@ -2,6 +2,7 @@ package driver
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -132,5 +133,23 @@ exit 1
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the unlock after the stop held the run open")
+	}
+}
+
+func TestToolFailureTexts(t *testing.T) {
+	fakeTool(t, "zfs", `case $1 in say) echo "cannot do it" >&2; exit 1 ;; quiet) exit 3 ;; killed) kill -9 $$ ;; esac`)
+	for _, tc := range []struct{ tool, arg, want string }{
+		{"zfs", "say", "cannot do it"},
+		{"zfs", "quiet", "exit status 3"},
+		{"zfs", "killed", "it gave no answer within 30 s, or was stopped"},
+		{"btrfs", "say", "btrfs is not installed"},
+	} {
+		_, stderr, code, err := runTool(t.Context(), tc.tool, []string{tc.arg}, "")
+		if got := toolFailure(stderr, code, err); got != tc.want {
+			t.Errorf("%s %s: got %q, want %q", tc.tool, tc.arg, got, tc.want)
+		}
+	}
+	if got := toolFailure("half a line\n", 1, errors.New("broken")); got != "half a line: broken" {
+		t.Errorf("got %q", got)
 	}
 }

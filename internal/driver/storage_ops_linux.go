@@ -64,7 +64,7 @@ func (h *LinuxHost) operations() *storageOperations {
 				stopCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 				defer cancel()
 				_, stderr, code, err := runTool(stopCtx, step.Cancel[0], step.Cancel[1:], "")
-				_, _ = fmt.Fprintf(log, "Stopped: $ %s (exit %d) %s %v\n", strings.Join(step.Cancel, " "), code, strings.TrimSpace(stderr), err)
+				_, _ = fmt.Fprintf(log, "Stopped: $ %s (exit %d) %s\n", strings.Join(step.Cancel, " "), code, toolFailure(stderr, code, err))
 			},
 			progress:  linuxStepProgress,
 			resumable: func(step domain.StorageStep) bool { return step.Op == "await" },

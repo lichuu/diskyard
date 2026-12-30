@@ -50,7 +50,7 @@ func (e linuxStorageEnv) Disk(path string) (blockDev, error) {
 	if err != nil || code != 0 {
 		outOld, _, codeOld, errOld := runTool(e.ctx, "lsblk", []string{"-J", "-b", "-o", "PATH,NAME,TYPE,SIZE,RO,FSTYPE,UUID,MOUNTPOINT,SERIAL", real}, "")
 		if errOld != nil || codeOld != 0 {
-			return blockDev{}, fmt.Errorf("lsblk: %s %v", strings.TrimSpace(stderr), err)
+			return blockDev{}, fmt.Errorf("lsblk: %s", toolFailure(stderr, code, err))
 		}
 		out = outOld
 	}
@@ -289,7 +289,7 @@ func (e linuxStorageEnv) BlockTree() ([]blockDev, error) {
 		out, stderr, code, err = runTool(e.ctx, "lsblk", lsblkTreeArgsOld, "")
 	}
 	if err != nil || code != 0 {
-		return nil, fmt.Errorf("lsblk: %s %v", strings.TrimSpace(stderr), err)
+		return nil, fmt.Errorf("lsblk: %s", toolFailure(stderr, code, err))
 	}
 	tree, err := parseLsblkTree(out)
 	if err != nil {
@@ -505,7 +505,7 @@ func runStorageStep(ctx context.Context, step domain.StorageStep, logOut io.Writ
 			if step.Program == "snapraid" && err == nil && snapRAIDBusy(out+"\n"+stderr, code) {
 				return errSnapRAIDInUse
 			}
-			return fmt.Errorf("%s failed (exit %d): %s %v", step.Program, code, strings.TrimSpace(stderr), err)
+			return fmt.Errorf("%s failed (exit %d): %s", step.Program, code, toolFailure(stderr, code, err))
 		}
 		return nil
 	}
@@ -676,7 +676,7 @@ func awaitStorage(ctx context.Context, step domain.StorageStep, logOut io.Writer
 		case "zpool":
 			out, stderr, code, err := runTool(ctx, "zpool", []string{"status", step.Text}, "")
 			if err != nil || code != 0 {
-				return fmt.Errorf("zpool status %s: %s %v", step.Text, strings.TrimSpace(stderr), err)
+				return fmt.Errorf("zpool status %s: %s", step.Text, toolFailure(stderr, code, err))
 			}
 			if done, err := zpoolScanResult(out, logOut); done {
 				return err
@@ -763,7 +763,7 @@ func storageResult(ctx context.Context, step domain.StorageStep, logOut io.Write
 	case "btrfs":
 		out, stderr, code, err := runTool(ctx, "btrfs", []string{"scrub", "status", "-R", step.File}, "")
 		if err != nil || code != 0 {
-			return fmt.Errorf("btrfs scrub status: %s %v", strings.TrimSpace(stderr), err)
+			return fmt.Errorf("btrfs scrub status: %s", toolFailure(stderr, code, err))
 		}
 		return btrfsScrubResult(out, logOut)
 	case "snapraid":
