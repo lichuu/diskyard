@@ -142,9 +142,13 @@ func lookAtFolder(path string) (folderLook, error) {
 // mountEntry is one mount. super holds the superblock options, which name the
 // Btrfs subvolume a mount exposes; nothing else about a mount's options is
 // read here.
-type mountEntry struct{ root, point, fsType, source, super string }
+type mountEntry struct {
+	root, point, fsType, source, super string
+	id, parent                         string // the kernel's numbers, which mount is on which
+}
 
-// parseMountinfo reads /proc/self/mountinfo in mount order.
+// parseMountinfo reads /proc/self/mountinfo: the mounts that can be reached, in
+// its order.
 func parseMountinfo(raw string) []mountEntry {
 	var out []mountEntry
 	for _, line := range strings.Split(raw, "\n") {
@@ -160,8 +164,10 @@ func parseMountinfo(raw string) []mountEntry {
 			}
 		}
 		e := mountEntry{
-			root:  unescapeMountPath(f[3]),
-			point: unescapeMountPath(f[4]),
+			root:   unescapeMountPath(f[3]),
+			point:  unescapeMountPath(f[4]),
+			id:     f[0],
+			parent: f[1],
 		}
 		if sep > 0 && sep+2 < len(f) {
 			e.fsType, e.source = f[sep+1], unescapeMountPath(f[sep+2])
@@ -171,7 +177,53 @@ func parseMountinfo(raw string) []mountEntry {
 		}
 		out = append(out, e)
 	}
-	return out
+	return visibleMounts(out)
+}
+
+// visibleMounts leaves out the mounts nobody reaches any more: another one is
+// on the same folder, or on a folder above it. The order says nothing about
+// that, as a machine that starts mounts /run and /dev before /.
+func visibleMounts(all []mountEntry) []mountEntry {
+	at := make(map[string]int, len(all))            // by number
+	on := make(map[string]map[string]int, len(all)) // by parent and folder
+	for i, m := range all {
+		at[m.id] = i
+		if on[m.parent] == nil {
+			on[m.parent] = map[string]int{}
+		}
+		on[m.parent][m.point] = i
+	}
+	reached := make([]bool, len(all))
+	known := make([]bool, len(all))
+	var reach func(i int) bool
+	reach = func(i int) bool {
+		if known[i] {
+			return reached[i]
+		}
+		known[i], reached[i] = true, true // the first mount can name itself as its parent
+		m := all[i]
+		ok := true
+		if p, listed := at[m.parent]; listed {
+			ok = reach(p)
+		}
+		for p := m.point; ok; p = filepath.Dir(p) {
+			if j, over := on[m.parent][p]; over && j != i {
+				ok = false
+			}
+			if p == filepath.Dir(p) {
+				break
+			}
+		}
+		reached[i] = ok
+		return ok
+	}
+	var visible []mountEntry
+	for i, m := range all {
+		if top, over := on[m.id][m.point]; reach(i) && (!over || top == i) {
+			visible = append(visible, m)
+		}
+	}
+	return visible
 }
 
 // pathUnder reports whether p is dir or inside it.

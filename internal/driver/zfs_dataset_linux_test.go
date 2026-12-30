@@ -1,6 +1,7 @@
 package driver
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,8 +25,17 @@ if [ $# -gt 3 ]; then grep "^$4	" "$D/datasets"; else cat "$D/datasets"; fi
 	}
 	write("zfs", strings.ReplaceAll(fake, "$D", dir), 0o755)
 	write("datasets", "tank\t/tank\ntank/media\t/tank/media\ntank/old\t/tank/media2\ntank/new\t/tank/media2\ntank/locked\t/tank/locked\ntank/legacy\tlegacy\ntank/my films\t/tank/my films\ntank/moved\t/tank/moved\ntank/parent\t/tank/parent\ntank/parent/child\t/tank/parent/child\ntank/media/sub\t/tank/media/sub\n", 0o644)
+	var points []string
 	line := func(root, point, fs, source string) string {
-		return "36 35 0:50 " + root + " " + point + " rw,noatime shared:1 - " + fs + " " + source + " rw,xattr\n"
+		// Each mount is on the last of the deepest ones above it.
+		id, parent, above := len(points)+1, 0, ""
+		for i, p := range points {
+			if pathUnder(point, p) && len(p) >= len(above) {
+				parent, above = i+1, p
+			}
+		}
+		points = append(points, point)
+		return fmt.Sprintf("%d %d 0:50 ", id, parent) + root + " " + point + " rw,noatime shared:1 - " + fs + " " + source + " rw,xattr\n"
 	}
 	write("mountinfo", line("/", "/", "ext4", "/dev/sda1")+
 		line("/", "/tank", "zfs", "tank")+

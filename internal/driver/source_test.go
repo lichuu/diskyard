@@ -321,3 +321,53 @@ func TestInspectSourceReadsBlockUUIDFromSuperblockBeforeUdev(t *testing.T) {
 		})
 	}
 }
+
+func TestMountOnParentHidesEarlierDisk(t *testing.T) {
+	const covered = testMountinfo + "44 22 8:18 / /srv rw - xfs /dev/sde1 rw\n"
+	const where = "/srv/disk1/photos"
+	st := domain.SourceState{Path: where}
+	sourceMountFacts(&st, where, covered, "UUID=2 /srv/disk1 ext4 defaults 0 2", "", nil)
+	if st.MountPoint != "/srv" || !strings.Contains(st.Problem, "/srv/disk1") {
+		t.Errorf("hidden disk still serves backups: %+v", st)
+	}
+	if m := mountHolding(parseMountinfo(covered), where); m == nil || m.source != "/dev/sde1" {
+		t.Errorf("placement sees %+v", m)
+	}
+	const remounted = covered + "45 44 8:19 / /srv/disk1 rw - ext4 /dev/sdf1 rw\n"
+	if m := mountHolding(parseMountinfo(remounted), where); m == nil || m.source != "/dev/sdf1" {
+		t.Errorf("new disk missing: %+v", m)
+	}
+}
+
+func TestVisibleMounts(t *testing.T) {
+	for _, tc := range []struct{ name, raw, want string }{
+		{"a machine mounts its own folders before the root", `28 35 0:21 / /proc rw - proc proc rw
+31 35 0:23 / /run rw - tmpfs run rw
+35 1 8:1 / / rw - ext4 /dev/sda1 rw
+40 31 0:40 / /run/lock rw - tmpfs lock rw`, "proc run /dev/sda1 lock"},
+		{"on the same folder", `1 0 8:1 / / rw - ext4 root rw
+2 1 0:30 / /srv/a rw - autofs waiting rw
+3 2 8:2 / /srv/a rw - ext4 first rw
+4 3 8:3 / /srv/a rw - ext4 second rw`, "root second"},
+		{"below one that is covered", `1 0 8:1 / / rw - ext4 root rw
+2 1 8:2 / /srv rw - ext4 old rw
+3 2 8:3 / /srv/a rw - ext4 disk rw
+4 3 8:4 / /srv/a/b rw - ext4 deep rw
+5 2 8:5 / /srv rw - ext4 new rw
+6 5 8:6 / /srv/a/b rw - ext4 again rw`, "root new again"},
+		{"a parent this process does not see", `9 5 8:1 / /data rw - ext4 a rw
+8 5 8:2 / /data/x rw - ext4 b rw
+7 7 8:3 / / rw - ext4 self rw`, "a self"},
+		{"a name that only begins the same", `1 0 8:1 / / rw - ext4 root rw
+2 1 8:2 / /srv/disk1 rw - ext4 one rw
+3 1 8:3 / /srv/disk rw - ext4 two rw`, "root one two"},
+	} {
+		var got []string
+		for _, m := range parseMountinfo(tc.raw) {
+			got = append(got, m.source)
+		}
+		if s := strings.Join(got, " "); s != tc.want {
+			t.Errorf("%s: %s, want %s", tc.name, s, tc.want)
+		}
+	}
+}
