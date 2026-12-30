@@ -270,7 +270,7 @@
       }).catch(requestError);
       if (res.error) toast.err(apiErr(res.error));
       else {
-        flowOp = res.data;
+        if (flowOp?.id === res.data.id) flowOp = res.data;
         await load();
       }
     } finally {

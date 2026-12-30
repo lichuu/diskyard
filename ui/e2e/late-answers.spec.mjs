@@ -99,3 +99,51 @@ for (const link of [false, true]) {
     await expect(field).toHaveValue('typed-meanwhile');
   });
 }
+
+test('a late stop does not put the old operation into the next plan', async ({ page }) => {
+  await page.goto('/#/storage');
+  const scrub = async () => {
+    await page.locator('li[data-pool="tank"]').getByRole('button', { name: /^Actions for/ }).click();
+    await page.getByRole('menuitem', { name: /^Scrub/ }).click();
+    return page.getByRole('dialog');
+  };
+  const operation = { id: 'op-old', status: 'running', summary: 'Old scrub', stepIndex: 1, stepCount: 1 };
+  await page.route('**/api/v1/storage/execute', (route) => route.fulfill({ json: { operation } }));
+  await page.route('**/api/v1/storage/operations/op-old', (route) => route.fulfill({ json: operation }));
+  const dialog = await scrub();
+  await dialog.getByRole('button', { name: 'Go ahead' }).click();
+  const held = await holdResponse(page, '**/storage/operations/op-old/stop', { ...operation, status: 'stopped' });
+  await dialog.getByRole('button', { name: 'Stop', exact: true }).click();
+  await held.started;
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+  await scrub();
+  await expect(dialog.getByRole('button', { name: 'Go ahead' })).toBeVisible();
+  await held.finish();
+  await expect(dialog.getByRole('button', { name: 'Go ahead' })).toBeVisible();
+});
+
+test('a late stop of a folder move does not reach the next plan', async ({ page }) => {
+  const rule = (id, path) => ({ id, revision: 1, state: 'draft', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+    rule: { clientPath: path, primary: { directories: ['/mnt/fast' + path], reserveBytes: 0 }, direction: 'off' } });
+  await page.route('**/api/v1/storage/folders', (route) => route.fulfill({ json: { rules: [rule('pl_a', '/srv/aaa')], budgets: [] } }));
+  const operation = { id: 'op-old', status: 'running', summary: 'Old move', stepIndex: 1, stepCount: 1 };
+  await page.route('**/api/v1/storage/plan', (route) => route.fulfill({ json: { planId: 'p1', summary: 'Start the rule', steps: [], confirmPhrase: 'GO', expiresAt: '2099-01-01T00:00:00Z', destructive: false } }));
+  await page.route('**/api/v1/storage/execute', (route) => route.fulfill({ json: { operation } }));
+  await page.route('**/api/v1/storage/operations/op-old', (route) => route.fulfill({ json: operation }));
+  await page.goto('/#/storage/folders');
+  const activate = async () => {
+    const card = page.locator('[data-rule]').filter({ hasText: '/srv/aaa' });
+    await card.getByRole('button', { name: 'Activate', exact: true }).click();
+    return page.getByRole('dialog');
+  };
+  const dialog = await activate();
+  await dialog.getByRole('button', { name: 'Go ahead' }).click();
+  const held = await holdResponse(page, '**/storage/operations/op-old/stop', { ...operation, status: 'stopped' });
+  await dialog.getByRole('button', { name: 'Stop', exact: true }).click();
+  await held.started;
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+  await activate();
+  await expect(dialog.getByRole('button', { name: 'Go ahead' })).toBeVisible();
+  await held.finish();
+  await expect(dialog.getByRole('button', { name: 'Go ahead' })).toBeVisible();
+});

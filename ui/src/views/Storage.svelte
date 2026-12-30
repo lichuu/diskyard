@@ -604,7 +604,8 @@
     try {
       const res = await api.POST('/api/v1/storage/operations/{id}/stop', { params: { path: { id: planOp.id } } }).catch(requestError);
       if (res.error) toast.err(apiErr(res.error));
-      else planOp = res.data;
+      // Unless the dialog was closed and shows something else by now.
+      else if (planOp?.id === res.data.id) planOp = res.data;
       await loadOperations();
     } finally {
       planOpStopping = false;
