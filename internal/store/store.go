@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -865,7 +866,7 @@ func (s *Store) DeleteJob(ctx context.Context, id string) error {
 	if err := checkDeclarative(ctx, tx, DeclJob, id); err != nil {
 		return err
 	}
-	if err := forgetJobSecrets(ctx, tx, id); err != nil {
+	if err := forgetJobSecrets(ctx, tx, s.box, id); err != nil {
 		return err
 	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM jobs WHERE id = ?`, id)
@@ -901,11 +902,11 @@ var jobFlags = []string{jobContentPrefix, JobFlagSourceGuard, JobFlagPruned, Job
 func jobContentFlag(id string) string { return jobContentPrefix + id }
 
 // forgetJobSecrets removes the passwords and keys kept for the job id, but
-// not one that another job names, nor the only copy of the password of a
-// repository: its backups are still there without the job.
-func forgetJobSecrets(ctx context.Context, tx *sql.Tx, id string) error {
-	own := "job:" + id + ":secret"
-	forget := map[string]bool{"job:" + id: true, own: true, "job:" + id + ":report": true}
+// not one that another job names, nor a repository's password that is not
+// also kept for the repository: its backups are still there without the job.
+func forgetJobSecrets(ctx context.Context, tx *sql.Tx, box *SecretBox, id string) error {
+	own := []string{"job:" + id, "job:" + id + ":secret"}
+	forget := map[string]bool{own[0]: true, own[1]: true, "job:" + id + ":report": true}
 	rows, err := tx.QueryContext(ctx, `SELECT id, kind, spec_json FROM jobs`)
 	if err != nil {
 		return err
@@ -933,12 +934,14 @@ func forgetJobSecrets(ctx context.Context, tx *sql.Tx, id string) error {
 		return err
 	}
 	if repo != "" {
-		var n int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM secrets WHERE name = ?`, "restic:"+repo).Scan(&n); err != nil {
-			return err
-		}
-		if n == 0 {
-			delete(forget, own)
+		// The repository's copy may be another password, typed wrong for
+		// another job.
+		secrets := secretStore{q: tx, box: box}
+		kept, keptErr := secrets.GetSecret(ctx, "restic:"+repo)
+		for _, name := range own {
+			if pw, err := secrets.GetSecret(ctx, name); keptErr != nil || err != nil || !bytes.Equal(pw, kept) {
+				delete(forget, name)
+			}
 		}
 	}
 	for name := range forget {

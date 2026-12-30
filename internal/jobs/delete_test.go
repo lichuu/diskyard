@@ -74,3 +74,42 @@ func TestDeletedJobLeavesNothingBehind(t *testing.T) {
 		t.Errorf("deleting it again: %v", err)
 	}
 }
+
+// The password kept for a repository is the one typed last, for any of its
+// jobs. A job's own copy goes only when it is that same one.
+func TestDeletedJobLeavesTheRepositorysPassword(t *testing.T) {
+	_, st, _, _ := newTestJobsEnv(t)
+	ctx := context.Background()
+	const repo = "/srv/a"
+	add := func(id, password string) {
+		t.Helper()
+		if err := st.WithJobWrite(ctx, func(w *store.JobWrite) error {
+			j := domain.Job{ID: id, Name: id, Kind: "backup.restic", Enabled: true, Spec: json.RawMessage(`{"repo":"` + repo + `"}`)}
+			spec, err := jobs.SaveJobSecrets(ctx, w, j, password, nil, nil)
+			if err != nil {
+				return err
+			}
+			j.Spec = spec
+			return w.SaveJob(ctx, j, false, false)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("a", "right")
+	if err := st.PutSecret(ctx, "job:a", []byte("right")); err != nil {
+		t.Fatal(err)
+	}
+	add("b", "typo")
+	for _, id := range []string{"b", "a"} {
+		if err := st.DeleteJob(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, want := range map[string]string{
+		"restic:" + repo: "typo", jobs.JobSecretName("b"): "", jobs.JobSecretName("a"): "right", "job:a": "right",
+	} {
+		if got, err := st.GetSecret(ctx, name); string(got) != want {
+			t.Errorf("%s is %q (%v), want %q", name, got, err, want)
+		}
+	}
+}
