@@ -408,8 +408,11 @@ func (e linuxStorageEnv) Dir(path string) dirState {
 		if st.Mounted {
 			resolved, err := filepath.EvalSymlinks(path)
 			separate, checkErr := isSeparateMount(path)
+			// Also for a folder that is unsafe already: how much it holds decides
+			// whether a replacement is large enough.
 			var fs unix.Statfs_t
-			st.UnsafeBranch = err != nil || resolved != path || checkErr != nil || !separate || unix.Statfs(path, &fs) != nil || fs.Flags&unix.ST_RDONLY != 0
+			statErr := unix.Statfs(path, &fs)
+			st.UnsafeBranch = err != nil || resolved != path || checkErr != nil || !separate || statErr != nil || fs.Flags&unix.ST_RDONLY != 0
 			st.ReadOnly = fs.Flags&unix.ST_RDONLY != 0
 			st.Capacity = int64(fs.Blocks) * int64(fs.Bsize)
 			st.Used = int64(fs.Blocks-fs.Bfree) * int64(fs.Bsize)

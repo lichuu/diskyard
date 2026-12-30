@@ -544,8 +544,11 @@ func (b *planBuilder) nextDiskDir(prefix string, conf snapRAIDConf) (string, int
 		mp := fmt.Sprintf("/mnt/%s%d", prefix, n)
 		used := false
 		for _, d := range append(append([]snapRAIDDisk(nil), conf.Data...), conf.Parity...) {
-			if strings.HasPrefix(d.Path+"/", mp+"/") {
-				used = true
+			// A parity may be split over several files.
+			for _, p := range splitSnapRAIDParityPaths(d.Path) {
+				if strings.HasPrefix(p+"/", mp+"/") {
+					used = true
+				}
 			}
 		}
 		if !used && b.freeMountpoint(mp) == nil {
@@ -1684,7 +1687,7 @@ func (b *planBuilder) readd() error {
 	if why := b.inUse(d); why != "" {
 		return fmt.Errorf("%s can't be used: %s", d.Path, why)
 	}
-	if d.FSType != "linux_raid_member" || b.env.MDExamineUUID(d.Path) != arr.UUID {
+	if d.FSType != "linux_raid_member" || arr.UUID == "" || b.env.MDExamineUUID(d.Path) != arr.UUID {
 		return fmt.Errorf("%s was not a member of %s; add a blank disk instead", d.Path, r.Pool)
 	}
 	b.plan.Destructive = true
@@ -1714,7 +1717,12 @@ func (b *planBuilder) removeBranch() error {
 		b.op(domain.StorageStep{Description: "Remove the branch from the running pool", Op: "branches", File: m.Mountpoint, Text: "-" + r.TargetMember})
 	}
 	b.rewriteMergerfsLine(m, func(brs []string) []string {
-		return slices.DeleteFunc(brs, func(s string) bool { return s == r.TargetMember })
+		// The line may give a branch a mode ("/mnt/disk1=RW") and end it with
+		// a slash; the pool's own list has neither.
+		return slices.DeleteFunc(brs, func(s string) bool {
+			p := parseMergerFSBranches(s)
+			return len(p) == 1 && filepath.Clean(p[0]) == filepath.Clean(r.TargetMember)
+		})
 	}, "", "x-systemd.requires-mounts-for="+r.TargetMember)
 	return nil
 }

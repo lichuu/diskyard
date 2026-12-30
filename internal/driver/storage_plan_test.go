@@ -434,6 +434,14 @@ mdadm /dev/md0 --add /dev/disk/by-id/ata-NEW_sdb`)
 	env.examine["/dev/sdm1"] = "aa:bb:cc:dd"
 	wantScript(t, mustPlan(t, env, domain.StorageOpRequest{Action: "readd_disk", Kind: "mdadm", Pool: "md0", Devices: []string{"/dev/sdm1"}}),
 		`mdadm /dev/md0 --re-add /dev/sdm1`)
+	// Neither UUID could be read: that says nothing about the member.
+	deg.UUID, env.examine["/dev/sdm1"] = "", ""
+	env.md["md0"] = deg
+	if _, err := plan(t, env, domain.StorageOpRequest{Action: "readd_disk", Kind: "mdadm", Pool: "md0", Devices: []string{"/dev/sdm1"}}); err == nil {
+		t.Error("re-add of a member of an unknown array accepted")
+	}
+	deg.UUID = "aa:bb:cc:dd"
+	env.md["md0"] = deg
 
 	small := env.disks["sdb"]
 	small.Size = tb / 4
@@ -507,6 +515,14 @@ append /etc/snapraid.conf: data d4 /mnt/disk4/
 branches /srv/pool: +>/mnt/disk4
 replace /etc/fstab: /mnt/disk2:/mnt/disk3 /srv/pool fuse.mergerfs allow_other,fsname=pool,nofail,x-systemd.requires-mounts-for=/mnt/disk2,x-systemd.requires-mounts-for=/mnt/disk3 0 0 => /mnt/disk2:/mnt/disk3:/mnt/disk4 /srv/pool fuse.mergerfs allow_other,fsname=pool,nofail,x-systemd.requires-mounts-for=/mnt/disk2,x-systemd.requires-mounts-for=/mnt/disk3,x-systemd.requires-mounts-for=/mnt/disk4 0 0`)
 
+	// The second file of a split parity keeps its folder from being taken.
+	conf := env.files[snapRAIDConfPath]
+	env.files[snapRAIDConfPath] = strings.Replace(conf, "snapraid.parity\n", "snapraid.parity,/mnt/disk4/snapraid.parity\n", 1)
+	if got := script(mustPlan(t, env, domain.StorageOpRequest{Action: "add_disk", Kind: "snapraid", Pool: "snapraid", Devices: []string{"/dev/sdd"}})); !strings.Contains(got, "mkdir /mnt/disk5:") {
+		t.Errorf("the new disk went to another folder:\n%s", got)
+	}
+	env.files[snapRAIDConfPath] = conf
+
 	env.dirs["/mnt/parity1/snapraid.parity"] = dirState{Exists: true, NonemptyFile: true}
 	env.dirs["/var/snapraid/snapraid.content"] = dirState{Exists: true, NonemptyFile: true}
 	// d2 failed: its disk is gone, the folder is an empty, unmounted mount point.
@@ -528,6 +544,13 @@ copy /mnt/disk2/snapraid.content: /var/snapraid/snapraid.content`)
 	wantScript(t, mustPlan(t, env, domain.StorageOpRequest{Action: "remove_disk", Kind: "mergerfs", Pool: "pool", TargetMember: "/mnt/disk3"}), `
 branches /srv/pool: -/mnt/disk3
 replace /etc/fstab: /mnt/disk2:/mnt/disk3 /srv/pool fuse.mergerfs allow_other,fsname=pool,nofail,x-systemd.requires-mounts-for=/mnt/disk2,x-systemd.requires-mounts-for=/mnt/disk3 0 0 => /mnt/disk2 /srv/pool fuse.mergerfs allow_other,fsname=pool,nofail,x-systemd.requires-mounts-for=/mnt/disk2 0 0`)
+
+	// A line written by hand may give its branches modes and trailing slashes.
+	env.files[fstabPath] = "/mnt/disk2=NC,10G:/mnt/disk3/=RW /srv/pool fuse.mergerfs allow_other,fsname=pool,x-systemd.requires-mounts-for=/mnt/disk3 0 0\n"
+	wantScript(t, mustPlan(t, env, domain.StorageOpRequest{Action: "remove_disk", Kind: "mergerfs", Pool: "pool", TargetMember: "/mnt/disk3"}), `
+branches /srv/pool: -/mnt/disk3
+replace /etc/fstab: /mnt/disk2=NC,10G:/mnt/disk3/=RW /srv/pool fuse.mergerfs allow_other,fsname=pool,x-systemd.requires-mounts-for=/mnt/disk3 0 0 => /mnt/disk2=NC,10G /srv/pool fuse.mergerfs allow_other,fsname=pool 0 0`)
+	env.files[fstabPath] = fst
 
 	wantScript(t, mustPlan(t, env, domain.StorageOpRequest{Action: "fix_array", Kind: "snapraid", Pool: "snapraid", TargetMember: "d3"}), `
 snapraid fix -d d3
@@ -888,5 +911,16 @@ func TestBtrfsBalanceOutcome(t *testing.T) {
 	if !isBtrfsBalance(domain.StorageStep{Program: "btrfs", Args: []string{"balance", "start", "-dusage=0", "/srv/data"}}) ||
 		isBtrfsBalance(domain.StorageStep{Program: "btrfs", Args: []string{"scrub", "start", "-B", "/srv/data"}}) {
 		t.Fatal("isBtrfsBalance")
+	}
+}
+
+// How much a mounted folder holds is also known when no pool may use it.
+func TestDirOfAnUnsafeBranchHasItsSize(t *testing.T) {
+	d := linuxStorageEnv{}.Dir("/")
+	if !d.Mounted {
+		t.Skip("/ is not in the mount table")
+	}
+	if !d.UnsafeBranch || d.Capacity == 0 || d.Used == 0 {
+		t.Errorf("%+v", d)
 	}
 }
