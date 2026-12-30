@@ -260,6 +260,9 @@ func TestStopDuringTheCommandsAfterLetsThemFinishAndRemovesTheSnapshot(t *testin
 	if fin.Status != "ok" { // the backup was complete before the stop
 		t.Fatalf("run: %s: %s", fin.Status, fin.Summary)
 	}
+	if added, _, err := st.BackupAdded(context.Background(), hookJob, "vault"); err != nil || added == nil {
+		t.Fatalf("what the backup added is not recorded: %v, %v", added, err)
+	}
 }
 
 func TestOnlyAnAdminSetsOrChangesWhatRunsAsRoot(t *testing.T) {
