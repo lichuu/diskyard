@@ -120,10 +120,11 @@ func (m *repoMeter) afterRun(ctx context.Context, jobID, repo string, creds doma
 		logOut = io.Discard
 	}
 	var err error
+	saving := context.WithoutCancel(ctx) // a stop during the cleanup came after the backup
 	if added != nil {
-		err = m.store.SaveBackupAdded(ctx, jobID, repo, *added, time.Now())
+		err = m.store.SaveBackupAdded(saving, jobID, repo, *added, time.Now())
 	} else {
-		err = m.store.ForgetBackupAdded(ctx, jobID)
+		err = m.store.ForgetBackupAdded(saving, jobID)
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(logOut, "Could not record what the backup added: %v\n", err)

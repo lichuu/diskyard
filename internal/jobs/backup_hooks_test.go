@@ -201,6 +201,70 @@ func TestStoppedBackupStillRunsCommandsAfterAndRemovesTheSnapshot(t *testing.T) 
 	}
 }
 
+// slowCommandAfter has the command after the backup run until it is released,
+// and like the agent does nothing for a caller that has gone.
+type slowCommandAfter struct {
+	*driver.MockHost
+	started, release chan struct{}
+}
+
+func (h *slowCommandAfter) RunBackupHooks(ctx context.Context, req domain.BackupHooksRequest, logOut io.Writer) error {
+	if strings.Contains(strings.Join(req.Commands[0], " "), " start ") {
+		close(h.started)
+		select {
+		case <-h.release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return h.MockHost.RunBackupHooks(ctx, req, logOut)
+}
+
+func (h *slowCommandAfter) ReleaseLVMSnapshots(ctx context.Context, jobID string, sources []domain.LVMSnapshotSource, logOut io.Writer) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return h.MockHost.ReleaseLVMSnapshots(ctx, jobID, sources, logOut)
+}
+
+func TestStopDuringTheCommandsAfterLetsThemFinishAndRemovesTheSnapshot(t *testing.T) {
+	_, st, mock, _ := newTestJobsEnv(t)
+	host := &slowCommandAfter{MockHost: mock, started: make(chan struct{}), release: make(chan struct{})}
+	eng := jobs.NewEngine(st, host, func(string) {})
+	if err := eng.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(eng.Stop)
+	hookedBackup(t, eng, st, mock, "")
+	run, err := eng.Trigger(context.Background(), hookJob, "manual")
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-host.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the command after the backup never started")
+	}
+	if !eng.Cancel(hookJob) {
+		t.Fatal("the job should still be running")
+	}
+	time.Sleep(50 * time.Millisecond) // a stop that ends the command does so at once
+	close(host.release)
+	fin := waitForRunFinish(t, st, hookJob, run.ID)
+	if ran := mock.BackupHooksRan(); len(ran) != 2 || !strings.Contains(ran[1], "start app.service") {
+		t.Fatalf("the command after must run to its end, got %v", ran)
+	}
+	if left := mock.LVMSnapshots(); len(left) != 0 {
+		t.Fatalf("the snapshot must be removed after a stop: %v", left)
+	}
+	if fin.Status != "ok" { // the backup was complete before the stop
+		t.Fatalf("run: %s: %s", fin.Status, fin.Summary)
+	}
+	if added, _, err := st.BackupAdded(context.Background(), hookJob, "vault"); err != nil || added == nil {
+		t.Fatalf("what the backup added is not recorded: %v, %v", added, err)
+	}
+}
+
 func TestOnlyAnAdminSetsOrChangesWhatRunsAsRoot(t *testing.T) {
 	eng, st, host, _ := newTestJobsEnv(t)
 	hookedBackup(t, eng, st, host, `,"keepDaily":7`)
