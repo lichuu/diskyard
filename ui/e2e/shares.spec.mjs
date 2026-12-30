@@ -366,3 +366,18 @@ test('the folder picker follows the last path opened', async ({ page }) => {
   await picker.getByText('Use this folder').click();
   await expect(page.getByLabel('Folder', { exact: true })).toHaveValue('/srv/last');
 });
+
+test('a delayed config preview cannot appear under another share', async ({ page }) => {
+  await signIn(page);
+  await page.goto('/#/shares');
+  const preview = await holdResponse(page, '**/shares/preview', { smbText: 'old preview', nfsText: '' });
+  await pick(page, 'Actions for media', 'Edit');
+  const form = page.locator('form.editor');
+  await form.locator('summary').filter({ hasText: 'Advanced' }).click();
+  await form.getByText('Show the config files').click();
+  await preview.started;
+  await pick(page, 'Actions for documents', 'Edit');
+  await form.locator('summary').filter({ hasText: 'Advanced' }).click();
+  await preview.finish();
+  await expect(form.locator('pre')).toHaveCount(0);
+});

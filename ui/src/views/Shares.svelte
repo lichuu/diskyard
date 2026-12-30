@@ -563,9 +563,13 @@
     return buildDraftShare(editorFields(), base);
   }
 
+  let previewRequest = 0;
   async function previewDraft() {
+    const request = ++previewRequest;
+    const draft = editorSnapshot();
     err = '';
     const res = await api.POST('/api/v1/shares/preview', { body: currentDraftShare() }).catch(requestError);
+    if (request !== previewRequest || !editorOpen || draft !== editorSnapshot()) return;
     if (res.error) {
       previewText = '';
       err = apiErr(res.error);
