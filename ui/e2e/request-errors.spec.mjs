@@ -105,3 +105,18 @@ test('a failed job log shows an error and can be refreshed', async ({ page }) =>
   await card.getByText('Refresh log').click();
   await expect(card.locator('.run-log pre')).toHaveText('finished');
 });
+
+test('Overview reports a lost request to apply shares', async ({ page }) => {
+  await page.route('**/api/v1/status', async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.host.inSync = false;
+    await route.fulfill({ json });
+  });
+  await page.route('**/api/v1/shares/apply', (route) => route.abort());
+  await page.getByText('Refresh', { exact: true }).click();
+  const card = page.getByRole('status', { name: 'Server status' });
+  await card.getByText('Put them back').click();
+  await page.getByRole('alertdialog').getByText('Put them back').click();
+  await expect(card).toContainText('The shares were not put back');
+});

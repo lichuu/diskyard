@@ -3,7 +3,7 @@
   import { ToggleGroup } from 'bits-ui';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
-  import { api, apiErr } from '../lib/client';
+  import { api, apiErr, requestError } from '../lib/client';
   import { driftConfirmOptions, driftExplanation, formatApplySharesOutcome } from '../lib/drift';
   import { fmtBytes, svgPoints, latestMetricVal } from '../lib/helpers';
   import { headline, poolFill, protectionGroups, shareToneLabel, spaceRows, thingsToLookAt } from '../lib/overview';
@@ -249,7 +249,7 @@
     applyBusy = true;
     applyResult = null;
     try {
-      const res = await api.POST('/api/v1/shares/apply');
+      const res = await api.POST('/api/v1/shares/apply').catch(requestError);
       if (res.error) {
         applyResult = { ok: false, summary: `The shares were not put back: ${apiErr(res.error)}`, warnings: [] };
         return;
@@ -269,7 +269,7 @@
       danger: false,
     });
     if (!ok) return;
-    const res = await api.POST('/api/v1/shares/{name}/disconnect', { params: { path: { name: share } } });
+    const res = await api.POST('/api/v1/shares/{name}/disconnect', { params: { path: { name: share } } }).catch(requestError);
     if (res.error) {
       error = apiErr(res.error);
       toast.err(error);
