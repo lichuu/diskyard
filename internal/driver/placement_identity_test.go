@@ -212,6 +212,23 @@ func TestObserveAssignmentExt4SingleDisk(t *testing.T) {
 	}
 }
 
+// A second filesystem mounted over the approved one is where files go now, so
+// it is the one that is looked at.
+func TestObserveAssignmentSeesTheMountOnTop(t *testing.T) {
+	f := ext4Fixture()
+	approved := observe(t, f, "/mnt/data").ApprovedAssignment
+	f.files["/proc/self/mountinfo"] = ext4DataMountinfo + "92 91 259:1 / /mnt/data rw,relatime shared:8 - ext4 /dev/nvme0n1p1 rw\n"
+	f.output[blkidFS("/dev/nvme0n1p1")] = "UUID=0b7e2a55-90f1-4c0e-8b7d-2f1a9c3e6d10"
+
+	got := observe(t, f, "/mnt/data")
+	if got.Problem != "" || got.MountSource != "/dev/nvme0n1p1" || got.FSUUID != "0b7e2a55-90f1-4c0e-8b7d-2f1a9c3e6d10" {
+		t.Errorf("observed %s with uuid %s (problem %q), want the filesystem mounted last", got.MountSource, got.FSUUID, got.Problem)
+	}
+	if v := domain.CompareAssignment(approved, got); v.Kind != domain.VerdictWrong {
+		t.Errorf("verdict %q, want %q: %s", v.Kind, domain.VerdictWrong, v.Reason)
+	}
+}
+
 // A Btrfs RAID1 pair: one filesystem uuid shared by both devices, distinct
 // per-device ids underneath, mounted as a subvolume.
 const btrfsRaid1LSBLK = `{

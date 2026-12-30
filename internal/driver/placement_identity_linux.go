@@ -252,7 +252,8 @@ func mountHolding(mounts []mountEntry, dir string) *mountEntry {
 		if !pathUnder(dir, mounts[i].point) {
 			continue
 		}
-		if best == nil || len(mounts[i].point) > len(best.point) {
+		// The last of several mounts on one point is the one on top.
+		if best == nil || len(mounts[i].point) >= len(best.point) {
 			best = &mounts[i]
 		}
 	}
