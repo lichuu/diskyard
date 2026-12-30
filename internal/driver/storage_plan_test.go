@@ -1025,3 +1025,43 @@ func TestDestroyNeedsToKnowWhatUsesTheDevice(t *testing.T) {
 		t.Errorf("a group with an inactive volume: %v\n%s", err, script(p))
 	}
 }
+
+// mdadm and ZFS take disks of different sizes only when told to: mdadm asks,
+// and nobody is there to answer.
+func TestPoolsOfUnequalDisks(t *testing.T) {
+	t.Parallel()
+	env := newFakeEnv()
+	env.disks["sdy"] = blockDev{Path: "/dev/sdy", Name: "sdy", Type: "disk", Size: tb - tb/1000}
+	env.zfs["twos"] = zfsPoolInfo{Vdevs: []string{"mirror-0", "mirror-1"}, Members: make([]domain.PoolMember, 4)}
+	env.zfs["extra"] = zfsPoolInfo{Vdevs: []string{"mirror-0"}, Members: make([]domain.PoolMember, 3)}
+	env.zfs["fives"] = zfsPoolInfo{Vdevs: []string{"raidz1-0"}, Members: make([]domain.PoolMember, 2)}
+	const forced = "uses only 931.5 GiB of each"
+	for _, tc := range []struct {
+		action, kind, pool, layout string
+		devices                    []string
+		want                       string // the start of the command
+		warning                    string
+	}{
+		{"create_pool", "zfs", "a", "mirror", []string{"/dev/sdz", "/dev/sdb"}, "zpool create -f -o", forced},
+		{"create_pool", "zfs", "a", "raidz1", []string{"/dev/sdb", "/dev/sdc", "/dev/sdy"}, "zpool create -f -o", "uses only 930.6 GiB of each"},
+		{"create_pool", "zfs", "a", "mirror", []string{"/dev/sdb", "/dev/sdc"}, "zpool create -o", ""},
+		{"add_disk", "zfs", "twos", "single", []string{"/dev/sdb", "/dev/sdz"}, "zpool add twos", ""},
+		{"add_disk", "zfs", "twos", "mirror", []string{"/dev/sdb", "/dev/sdz"}, "zpool add -f twos", forced},
+		{"add_disk", "zfs", "twos", "mirror", []string{"/dev/sdb", "/dev/sdc"}, "zpool add twos", ""},
+		// ZFS still has a say where the pool is not all alike.
+		{"add_disk", "zfs", "twos", "mirror", []string{"/dev/sdb", "/dev/sdc", "/dev/sdz"}, "zpool add twos", ""},
+		{"add_disk", "zfs", "extra", "mirror", []string{"/dev/sdb", "/dev/sdz"}, "zpool add extra", ""},
+		{"add_disk", "zfs", "fives", "mirror", []string{"/dev/sdb", "/dev/sdz"}, "zpool add fives", ""},
+		{"create_pool", "mdadm", "md100", "raid1", []string{"/dev/sdb", "/dev/sdz"}, "mdadm --create", forced},
+		{"create_pool", "mdadm", "md100", "raid1", []string{"/dev/sdb", "/dev/sdy"}, "mdadm --create", ""},
+	} {
+		p := mustPlan(t, env, domain.StorageOpRequest{Action: tc.action, Kind: tc.kind, Pool: tc.pool, Layout: tc.layout, Devices: tc.devices})
+		first, _, _ := strings.Cut(strings.TrimSpace(script(p)), "\n")
+		if !strings.HasPrefix(first, tc.want) || strings.Contains(first, " --run ") != (tc.kind == "mdadm" && tc.warning != "") {
+			t.Errorf("%s %s with %v: %s", tc.action, tc.pool, tc.devices, first)
+		}
+		if got := strings.Join(p.Warnings, " "); strings.Contains(got, "differ in size") != (tc.warning != "") || !strings.Contains(got, tc.warning) {
+			t.Errorf("%s %s with %v: warnings %q", tc.action, tc.pool, tc.devices, got)
+		}
+	}
+}

@@ -36,6 +36,13 @@ type zfsPoolInfo struct {
 	Vdevs      []string            // mirror-0, raidz1-0, ...
 }
 
+// allLike reports whether the pool is made of nothing but vdevs of layout
+// with n disks each. Then zpool add -f skips no warning about redundancy.
+func (p zfsPoolInfo) allLike(layout string, n int) bool {
+	return len(p.Vdevs) > 0 && len(p.Members) == n*len(p.Vdevs) &&
+		!slices.ContainsFunc(p.Vdevs, func(v string) bool { return !strings.HasPrefix(v, layout+"-") })
+}
+
 type mdMember struct {
 	Dev   string // /dev/sdb1
 	State string // in_sync | faulty | spare | ...
@@ -528,6 +535,23 @@ func (b *planBuilder) newDisks(paths []string) ([]blockDev, error) {
 	return out, nil
 }
 
+// diskSizes are the smallest and the largest size of ds. A mirror or a
+// layout with parity uses the smallest of every disk.
+func diskSizes(ds []blockDev) (small, large int64) {
+	small, large = ds[0].Size, ds[0].Size
+	for _, d := range ds {
+		small, large = min(small, d.Size), max(large, d.Size)
+	}
+	return small, large
+}
+
+// zfsUnequal is how much ZFS uses of each disk of a mirror or raidz whose
+// disks differ in size. It takes them (above 16 MiB) only with -f.
+func zfsUnequal(layout string, ds []blockDev) (int64, bool) {
+	small, large := diskSizes(ds)
+	return small, layout != "single" && large-small > 16<<20
+}
+
 func stablePaths(ds []blockDev) []string {
 	out := make([]string, len(ds))
 	for i, d := range ds {
@@ -802,7 +826,13 @@ func (b *planBuilder) createZFS() error {
 		return err
 	}
 	b.plan.Summary = fmt.Sprintf("Create ZFS pool %q (%s) across %d disk(s), mounted at %s", r.Pool, r.Layout, len(disks), mp)
-	args := []string{"create", "-o", "ashift=12", "-O", "compression=lz4", "-O", "acltype=posixacl", "-O", "xattr=sa", "-m", mp, r.Pool}
+	args := []string{"create"}
+	if small, unequal := zfsUnequal(r.Layout, disks); unequal {
+		// newDisk has seen that the disks are blank, which -f skips too.
+		args = append(args, "-f")
+		b.warn("The disks differ in size: ZFS uses only %s of each.", sizeText(small))
+	}
+	args = append(args, "-o", "ashift=12", "-O", "compression=lz4", "-O", "acltype=posixacl", "-O", "xattr=sa", "-m", mp, r.Pool)
 	if r.Layout != "single" {
 		args = append(args, r.Layout)
 	}
@@ -897,6 +927,12 @@ func (b *planBuilder) createMD() error {
 	b.plan.Summary = fmt.Sprintf("Create mdadm %s array %s across %d disk(s) with %s, mounted at %s", r.Layout, r.Pool, len(disks), r.Filesystem, mp)
 	args := []string{"--create", arr, "--metadata=1.2", "--bitmap=internal", "--level=" + strings.TrimPrefix(r.Layout, "raid"),
 		fmt.Sprintf("--raid-devices=%d", len(disks)), "--uuid=" + arrUUID}
+	if small, large := diskSizes(disks); large-small > large/200 {
+		// mdadm asks before it takes disks that differ by more than 1%, and
+		// nobody is there to answer. newDisk has seen that they are blank.
+		args = append(args, "--run")
+		b.warn("The disks differ in size: the array uses only %s of each.", sizeText(small))
+	}
 	b.run("Create the RAID array", "mdadm", append(args, stablePaths(disks)...)...)
 	b.run("Erase anything left inside the new array", "wipefs", "-a", arr)
 	line := b.mkfs(arr, r.Filesystem, fsUUID, mp, false)
@@ -1187,7 +1223,12 @@ func (b *planBuilder) add() error {
 			return err
 		}
 		b.plan.Summary = fmt.Sprintf("Add a %s vdev of %d disk(s) to ZFS pool %s", r.Layout, len(disks), r.Pool)
-		args := []string{"add", r.Pool}
+		args := []string{"add"}
+		if small, unequal := zfsUnequal(r.Layout, disks); unequal && pool.allLike(r.Layout, len(disks)) {
+			args = append(args, "-f")
+			b.warn("The disks differ in size: ZFS uses only %s of each.", sizeText(small))
+		}
+		args = append(args, r.Pool)
 		if r.Layout != "single" {
 			args = append(args, r.Layout)
 		}
