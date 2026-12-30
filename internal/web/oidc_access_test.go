@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -302,5 +303,24 @@ func TestFirstRunSetupIsNotAskedWhenSingleSignOnGrantsAdmin(t *testing.T) {
 	save(srv, oc)
 	if setupRequired(srv) {
 		t.Fatal("single sign-on with an admin rule is a way in: setup must not be asked")
+	}
+}
+
+func TestOIDCDiscoveryErrorHidesLogin(t *testing.T) {
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "no page for "+r.Host+" and "+r.Header.Get("Authorization"), http.StatusNotFound)
+	}))
+	defer other.Close()
+	for issuer, why := range map[string]string{
+		"https://alice:private-key@127.0.0.1:bad-port":                               "address of the identity provider is wrong",
+		"https://alice:private-key@127.0.0.1:1":                                      "connection refused",
+		strings.Replace(other.URL, "http://", "http://alice:private-key@", 1) + "/x": "gave no valid answer",
+	} {
+		srv, _, _ := oidcServer(t, func(o *domain.OIDCConfig) { o.Issuer = issuer })
+		rec := doJSON(srv.Handler(), http.MethodGet, "/api/v1/auth/oidc/login?home", nil, nil, "")
+		body := rec.Body.String()
+		if rec.Code != http.StatusBadRequest || !strings.Contains(body, why) || strings.Contains(body, "alice") || strings.Contains(body, "private-key") || strings.Contains(body, "no page") {
+			t.Errorf("%s: %d %s", issuer, rec.Code, body)
+		}
 	}
 }

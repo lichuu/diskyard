@@ -893,6 +893,17 @@ func oidcActor(c domain.OIDCClaims) string {
 	return "sub:" + c.Subject
 }
 
+// discoveryError is why the provider could not be asked for its settings, for
+// whoever signs in: without its address, which can hold a login, and without
+// the page it sent.
+func discoveryError(err error) error {
+	var failed *url.Error
+	if errors.As(err, &failed) && failed.Op != "parse" {
+		return fmt.Errorf("oidc discovery: the identity provider cannot be reached: %w", failed.Err)
+	}
+	return errors.New("oidc discovery: the address of the identity provider is wrong, or it gave no valid answer")
+}
+
 // exchangeError is why the provider gave no token. It is shown to whoever signs
 // in and stands in the audit log, so it has neither the page the provider sent
 // nor the secrets of the request, which a provider may repeat.
@@ -1031,7 +1042,7 @@ func (m *Manager) loadOIDC(ctx context.Context) (*domain.OIDCConfig, *oauth2.Con
 	}
 	provider, err := m.oidcProvider(ctx, sysCfg.OIDC.Issuer)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("oidc discovery: %w", err)
+		return nil, nil, nil, discoveryError(err)
 	}
 	oauthCfg := &oauth2.Config{
 		ClientID:     sysCfg.OIDC.ClientID,
