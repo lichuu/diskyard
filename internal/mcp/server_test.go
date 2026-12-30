@@ -872,3 +872,12 @@ func TestMCPExactNumbersAndInvalidMessages(t *testing.T) {
 		}
 	}
 }
+
+func TestPingWithNullParams(t *testing.T) {
+	for _, params := range []any{nil, json.RawMessage("null")} {
+		resp := callHTTP(t, &mcp.Server{}, auth.Principal{}, "ping", params)
+		if resp.Error != nil || resp.ID != float64(1) {
+			t.Fatalf("ping with params %s: %+v", params, resp)
+		}
+	}
+}

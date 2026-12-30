@@ -82,6 +82,9 @@ func parseMessage(data []byte) (rpcReq, *rpcError) {
 	if hasResult || hasError || json.Unmarshal(fields["method"], &m.Method) != nil || m.Method == "" {
 		return rpcReq{}, invalid
 	}
+	if string(m.Params) == "null" {
+		m.Params = nil
+	}
 	if m.Params != nil && m.Params[0] != '{' && m.Params[0] != '[' {
 		return rpcReq{}, invalid
 	}
