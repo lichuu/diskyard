@@ -150,7 +150,7 @@ func validatePingURL(raw string) error {
 	}
 	// The parse error quotes the address, which can hold a key.
 	u, err := url.Parse(trimmed)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
 		return errors.New("backup.verify pingUrl must be a valid http or https URL")
 	}
 	return nil

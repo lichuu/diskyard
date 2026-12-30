@@ -268,3 +268,15 @@ func TestReportAfterIdleConnectionClosed(t *testing.T) {
 		}
 	}
 }
+
+func TestMonitorAddressesNeedAHost(t *testing.T) {
+	for _, address := range []string{"http://:", "https://:443/ping"} {
+		spec := json.RawMessage(`{"report":{"type":"healthchecks","url":"` + address + `"}}`)
+		if validateReport(spec) == nil {
+			t.Errorf("accepted report address %q", address)
+		}
+		if validatePingURL(address) == nil {
+			t.Errorf("accepted ping address %q", address)
+		}
+	}
+}

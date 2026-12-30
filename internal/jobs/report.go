@@ -59,7 +59,7 @@ func validateReport(spec json.RawMessage) error {
 		return fmt.Errorf("report type must be %s or %s", reportGatus, reportHealthchecks)
 	}
 	u, err := url.Parse(r.URL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
 		return errors.New("report url must be an http or https address without a user name")
 	}
 	return nil
