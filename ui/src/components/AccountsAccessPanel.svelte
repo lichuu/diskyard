@@ -7,6 +7,7 @@
     type OAuthGrant,
     type SessionInfo,
   } from '../lib/accounts';
+  import { answerOrder } from '../lib/latest';
   import type { SSOUser } from '../lib/people';
   import PeoplePanel from './PeoplePanel.svelte';
   import OwnPasswordCard from './OwnPasswordCard.svelte';
@@ -35,6 +36,8 @@
   // the People list already shows who they are.
   let showOwnPassword = $derived(!(isAdmin && session?.authMethod === 'oidc'));
 
+  const loadOrder = answerOrder();
+
   async function loadAdminData(silent = false) {
     if (!isAdmin) {
       accounts = [];
@@ -45,13 +48,16 @@
     if (!silent) {
       loading = true;
       err = '';
+      loadOrder.forget();
     }
+    const newest = loadOrder.ask();
     const [accRes, ssoRes, appRes] = await Promise.all([
       api.GET('/api/v1/accounts').catch(requestError),
       api.GET('/api/v1/sso-users').catch(requestError),
       api.GET('/api/v1/oauth/apps').catch(requestError),
     ]);
     loading = false;
+    if (!newest()) return;
     const errs: string[] = [];
     if (accRes.data) {
       accounts = accRes.data.accounts ?? [];

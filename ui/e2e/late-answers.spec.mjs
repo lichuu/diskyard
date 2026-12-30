@@ -81,6 +81,25 @@ test('a change made while storage is being read is shown afterwards', async ({ p
   await expect(mountRow(page, 'second-nas')).toBeVisible();
 });
 
+test('a slow account list cannot bring a removed account back', async ({ page }) => {
+  const account = (name) => ({ name, role: 'viewer', createdAt: '2026-01-01T00:00:00Z' });
+  const url = '**/api/v1/accounts';
+  let names = ['admin', 'gone'];
+  await page.route(url, (route) => route.fulfill({ json: { accounts: names.map(account) } }));
+  await page.goto('/#/system/access');
+  await expect(page.getByText('gone', { exact: true })).toBeVisible();
+  const old = await holdResponse(page, url, { accounts: names.map(account) });
+  const refresh = page.getByRole('button', { name: 'Refresh', exact: true }).first();
+  await refresh.click();
+  await old.started;
+  names = ['admin'];
+  await refresh.click();
+  await expect(page.getByText('gone', { exact: true })).toHaveCount(0);
+  await old.finish();
+  await page.waitForTimeout(500);
+  await expect(page.getByText('gone', { exact: true })).toHaveCount(0);
+});
+
 for (const link of [false, true]) {
   test(`${link ? 'an email' : 'a password'} saved late leaves the other user’s form open`, async ({ page }) => {
     await page.goto('/#/shares/users');
