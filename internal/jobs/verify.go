@@ -294,8 +294,11 @@ func (d *backupVerifyDriver) sendVerifyPing(ctx context.Context, pingURL string,
 	return nil
 }
 
+// sanitizeSecret hides secret in text. As in the agent, one shorter than 4
+// characters stays: it is part of ordinary words, and the gaps in them would
+// spoil the text and tell what it is.
 func sanitizeSecret(text, secret string) string {
-	if secret == "" {
+	if len(secret) < 4 {
 		return text
 	}
 	return strings.ReplaceAll(text, secret, "[REDACTED]")

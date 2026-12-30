@@ -47,6 +47,10 @@ const (
 	// stopWait bounds how long Stop waits for runs to stop. The tools stop
 	// within the agent's grace period; systemd's TimeoutStopSec is longer.
 	stopWait = 60 * time.Second
+	// A run's end that cannot be written is tried again every recordEndEvery
+	// for recordEndFor.
+	recordEndEvery = time.Second
+	recordEndFor   = 10 * time.Minute
 	// catchUpGrace lets the scheduler start a run on time before a missed
 	// time counts as missed.
 	catchUpGrace = time.Minute
@@ -165,16 +169,31 @@ func (e *Engine) start(ctx context.Context, jobID, trigger, note string, prepare
 			e.sendReport(j, status, summary, time.Since(started), logBuf)
 		}
 		stopProgress()
-		// Recorded and let go of as one: whoever sees that the run is over can
-		// start the job again at once, and reads the saved log.
-		e.mu.Lock()
-		_ = e.store.FinishJobRun(context.Background(), run.ID, status, summary, logBuf.String(), time.Since(started).Milliseconds())
-		delete(e.running, jobID)
-		delete(e.live, run.ID)
-		e.mu.Unlock()
+		e.recordEnd(run.ID, jobID, status, summary, logBuf, time.Since(started).Milliseconds())
 		_ = e.store.PruneJobRuns(context.Background(), j.ID, RunsKeptPerJob)
 	}()
 	return run, nil
+}
+
+// recordEnd records how a run ended and lets go of its job as one: whoever
+// sees that the run is over can start the job again at once, and reads the
+// saved log. A database that cannot take the end, because another program
+// holds it or its disk is full, is asked again for a while: without its end
+// the run would later pass for one that Diskyard's stop cut short.
+func (e *Engine) recordEnd(runID, jobID, status, summary string, l *liveLog, ms int64) {
+	giveUp := time.Now().Add(recordEndFor)
+	for {
+		e.mu.Lock()
+		err := e.store.FinishJobRun(context.Background(), runID, status, summary, l.String(), ms)
+		if err == nil || time.Now().After(giveUp) {
+			delete(e.running, jobID)
+			delete(e.live, runID)
+			e.mu.Unlock()
+			return
+		}
+		e.mu.Unlock()
+		time.Sleep(recordEndEvery)
+	}
 }
 
 // claim records run as its job's run in progress. A run in the way whose

@@ -507,3 +507,40 @@ func TestInterruptedRunAfterClockRollbackHasNonnegativeDuration(t *testing.T) {
 		t.Fatalf("interrupted run after clock rollback = %+v, err %v", run, err)
 	}
 }
+
+// A database that cannot take a run's end at once, as while another program
+// holds it, does not turn a run that ended well into an interrupted one.
+func TestARunsEndIsWrittenOnceTheDatabaseTakesIt(t *testing.T) {
+	env := newRestartEnv(t)
+	drv := &controllableDriver{kind: "test.end", started: make(chan struct{}), release: make(chan struct{})}
+	eng := env.engine(t, drv)
+	ctx := context.Background()
+	if err := env.st.UpsertJob(ctx, domain.Job{ID: "end", Name: "End", Kind: "test.end", Enabled: true, Spec: json.RawMessage(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.OpenRawForTest(filepath.Join(env.dir, "diskyard.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("CREATE TRIGGER no_end BEFORE UPDATE ON job_runs WHEN NEW.status != 'running' BEGIN SELECT RAISE(ABORT, 'no'); END"); err != nil {
+		t.Fatal(err)
+	}
+	run, err := eng.Trigger(ctx, "end", "manual")
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-drv.started
+	close(drv.release)
+	time.Sleep(300 * time.Millisecond)
+	if _, err := eng.Trigger(ctx, "end", "manual"); !errors.Is(err, jobs.ErrJobRunning) {
+		t.Fatalf("a second run before the end of the first is written: %v", err)
+	}
+	if _, err := db.Exec("DROP TRIGGER no_end"); err != nil {
+		t.Fatal(err)
+	}
+	fin := waitForRunFinish(t, env.st, "end", run.ID)
+	if fin.Status != "ok" || fin.Summary != "all good" {
+		t.Fatalf("finished run: %+v", fin)
+	}
+}
