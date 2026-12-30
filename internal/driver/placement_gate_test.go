@@ -154,7 +154,13 @@ func (f *fakeGateHost) uncover(string) error {
 	return nil
 }
 
-func (f *fakeGateHost) viewBranches(string) (string, error) { return f.raw, f.fail["read"] }
+func (f *fakeGateHost) viewBranches(string) (string, error) {
+	if err := f.fail["read-closed"]; err != nil && f.raw != gateOrigRaw {
+		delete(f.fail, "read-closed") // once
+		return "", err
+	}
+	return f.raw, f.fail["read"]
+}
 
 func (f *fakeGateHost) setViewBranches(_ string, raw string) error {
 	step := "set-open"
@@ -524,6 +530,40 @@ func TestGateRefusesWhileAnotherWindowIsRecorded(t *testing.T) {
 	}
 }
 
+// A record that may not survive a crash refuses the window, and must not stay
+// behind: it would refuse every later one.
+func TestGateRecordThatCannotBeSyncedIsTakenAway(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every folder")
+	}
+	g, host, _ := newTestGate(t)
+	if err := os.Chmod(g.stateDir, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	_, err := g.acquire(context.Background(), gateTarget(), gateApproval())
+	if cerr := os.Chmod(g.stateDir, 0o700); cerr != nil {
+		t.Fatal(cerr)
+	}
+	if err == nil || !strings.Contains(err.Error(), "cannot be saved") || !strings.Contains(err.Error(), "Nothing was changed") || len(host.calls) != 0 {
+		t.Fatalf("got %v with steps %v", err, host.calls)
+	}
+	held, err := g.acquire(context.Background(), gateTarget(), gateApproval())
+	if err != nil {
+		t.Fatalf("the next window: %v", err)
+	}
+	raw, err := os.ReadFile(g.recordPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rec placementGateRecord
+	if err := json.Unmarshal(raw, &rec); err != nil || time.Since(rec.Since) > time.Minute {
+		t.Errorf("recorded as open since %v (%v)", rec.Since, err)
+	}
+	if err := held.release(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestGateNFSv3NeedsApprovalAndSaysWhatItCannotProve(t *testing.T) {
 	g, host, _ := newTestGate(t)
 	host.v3 = true
@@ -558,6 +598,7 @@ func TestGateRestoresOnFailureAtEachStep(t *testing.T) {
 		keepShares bool
 	}{
 		{name: "closing the view", fail: "set-closed", want: "cannot close the view"},
+		{name: "reading the closed view", fail: "read-closed", want: "it cannot be told whether the view closed: injected failure"},
 		{name: "drain times out", reports: []*AccessReport{viewReport(), stillOpen}, want: "process_open pid 4242 command mergerfs path /mnt/fast/imports/movie.mkv", keepShares: true},
 		{name: "nfs state stays", reports: []*AccessReport{viewReport(), nfsState}, want: "nfs_client client 192.0.2.7", keepShares: true},
 		{name: "withdrawing", fail: "apply-withdraw", want: "cannot withdraw the shares"},

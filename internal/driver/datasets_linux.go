@@ -219,7 +219,8 @@ func (h *LinuxHost) EnsureShareDataset(ctx context.Context, roots []string, targ
 
 // refuseNonEmptyDir fails when dir exists and is not an empty directory.
 func refuseNonEmptyDir(dir string) error {
-	f, err := os.Open(dir)
+	// A named pipe there would wait for a writer.
+	f, err := os.OpenFile(dir, os.O_RDONLY|unix.O_NONBLOCK, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}

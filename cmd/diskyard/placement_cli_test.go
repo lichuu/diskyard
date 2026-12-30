@@ -65,6 +65,13 @@ func TestStorageFolderDraftLifecycleThroughCLI(t *testing.T) {
 
 	// Editing at a stale revision is refused with the route's message.
 	writeRule("/srv/imports2")
+	empty := filepath.Join(t.TempDir(), "null.json")
+	if err := os.WriteFile(empty, []byte("null"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runRootCmd(t, root, "storage", "folder", "save", empty, "--id", rec.ID, "--revision", "1"); err == nil || !strings.Contains(err.Error(), "holds no rule") {
+		t.Errorf("a file without a rule: %v %s", err, out)
+	}
 	if out, err := runRootCmd(t, root, "storage", "folder", "save", rulePath, "--id", rec.ID, "--revision", "9"); err == nil ||
 		!strings.Contains(err.Error(), "changed since you read it") {
 		t.Fatalf("stale save: err=%v (%s)", err, out)

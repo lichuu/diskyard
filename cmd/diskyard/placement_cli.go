@@ -77,6 +77,9 @@ func newStorageFolderCmd(op cliOpener) *cobra.Command {
 			if err := json.Unmarshal(raw, &body); err != nil {
 				return fmt.Errorf("%s: %w", args[0], err)
 			}
+			if body == nil {
+				return fmt.Errorf("%s: the file holds no rule", args[0])
+			}
 			body["revision"] = editRevision
 			var rec store.PlacementRuleRecord
 			if err := opts.call(cmd, http.MethodPut, "/api/v1/storage/folders/"+esc(editID), body, &rec); err != nil {

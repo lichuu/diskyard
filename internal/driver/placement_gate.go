@@ -470,10 +470,14 @@ func (g *placementGate) acquire(ctx context.Context, t PlacementGateTarget, a Pl
 	placementGateMu.Lock()
 	rec, seen, err := g.prepare(ctx, t, a)
 	if err == nil {
+		rec.Since = g.now().UTC()
 		err = g.writeRecord(rec)
 		if err == nil {
 			placementGateLive[g.stateDir] = true
 		} else {
+			// It may be there although it was not saved for sure, and would
+			// refuse every later window. prepare found none, so it is ours.
+			_ = os.Remove(g.recordPath())
 			err = g.refuse(rec.ClientPath, "the record of what the window changes cannot be saved: "+err.Error(), nil)
 		}
 	}
@@ -781,8 +785,12 @@ func (g *placementGate) close(ctx context.Context, rec *placementGateRecord, see
 	if err := g.host.setViewBranches(rec.ClientPath, closed); err != nil {
 		return nil, fmt.Errorf("cannot close the view: %w", err)
 	}
-	if got, err := g.host.viewBranches(rec.ClientPath); err != nil || got != closed {
-		return nil, fmt.Errorf("the view did not close: it serves %q (%v)", got, err)
+	got, err := g.host.viewBranches(rec.ClientPath)
+	if err != nil {
+		return nil, fmt.Errorf("it cannot be told whether the view closed: %w", err)
+	}
+	if got != closed {
+		return nil, fmt.Errorf("the view did not close: it serves %q", got)
 	}
 	if len(rec.Covered) > 0 {
 		if err := g.host.cover(g.coverDir(), rec.Covered, rec.Pools); err != nil {
@@ -815,7 +823,7 @@ func (g *placementGate) close(ctx context.Context, rec *placementGateRecord, see
 
 	// Withdraw the rule's shares and exports, then close their sessions.
 	placementGateMu.Lock()
-	err := g.withdraw(ctx, rec)
+	err = g.withdraw(ctx, rec)
 	placementGateMu.Unlock()
 	if err != nil {
 		return nil, err

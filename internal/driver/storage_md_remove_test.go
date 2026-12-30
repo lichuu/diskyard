@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -60,5 +61,22 @@ echo "mdadm: hot removed /dev/sdb from /dev/md0" >&2
 	defer cancel()
 	if _, _, err := run(ctx, "99", busy, remove...); err == nil || err != ctx.Err() {
 		t.Errorf("stopped: %v", err)
+	}
+}
+
+func TestRefuseNonEmptyDirDoesNotWaitForAPipe(t *testing.T) {
+	pipe := filepath.Join(t.TempDir(), "pipe")
+	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- refuseNonEmptyDir(pipe) }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("a pipe counts as an empty folder")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("waits for somebody to write into the pipe")
 	}
 }
