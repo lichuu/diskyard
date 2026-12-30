@@ -148,11 +148,9 @@ func validatePingURL(raw string) error {
 			return errors.New("backup.verify pingUrl contains control characters")
 		}
 	}
+	// The parse error quotes the address, which can hold a key.
 	u, err := url.Parse(trimmed)
-	if err != nil {
-		return fmt.Errorf("backup.verify invalid pingUrl: %w", err)
-	}
-	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return errors.New("backup.verify pingUrl must be a valid http or https URL")
 	}
 	return nil
@@ -267,7 +265,7 @@ func (d *backupVerifyDriver) sendVerifyPing(ctx context.Context, pingURL string,
 	if !ok {
 		u, err := url.Parse(pingURL)
 		if err != nil {
-			return err
+			return errors.New("the ping address is not valid")
 		}
 		domain.AddFailPath(u)
 		targetURL = u.String()
@@ -277,7 +275,7 @@ func (d *backupVerifyDriver) sendVerifyPing(ctx context.Context, pingURL string,
 	defer cancel()
 	req, err := http.NewRequestWithContext(pingCtx, http.MethodPost, targetURL, strings.NewReader(message))
 	if err != nil {
-		return err
+		return errors.New("the ping address is not valid")
 	}
 	req.Header.Set("Content-Type", "text/plain; charset=utf-8")
 	client := d.httpClient

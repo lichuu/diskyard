@@ -350,3 +350,14 @@ func waitJobRun(t *testing.T, st *store.Store, jobID, runID string) domain.JobRu
 	t.Fatalf("job run %s did not finish", runID)
 	return domain.JobRun{}
 }
+
+func TestVerifyPingErrorsHideTheAddress(t *testing.T) {
+	for _, ok := range []bool{true, false} {
+		for _, addr := range []string{"https://hc.example:SECRETKEY/x", "https://hc.example/%zzSECRETKEY"} {
+			err := (&backupVerifyDriver{}).sendVerifyPing(t.Context(), addr, ok, "")
+			if err == nil || strings.Contains(err.Error(), "SECRETKEY") || strings.Contains(err.Error(), "%zz") {
+				t.Errorf("%s, ok=%v: %v", addr, ok, err)
+			}
+		}
+	}
+}

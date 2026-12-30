@@ -400,3 +400,50 @@ func TestAuditHidesTheWholeRepoLogin(t *testing.T) {
 		t.Errorf("%d entries", n)
 	}
 }
+
+// The parse error of an address quotes it, and viewers read the audit log.
+func TestRefusedPingAddressIsNotRepeated(t *testing.T) {
+	srv, _ := newTestServer(t, false)
+	h := srv.Handler()
+	c := setupAdmin(t, srv)
+	body := func(ping string) map[string]any {
+		return map[string]any{"name": "Check", "kind": "backup.verify", "enabled": true,
+			"spec": map[string]any{"repo": "/mnt/repo", "pingUrl": ping}}
+	}
+	rec := doJSON(h, "POST", "/api/v1/jobs", body("https://hc.example/x"), c, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body)
+	}
+	var job domain.Job
+	if err := json.Unmarshal(rec.Body.Bytes(), &job); err != nil {
+		t.Fatal(err)
+	}
+	pings := []string{"https://hc.example:SECRETKEY/x", "https://hc.example/%zzSECRETKEY"}
+	for _, ping := range pings {
+		for _, r := range [][2]string{{"POST", "/api/v1/jobs"}, {"PUT", "/api/v1/jobs/" + job.ID}} {
+			rec := doJSON(h, r[0], r[1], body(ping), c, "")
+			if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "pingUrl") {
+				t.Errorf("%s %s: %d %s", r[0], ping, rec.Code, rec.Body)
+			}
+			if s := rec.Body.String(); strings.Contains(s, "SECRETKEY") || strings.Contains(s, "%zz") {
+				t.Errorf("%s answers with the address: %s", r[0], s)
+			}
+		}
+	}
+	entries, err := srv.Store.ListAudit(context.Background(), 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := 0
+	for _, e := range entries {
+		if e.Action == "job.update" && e.Outcome == "error" {
+			refused++
+		}
+		if s := fmt.Sprintf("%+v", e); strings.Contains(s, "SECRETKEY") || strings.Contains(s, "%zz") {
+			t.Errorf("audit entry holds the address: %s", s)
+		}
+	}
+	if refused != len(pings) {
+		t.Errorf("%d refused edits in the audit log, want %d", refused, len(pings))
+	}
+}
