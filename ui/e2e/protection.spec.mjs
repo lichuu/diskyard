@@ -1,4 +1,4 @@
-import { test, expect } from './test.mjs';
+import { test, expect, holdResponse } from './test.mjs';
 
 // The Protection page with the demo's jobs: cards grouped by what they
 // protect against, one main button each, the rest in More; the new-job flow
@@ -181,3 +181,19 @@ for (const width of [390, 1366]) {
     expect(errors).toEqual([]);
   });
 }
+
+test('the schedule preview always describes the latest choice', async ({ page }) => {
+  await signIn(page);
+  await page.goto('/#/protection');
+  const card = page.locator('[data-job="job-backup-docs"]');
+  const url = '**/api/v1/schedule/preview';
+  const first = await holdResponse(page, url, { valid: false, error: 'old schedule' });
+  await card.locator('summary', { hasText: 'More' }).click();
+  await card.getByRole('button', { name: 'Edit', exact: true }).click();
+  await first.started;
+  await card.getByRole('radio', { name: 'Custom' }).check();
+  await card.getByLabel('Cron schedule').fill('15 9 * * *');
+  await expect(card.locator('.sched-preview')).toContainText('09:15');
+  await first.finish();
+  await expect(card.locator('.sched-preview')).toContainText('09:15');
+});

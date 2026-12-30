@@ -66,7 +66,6 @@
   // Schedule preview state
   let schedPreview = $state<SchedulePreview | null>(null);
   let schedLoading = $state(false);
-  let schedTimer: ReturnType<typeof setTimeout> | null = null;
 
   // Repository storage credentials state
   let credBackend = $state('');
@@ -196,7 +195,6 @@
     pullTestTarget = '';
     pullTestResult = null;
     pullTestErr = '';
-    void fetchSchedulePreview(nextJob.schedule || '');
     const repoInfo = jobRepoInfo(nextJob.kind, nextJob.spec);
     if (repoInfo) {
       void loadRepoCredentials(repoInfo.tool, repoInfo.repo);
@@ -210,39 +208,30 @@
     }
   });
 
-  async function fetchSchedulePreview(scheduleText: string) {
-    const trimmed = scheduleText.trim();
-    if (!trimmed) {
-      schedPreview = null;
-      return;
-    }
-    schedLoading = true;
-    const res = await api.POST('/api/v1/schedule/preview', {
-      body: { schedule: trimmed, count: 3 },
-    });
-    schedLoading = false;
-    if (res.data) {
-      schedPreview = res.data;
-    }
-  }
-
-  function onScheduleInput() {
-    if (schedTimer) clearTimeout(schedTimer);
-    const val = draft.schedule;
-    if (!val.trim()) {
-      schedPreview = null;
-      return;
-    }
-    schedTimer = setTimeout(() => {
-      void fetchSchedulePreview(val);
-    }, 320);
-  }
+  $effect(() => {
+    const schedule = draft.schedule.trim();
+    schedPreview = null;
+    schedLoading = Boolean(schedule);
+    if (!schedule) return;
+    let stale = false;
+    const timer = setTimeout(async () => {
+      const res = await api.POST('/api/v1/schedule/preview', {
+        body: { schedule, count: 3 },
+      }).catch(() => null);
+      if (stale) return;
+      schedLoading = false;
+      schedPreview = res?.data ?? null;
+    }, schedPick === 'custom' ? 320 : 0);
+    return () => {
+      stale = true;
+      clearTimeout(timer);
+    };
+  });
 
   function pickSchedule(value: string) {
     schedPick = value;
     if (value === 'custom') return;
     draft.schedule = scheduleFor(value, draft.schedule);
-    void fetchSchedulePreview(draft.schedule);
   }
 
   async function loadRepoCredentials(tool: 'restic' | 'borg' | 'kopia' | 'pbs', repo: string) {
@@ -438,7 +427,6 @@
           <input
             type="text"
             bind:value={draft.schedule}
-            oninput={onScheduleInput}
             placeholder="30 2 * * *"
             spellcheck="false"
           />
