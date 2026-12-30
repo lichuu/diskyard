@@ -494,7 +494,7 @@ func TestB2AndRcloneLocks(t *testing.T) {
 
 	dir := fakeTools(t, map[string]string{"rclone": `echo "$*" > "@DIR@/args"
 echo '[{"Name":"` + testLockName + `","ModTime":"2000-01-01T00:00:00.000000000Z"}]'`})
-	locks, err := rcloneLocks("offsite:nas/r", rcloneConfigPath, nil)(context.Background())
+	locks, err := rcloneLocks("offsite:nas/r", rcloneConfigPath, nil, domain.RedactURLUserinfo)(context.Background())
 	if err != nil || len(locks) != 1 || !locks[0].at.IsZero() {
 		t.Fatalf("%v, %v", locks, err)
 	}
@@ -502,16 +502,16 @@ echo '[{"Name":"` + testLockName + `","ModTime":"2000-01-01T00:00:00.000000000Z"
 		t.Fatal(got)
 	}
 	fakeTools(t, map[string]string{"rclone": "exit 3"})
-	if locks, err := rcloneLocks("offsite:", rcloneConfigPath, nil)(context.Background()); err != nil || locks != nil {
+	if locks, err := rcloneLocks("offsite:", rcloneConfigPath, nil, domain.RedactURLUserinfo)(context.Background()); err != nil || locks != nil {
 		t.Fatalf("a missing folder: %v, %v", locks, err)
 	}
 	fakeTools(t, map[string]string{"rclone": "exit 1"})
-	if _, err := rcloneLocks("offsite:", rcloneConfigPath, nil)(context.Background()); err == nil {
+	if _, err := rcloneLocks("offsite:", rcloneConfigPath, nil, domain.RedactURLUserinfo)(context.Background()); err == nil {
 		t.Fatal("a failed listing passed for no locks")
 	}
 	for _, body := range []string{"null", "[{}]"} {
 		fakeTools(t, map[string]string{"rclone": "echo '" + body + "'"})
-		if _, err := rcloneLocks("offsite:", rcloneConfigPath, nil)(context.Background()); err == nil {
+		if _, err := rcloneLocks("offsite:", rcloneConfigPath, nil, domain.RedactURLUserinfo)(context.Background()); err == nil {
 			t.Errorf("rclone response %s passed for no locks", body)
 		}
 	}

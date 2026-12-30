@@ -228,7 +228,7 @@ func runBackupTool(ctx context.Context, tool string, args []string, sess *toolSe
 			return stdout.Bytes(), fmt.Errorf("%s %s: %w", tool, args[0], ctxErr)
 		}
 		msg := fmt.Sprintf("%s %s failed: %v", tool, args[0], err)
-		if tail := stderr.String(); tail != "" {
+		if tail := stderr.masked(sess.mask); tail != "" {
 			msg += ": " + tail
 		}
 		return stdout.Bytes(), errors.New(sess.mask(msg))

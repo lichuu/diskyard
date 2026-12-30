@@ -147,7 +147,7 @@ func backupRepoLocalPath(tool, repo string) (string, bool, error) {
 	case "pbs":
 		// [[user@]host[:port]:]datastore — an API endpoint, never a path.
 		if strings.Contains(repo, "/") {
-			return "", false, fmt.Errorf("pbs repository %q is not a valid [[user@]host[:port]:]datastore", domain.HideRepoLogin(repo))
+			return "", false, errors.New("the PBS repository is not a valid [[user@]host[:port]:]datastore")
 		}
 		return "", false, nil
 	default:

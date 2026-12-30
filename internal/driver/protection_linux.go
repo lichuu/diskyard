@@ -2034,12 +2034,24 @@ func (h *LinuxHost) IsMounted(ctx context.Context, mountpoint string) bool {
 // tailBuffer keeps the last part of a command's output for its error message.
 type tailBuffer struct{ b []byte }
 
+const (
+	tailShown = 600
+	// tailKept leaves room for a whole credential before the part shown, so
+	// that masked never shows the end of one.
+	tailKept = 32 << 10
+)
+
 func (t *tailBuffer) Write(p []byte) (int, error) {
 	t.b = append(t.b, p...)
-	if len(t.b) > 600 {
-		t.b = t.b[len(t.b)-600:]
+	if len(t.b) > tailKept {
+		t.b = append(t.b[:0], t.b[len(t.b)-tailKept:]...)
 	}
 	return len(p), nil
 }
 
-func (t *tailBuffer) String() string { return strings.TrimSpace(string(t.b)) }
+func (t *tailBuffer) String() string { return lastPart(string(t.b)) }
+
+// masked is String with mask applied before it is cut.
+func (t *tailBuffer) masked(mask func(string) string) string { return lastPart(mask(string(t.b))) }
+
+func lastPart(s string) string { return strings.TrimSpace(s[max(0, len(s)-tailShown):]) }

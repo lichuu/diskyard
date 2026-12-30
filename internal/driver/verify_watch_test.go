@@ -5,8 +5,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -183,6 +185,34 @@ exit 1
 	}
 	if !strings.Contains(msg, "[REDACTED]") || !strings.Contains(msg, "restic check failed") {
 		t.Fatalf("expected a masked restic check error, got %s", msg)
+	}
+}
+
+// The end of an error message is shown, and a credential may start before it.
+func TestACutErrorShowsNoEndOfACredential(t *testing.T) {
+	const pw = "firsthalf-secondhalf"
+	creds := domain.RepoCredentials{Password: pw}
+	h := NewLinux()
+	for _, tool := range []string{"restic", "rustic"} {
+		for _, what := range []string{pw, "rest:https://bob:" + pw + "@backup.local/"} {
+			// Every place the cut can fall inside of what is printed.
+			for pad := 600 - len(what); pad <= 600; pad += 7 {
+				script := "printf '%s%0" + strconv.Itoa(pad-1) + "d\\n' '" + what + "' 0 >&2\nexit 1\n"
+				fakeTools(t, map[string]string{tool: script, "rclone": script})
+				_, listErr := h.ListBackupSnapshots(t.Context(), "/srv/repo", creds, tool)
+				_, watchErr := h.VerifyBackup(t.Context(), "/srv/repo", creds, tool, "", false, 0, io.Discard)
+				_, filesErr := h.ListBackupFiles(t.Context(), "/srv/repo", creds, tool, "0123abcd", "/srv")
+				_, locksErr := rcloneLocks("far:r", "/dev/null", nil, (&toolSession{secrets: []string{pw}}).mask)(t.Context())
+				for _, err := range []error{listErr, watchErr, filesErr, locksErr} {
+					if err == nil || !strings.Contains(err.Error(), "000000") {
+						t.Fatalf("%s: %v", tool, err)
+					}
+					if strings.Contains(err.Error(), "half") {
+						t.Fatalf("%s, %d bytes after it: %s", tool, pad, err)
+					}
+				}
+			}
+		}
 	}
 }
 

@@ -673,7 +673,7 @@ func (s *toolSession) addRemote(a *rusticAddr) error {
 		return err
 	}
 	a.env = append(a.env, "RCLONE_CONFIG="+p)
-	a.locks = rcloneLocks(r.target, p, a.env)
+	a.locks = rcloneLocks(r.target, p, a.env, s.mask)
 	return nil
 }
 

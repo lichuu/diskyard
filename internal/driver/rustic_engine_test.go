@@ -651,6 +651,28 @@ func TestRusticRestoreGivesAFolderItsOwnerModeAndTimes(t *testing.T) {
 	}
 }
 
+// Rustic starts "rclone serve restic" and can end without ending it.
+func TestRusticLeavesNoProgramBehind(t *testing.T) {
+	for _, exit := range []string{"0", "1"} {
+		dir := fakeTools(t, map[string]string{"rustic": "sleep 60 >/dev/null 2>&1 &\necho $! > @DIR@/left\necho '[]'\nexit " + exit + "\n"})
+		_, err := NewLinux().ListBackupSnapshots(t.Context(), "/srv/repo", domain.RepoCredentials{Password: "pw"}, "rustic")
+		if (err != nil) != (exit == "1") {
+			t.Fatalf("exit %s: %v", exit, err)
+		}
+		pid := readLines(t, filepath.Join(dir, "left"))[0]
+		gone := func() bool {
+			stat, err := os.ReadFile("/proc/" + pid + "/stat")
+			return err != nil || strings.Contains(string(stat), ") Z ")
+		}
+		for i := 0; !gone(); i++ {
+			if i == 100 {
+				t.Fatalf("exit %s: process %s still runs", exit, pid)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+}
+
 func TestRusticFailureKeepsTheMessage(t *testing.T) {
 	stderr := "[INFO] using config /x\nerror: `rustic_core` experienced an error related to `credentials handling`.\n\nMessage:\nThe password that has been entered, seems to be incorrect.\n\nSome additional details ...\n\nBacktrace:\ndisabled backtrace\n"
 	err := rusticFailure("rustic snapshots", errors.New("exit status 1"), stderr)

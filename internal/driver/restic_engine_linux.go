@@ -410,7 +410,7 @@ func (r *resticRepo) ls(ctx context.Context, args []string, visit func(snapshotE
 		return fmt.Errorf("restic ls: %w", scanErr)
 	}
 	if waitErr != nil {
-		return fmt.Errorf("restic ls: %w: %s", waitErr, r.sess.mask(stderr.String()))
+		return fmt.Errorf("restic ls: %w: %s", waitErr, stderr.masked(r.sess.mask))
 	}
 	return nil
 }
@@ -438,7 +438,7 @@ func (r *resticRepo) Restore(ctx context.Context, snapshot, p string, target *os
 		if ctx.Err() != nil {
 			return fmt.Errorf("restic restore: %w", ctx.Err())
 		}
-		return fmt.Errorf("restic restore failed: %w: %s", err, r.sess.mask(tail.String()))
+		return fmt.Errorf("restic restore failed: %w: %s", err, tail.masked(r.sess.mask))
 	}
 	return nil
 }

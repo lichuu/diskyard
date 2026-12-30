@@ -166,7 +166,7 @@ func localLocks(repo string) lockLister {
 
 // rcloneLocks lists the locks of target, <remote>:<path>, a remote of the
 // config file conf that may need the variables env.
-func rcloneLocks(target, conf string, env []string) lockLister {
+func rcloneLocks(target, conf string, env []string, mask func(string) string) lockLister {
 	dir := target + "/locks"
 	if strings.HasSuffix(target, ":") || strings.HasSuffix(target, "/") {
 		dir = target + "locks"
@@ -186,7 +186,7 @@ func rcloneLocks(target, conf string, env []string) lockLister {
 			if errors.As(err, &ee) && ee.ExitCode() == 3 {
 				return nil, nil // rclone: directory not found
 			}
-			return nil, fmt.Errorf("rclone lsjson: %w: %s", err, stderr.String())
+			return nil, fmt.Errorf("rclone lsjson: %w: %s", err, stderr.masked(mask))
 		}
 		if stdout.overflow {
 			return nil, errors.New("rclone lock listing exceeded the output limit")
