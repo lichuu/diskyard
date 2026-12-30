@@ -402,16 +402,22 @@ export function buildSetFolderPermsRequest(
   }
 
   if (initial.aclSupport) {
-    req.acl = (current.acl ?? []).map((e) => ({
-      kind: e.kind,
-      name: e.name.trim(),
-      perm: e.perm,
-    }));
-    req.defaultAcl = (current.defaultAcl ?? []).map((e) => ({
-      kind: e.kind,
-      name: e.name.trim(),
-      perm: e.perm,
-    }));
+    // An empty list takes every such right away, with recursive also in the
+    // subfolders, so it is sent only by someone who emptied it.
+    if (current.acl?.length || initial.acl?.length) {
+      req.acl = (current.acl ?? []).map((e) => ({
+        kind: e.kind,
+        name: e.name.trim(),
+        perm: e.perm,
+      }));
+    }
+    if (current.defaultAcl?.length || initial.defaultAcl?.length) {
+      req.defaultAcl = (current.defaultAcl ?? []).map((e) => ({
+        kind: e.kind,
+        name: e.name.trim(),
+        perm: e.perm,
+      }));
+    }
     const nextMask = (current.mask ?? '').trim();
     if (nextMask) {
       req.mask = nextMask;

@@ -177,8 +177,8 @@ type SetFolderPermsRequest struct {
 	// Mask sets the ACL mask; empty keeps it while the group and named
 	// entries stay the same, and otherwise recomputes it as setfacl does.
 	Mask       string     `json:"mask,omitempty"`
-	ACL        []ACLEntry `json:"acl,omitempty"`
-	DefaultACL []ACLEntry `json:"defaultAcl,omitempty"`
+	ACL        []ACLEntry `json:"acl,omitzero" required:"false"`
+	DefaultACL []ACLEntry `json:"defaultAcl,omitzero" required:"false"`
 	Recursive  bool       `json:"recursive"`
 	// IncludeHardLinks also changes files that have another name, which
 	// may be outside the folder: a change to one name is a change to all.

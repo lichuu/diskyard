@@ -231,6 +231,21 @@ func TestAgentStorageRecoveryRPCsAndPolicyEnforcement(t *testing.T) {
 
 	cli := agent.NewClient(sock)
 
+	t.Run("remove extra rights through the console", func(t *testing.T) {
+		_, _, _, handler, _, token := setupSnapshotFilesTestServer(t, cli)
+		for _, key := range []string{"acl", "defaultAcl"} {
+			body := map[string]any{"path": "/srv/media", "recursive": false, key: []domain.ACLEntry{}}
+			rec := doJSON(handler, http.MethodPut, "/api/v1/folders/perms", body, nil, token)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("clear %s: %d %s", key, rec.Code, rec.Body.String())
+			}
+			got, err := cli.GetFolderPerms(ctx, nil, "/srv/media")
+			if err != nil || len(got.ACL) != 0 || (len(got.DefaultACL) == 0) != (key == "defaultAcl") {
+				t.Fatalf("after clearing %s: %+v, %v", key, got, err)
+			}
+		}
+	})
+
 	// Allowed paths succeed over Unix socket RPCs.
 	if err := cli.EnsureShareDataset(ctx, []string{"/srv"}, "/srv/newds", "zfs", 25); err != nil {
 		t.Fatalf("EnsureShareDataset over agent: %v", err)

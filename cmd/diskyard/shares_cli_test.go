@@ -711,3 +711,21 @@ func TestDoctorNamesADatabaseItCannotRead(t *testing.T) {
 		t.Errorf("damaged settings: %+v", c)
 	}
 }
+
+func TestRevokeLastFolderEntry(t *testing.T) {
+	t.Setenv("DISKYARD_URL", "")
+	t.Setenv("DISKYARD_TOKEN", "")
+	host := driver.NewMock()
+	cmd := newFolderCmd(cliOpener{openAll: func() (*store.Store, driver.Host, error) {
+		st, err := store.Open(":memory:", "")
+		return st, host, err
+	}})
+	out, err := runRootCmd(t, cmd, "perms", "/srv/media", "--default", "--revoke", "@users")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got domain.FolderPerms
+	if err := json.Unmarshal([]byte(out), &got); err != nil || len(got.DefaultACL) != 0 || len(got.ACL) != 2 {
+		t.Fatalf("after revoking last default entry: %s, %v", out, err)
+	}
+}

@@ -246,6 +246,15 @@ test('folder helpers use configured roots, avoid false owner/group updates, and 
   assert.equal(req.includeHardLinks, true);
   assert.equal(req.dryRun, true);
 
+  // Emptied lists are sent as such; lists that were empty all along are left out,
+  // so that a recursive change of the mode keeps the rights in the subfolders.
+  const opts = { recursive: true, includeHardLinks: false, dryRun: false };
+  const emptied = buildSetFolderPermsRequest(initialWithAcl, { ...initialWithAcl, acl: [], defaultAcl: [] }, opts);
+  assert.deepEqual([emptied.acl, emptied.defaultAcl], [[], []]);
+  const plain = { ...initialWithAcl, acl: [], defaultAcl: [], mask: '' };
+  const modeOnly = buildSetFolderPermsRequest(plain, { ...plain, mode: '0750' }, opts);
+  assert.deepEqual(modeOnly, { path: '/mnt/tank/photos', mode: '0750', recursive: true });
+
   const initialNoAcl = {
     ...initialWithAcl,
     acl: [],

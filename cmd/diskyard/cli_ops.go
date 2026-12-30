@@ -432,11 +432,6 @@ func newFolderPermsCmd(opts *cliClientOpts) *cobra.Command {
 						return fmt.Errorf("--revoke %s: the folder has no such entry", r)
 					}
 				}
-				if len(list) == 0 {
-					// The API reads an empty list as "leave the ACL alone", so
-					// removing the last entry cannot be sent; never report it done.
-					return fmt.Errorf("--revoke would leave the folder with no named ACL entries, which diskyard cannot set yet: clear them with `setfacl -%s %s`", map[bool]string{true: "k", false: "b"}[onDefault], path)
-				}
 				body[key] = list
 			} else if onDefault {
 				return errors.New("--default applies to --grant and --revoke")
