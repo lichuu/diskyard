@@ -170,6 +170,29 @@ func TestOIDCRulesChangedDuringASignInGiveNoSession(t *testing.T) {
 	}
 }
 
+// Anyone can start a sign-in. However many strangers start, the person at the
+// provider meanwhile still gets in.
+func TestOIDCManyStartedSignInsPushNobodyOut(t *testing.T) {
+	srv, idp, _ := oidcServer(t, func(o *domain.OIDCConfig) { o.AdminGroups = []string{"a"} })
+	h := srv.Handler()
+	crowded := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/callback") {
+			for range 1100 {
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/auth/oidc/login?home", nil))
+				if rec.Code != http.StatusFound {
+					t.Fatalf("a stranger's start: %d", rec.Code)
+				}
+			}
+		}
+		h.ServeHTTP(w, r)
+	})
+	rec, cookie := oidcSignIn(t, crowded, idp, map[string]any{"sub": "u", "email": "a@example.com", "email_verified": true, "groups": []string{"a"}})
+	if cookie == nil {
+		t.Fatalf("callback: %d %s", rec.Code, rec.Body)
+	}
+}
+
 func TestOIDCEmailRulesRequireAVerifiedEmail(t *testing.T) {
 	srv, idp, _ := oidcServer(t, func(o *domain.OIDCConfig) { o.AdminEmails = []string{"boss@example.com"} })
 	_, cookie := oidcSignIn(t, srv.Handler(), idp, map[string]any{

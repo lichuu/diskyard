@@ -2,12 +2,14 @@ package auth
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
 	"encoding/base32"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -122,8 +124,9 @@ type Manager struct {
 	Store   *store.Store
 	Limiter *RateLimiter
 
-	oidcMu     sync.Mutex
-	oidcStates map[string]oidcPending
+	oidcKey  []byte // signs the state of a sign-in; see StartOIDC
+	oidcMu   sync.Mutex
+	oidcUsed map[string]time.Time // states that came back, and when
 	// The last provider discovered, its issuer and when.
 	oidcProv       *gooidc.Provider
 	oidcProvIssuer string
@@ -133,17 +136,14 @@ type Manager struct {
 	dummyHash string
 }
 
-type oidcPending struct {
-	verifier  string
-	nonce     string
-	createdAt time.Time
-}
-
 func NewManager(st *store.Store) *Manager {
+	key := make([]byte, 32)
+	_, _ = rand.Read(key)
 	return &Manager{
-		Store:      st,
-		Limiter:    NewRateLimiter(5, time.Minute, 4),
-		oidcStates: make(map[string]oidcPending),
+		Store:    st,
+		Limiter:  NewRateLimiter(5, time.Minute, 4),
+		oidcKey:  key,
+		oidcUsed: make(map[string]time.Time),
 	}
 }
 
@@ -272,6 +272,13 @@ func roleAllows(role string, scopes []string) bool {
 		}
 	}
 	return true
+}
+
+// MayHold reports whether the person actor may approve scopes now. After a
+// demotion or deletion it is no, also for what was approved before.
+func (m *Manager) MayHold(ctx context.Context, actor string, scopes []string) (bool, error) {
+	role, err := m.actorRole(ctx, actor)
+	return err == nil && role != "" && roleAllows(role, scopes), err
 }
 
 // revokeExcessGrants disconnects the assistants actor approved that hold
@@ -725,11 +732,11 @@ func (m *Manager) RefreshAssistant(ctx context.Context, clientID, refreshToken s
 		// A token presented by another client is treated as stolen.
 		return OAuthTokens{}, store.OAuthGrant{}, m.Store.EndOAuthGrant(ctx, g.ID, store.ErrOAuthRefreshReused)
 	}
-	role, err := m.actorRole(ctx, g.Actor)
+	allowed, err := m.MayHold(ctx, g.Actor, g.Scopes)
 	if err != nil {
 		return OAuthTokens{}, store.OAuthGrant{}, err
 	}
-	if role == "" || !roleAllows(role, g.Scopes) {
+	if !allowed {
 		return OAuthTokens{}, store.OAuthGrant{}, m.Store.EndOAuthGrant(ctx, g.ID, store.ErrNotFound)
 	}
 	t, err := m.issueAccess(ctx, g)
@@ -795,40 +802,78 @@ func (m *Manager) ssoRules(ctx context.Context) (string, error) {
 	return hex.EncodeToString(hashToken(string(raw))), nil
 }
 
-// maxOIDCPending bounds the sign-ins waiting for the provider: anyone can
-// start one. Past it the oldest makes room.
-const maxOIDCPending = 1024
+const (
+	// oidcSignInTime is how long a person may take at the provider.
+	oidcSignInTime = 10 * time.Minute
+	// maxOIDCUsed bounds the remembered states. Past it the oldest makes
+	// room: it could come back a second time then, but the provider takes
+	// its code only once.
+	maxOIDCUsed = 1024
+)
+
+// oidcMAC derives a value from a state that only this process can make.
+func (m *Manager) oidcMAC(use, state string) []byte {
+	h := hmac.New(sha256.New, m.oidcKey)
+	h.Write([]byte(use + ":" + state))
+	return h.Sum(nil)
+}
+
+// newOIDCState makes the state of a sign-in: random bytes, the time and a
+// signature.
+func (m *Manager) newOIDCState(now time.Time) string {
+	b := make([]byte, 18, 26)
+	_, _ = rand.Read(b)
+	body := base64.RawURLEncoding.EncodeToString(binary.BigEndian.AppendUint64(b, uint64(now.Unix())))
+	return body + "." + base64.RawURLEncoding.EncodeToString(m.oidcMAC("state", body)[:16])
+}
+
+// takeOIDCState reports whether state is one of newOIDCState's, still in
+// time and back for the first time.
+func (m *Manager) takeOIDCState(state string, now time.Time) bool {
+	body, sig, _ := strings.Cut(state, ".")
+	if subtle.ConstantTimeCompare([]byte(sig), []byte(base64.RawURLEncoding.EncodeToString(m.oidcMAC("state", body)[:16]))) != 1 {
+		return false
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(body)
+	if err != nil || len(raw) != 26 || now.Sub(time.Unix(int64(binary.BigEndian.Uint64(raw[18:])), 0)) > oidcSignInTime {
+		return false
+	}
+	m.oidcMu.Lock()
+	defer m.oidcMu.Unlock()
+	if _, used := m.oidcUsed[state]; used {
+		return false
+	}
+	oldest := ""
+	for k, at := range m.oidcUsed {
+		if now.Sub(at) > oidcSignInTime {
+			delete(m.oidcUsed, k)
+		} else if oldest == "" || at.Before(m.oidcUsed[oldest]) {
+			oldest = k
+		}
+	}
+	if len(m.oidcUsed) >= maxOIDCUsed {
+		delete(m.oidcUsed, oldest)
+	}
+	m.oidcUsed[state] = now
+	return true
+}
+
+// oidcSecrets are the PKCE verifier and the nonce that belong to state.
+func (m *Manager) oidcSecrets(state string) (verifier, nonce string) {
+	return base64.RawURLEncoding.EncodeToString(m.oidcMAC("verifier", state)), base64.RawURLEncoding.EncodeToString(m.oidcMAC("nonce", state))
+}
 
 // StartOIDC begins a sign-in. It returns the provider's address to send the
-// browser to and the state the same browser must come back with.
+// browser to and the state the same browser must come back with. Nothing is
+// kept meanwhile: anyone can start one, and a list of them could be filled to
+// push out everybody else's.
 func (m *Manager) StartOIDC(ctx context.Context) (authURL, state string, err error) {
 	_, oauthCfg, _, err := m.loadOIDC(ctx)
 	if err != nil {
 		return "", "", err
 	}
-	state = randomToken(18)
-	nonce := randomToken(18)
-	verifier := oauth2.GenerateVerifier()
-
-	m.oidcMu.Lock()
-	now := time.Now()
-	for k, v := range m.oidcStates {
-		if now.Sub(v.createdAt) > 10*time.Minute {
-			delete(m.oidcStates, k)
-		}
-	}
-	for len(m.oidcStates) >= maxOIDCPending {
-		oldest := ""
-		for k, v := range m.oidcStates {
-			if oldest == "" || v.createdAt.Before(m.oidcStates[oldest].createdAt) {
-				oldest = k
-			}
-		}
-		delete(m.oidcStates, oldest)
-	}
-	m.oidcStates[state] = oidcPending{verifier: verifier, nonce: nonce, createdAt: now}
-	m.oidcMu.Unlock()
-
+	state = m.newOIDCState(time.Now())
+	verifier, nonce := m.oidcSecrets(state)
 	authURL = oauthCfg.AuthCodeURL(
 		state,
 		oauth2.S256ChallengeOption(verifier),
@@ -928,13 +973,10 @@ func exchangeError(err error, secrets ...string) string {
 // rules. An account matching no rule gets ErrOIDCRefused and no session; the
 // returned actor still names it for the audit log.
 func (m *Manager) CompleteOIDC(ctx context.Context, state, code string) (OIDCResult, error) {
-	m.oidcMu.Lock()
-	pending, ok := m.oidcStates[state]
-	delete(m.oidcStates, state)
-	m.oidcMu.Unlock()
-	if !ok || time.Since(pending.createdAt) > 10*time.Minute {
+	if !m.takeOIDCState(state, time.Now()) {
 		return OIDCResult{}, errors.New("invalid or expired OIDC state")
 	}
+	pkce, nonce := m.oidcSecrets(state)
 	rules, err := m.ssoRules(ctx)
 	if err != nil {
 		return OIDCResult{}, err
@@ -943,9 +985,9 @@ func (m *Manager) CompleteOIDC(ctx context.Context, state, code string) (OIDCRes
 	if err != nil {
 		return OIDCResult{}, err
 	}
-	tok, err := oauthCfg.Exchange(ctx, code, oauth2.VerifierOption(pending.verifier))
+	tok, err := oauthCfg.Exchange(ctx, code, oauth2.VerifierOption(pkce))
 	if err != nil {
-		return OIDCResult{}, errors.New("oidc token exchange: " + exchangeError(err, code, pending.verifier, oauthCfg.ClientSecret))
+		return OIDCResult{}, errors.New("oidc token exchange: " + exchangeError(err, code, pkce, oauthCfg.ClientSecret))
 	}
 	rawID, ok := tok.Extra("id_token").(string)
 	if !ok || rawID == "" {
@@ -956,7 +998,7 @@ func (m *Manager) CompleteOIDC(ctx context.Context, state, code string) (OIDCRes
 	if err != nil {
 		return OIDCResult{}, fmt.Errorf("verify id_token: %w", err)
 	}
-	if idToken.Nonce != pending.nonce {
+	if idToken.Nonce != nonce {
 		return OIDCResult{}, errors.New("oidc nonce mismatch")
 	}
 	var rc rawClaims

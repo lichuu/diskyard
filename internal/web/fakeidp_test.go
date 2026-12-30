@@ -26,6 +26,8 @@ type fakeIdP struct {
 
 	mu     sync.Mutex
 	claims map[string]any
+	// proof is the code_verifier of the last token request.
+	proof string
 	// onToken, if set, runs while the token endpoint answers.
 	onToken func()
 	// refuse, if set, answers at the token endpoint.
@@ -60,6 +62,9 @@ func newFakeIdP(t *testing.T, clientID string) *fakeIdP {
 		}}})
 	})
 	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.proof = r.FormValue("code_verifier")
+		f.mu.Unlock()
 		if f.onToken != nil {
 			f.onToken()
 		}
@@ -152,6 +157,13 @@ func oidcSignIn(t *testing.T, h http.Handler, idp *fakeIdP, claims map[string]an
 	}
 	cbRec := httptest.NewRecorder()
 	h.ServeHTTP(cbRec, cb)
+	idp.mu.Lock()
+	proof := idp.proof
+	idp.proof = ""
+	idp.mu.Unlock()
+	if sum := sha256.Sum256([]byte(proof)); proof != "" && base64.RawURLEncoding.EncodeToString(sum[:]) != q.Get("code_challenge") {
+		t.Errorf("code_verifier %q does not belong to the code_challenge of the start", proof)
+	}
 	for _, ck := range cbRec.Result().Cookies() {
 		if ck.Name == "diskyard_session" && ck.Value != "" {
 			return cbRec, ck
