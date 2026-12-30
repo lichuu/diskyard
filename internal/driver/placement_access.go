@@ -670,10 +670,8 @@ func (o AccessObserver) threadOf(pid string) string {
 // says EINVAL. It lets go of the files before that. A stat that cannot be read
 // is a sign of neither, so a real reading gap still surfaces.
 func (o AccessObserver) ended(thread string) bool {
-	// The state byte follows the (possibly space-and-paren bearing)
-	// comm field, so count back from the last ')'.
 	stat, err := os.ReadFile(o.proc(thread, "stat"))
-	if i := bytes.LastIndexByte(stat, ')'); err == nil && i >= 0 && i+2 < len(stat) && (stat[i+2] == 'Z' || stat[i+2] == 'X') {
+	if state, _ := threadState(stat); err == nil && (state == 'Z' || state == 'X') {
 		return true
 	}
 	f, err := os.Open(o.proc(thread, "mountinfo"))
@@ -686,6 +684,25 @@ func (o AccessObserver) ended(thread string) bool {
 	}
 	_, err = os.Stat(o.proc(thread)) // reaped by now
 	return err != nil && !alive(err)
+}
+
+// threadExiting is the kernel's PF_EXITING flag: set just before a thread
+// lets go of its files, while its state still says that it runs.
+const threadExiting = 0x4
+
+// threadState reads the state letter and the kernel's flags from a thread's
+// stat; 0 for what is not there.
+func threadState(stat []byte) (state byte, flags uint64) {
+	// They follow the (possibly space-and-paren bearing) comm field, so
+	// count from the last ')'.
+	fields := bytes.Fields(stat[bytes.LastIndexByte(stat, ')')+1:])
+	if len(fields) > 0 {
+		state = fields[0][0]
+	}
+	if len(fields) > 6 {
+		flags, _ = strconv.ParseUint(string(fields[6]), 10, 64)
+	}
+	return state, flags
 }
 
 // alive distinguishes a process that vanished mid-scan (normal) from a

@@ -25,31 +25,27 @@ type fileKey struct{ dev, ino uint64 }
 
 func busyPlacementFiles(ctx context.Context, procDirs, loops []string) (map[fileKey]string, error) {
 	busy := map[fileKey]string{}
-	record := func(path, reason string) error {
+	// record notes the file path leads to; false when nothing is there now.
+	record := func(path, reason string) (bool, error) {
 		var st unix.Stat_t
 		if err := unix.Stat(path, &st); err != nil {
 			if !alive(err) {
-				return nil
+				return false, nil
 			}
-			return err
+			return false, err
 		}
 		if st.Mode&unix.S_IFMT == unix.S_IFREG {
 			busy[fileKey{uint64(st.Dev), st.Ino}] = reason
 		}
-		return nil
+		return true, nil
 	}
+	open := func(fd string) (bool, error) { return record(fd, "open") }
 	for _, dir := range procDirs {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		fds, err := openHandles(dir)
-		if err != nil {
+		if err := processHandles(filepath.Dir(dir), open); err != nil {
 			return nil, err
-		}
-		for _, fd := range fds {
-			if err := record(fd, "open"); err != nil {
-				return nil, err
-			}
 		}
 	}
 
@@ -61,38 +57,60 @@ func busyPlacementFiles(ctx context.Context, procDirs, loops []string) (map[file
 		if err != nil {
 			return nil, err
 		}
-		if err := record(strings.TrimSuffix(string(raw), "\n"), "loop_backed"); err != nil {
+		if _, err := record(strings.TrimSuffix(string(raw), "\n"), "loop_backed"); err != nil {
 			return nil, err
 		}
 	}
 	return busy, nil
 }
 
-// openHandles lists the files a process holds open, as paths below its fd
-// directory. A process that has ended since holds none. One whose first thread
-// alone has ended shows them only below its other threads.
-func openHandles(dir string) ([]string, error) {
-	var paths []string
-	list := func(dir string) error {
-		fds, err := os.ReadDir(dir)
-		for _, fd := range fds {
-			paths = append(paths, dir+"/"+fd.Name())
-		}
-		if err != nil && alive(err) {
+// processHandles records what the process shown in the directory proc holds
+// open. Once its first thread has ended only the other threads show that.
+func processHandles(proc string, record func(string) (bool, error)) error {
+	ended, err := threadHandles(proc, record)
+	if !ended {
+		return err
+	}
+	threads, err := os.ReadDir(proc + "/task")
+	if err != nil && alive(err) {
+		return err
+	}
+	for _, t := range threads {
+		if _, err := threadHandles(proc+"/task/"+t.Name(), record); err != nil {
 			return err
 		}
-		return nil
 	}
-	if err := list(dir); err != nil || len(paths) > 0 {
-		return paths, err
-	}
-	threads, _ := filepath.Glob(filepath.Dir(dir) + "/task/[0-9]*/fd")
-	for _, dir := range threads {
-		if err := list(dir); err != nil {
-			return nil, err
+	return nil
+}
+
+// threadHandles records what one thread holds open. ended: it has let go of
+// its files, or is about to. What it shows then is no answer, and neither is
+// an error: its fd directory may belong to root.
+func threadHandles(thread string, record func(string) (bool, error)) (ended bool, err error) {
+	fds, err := os.ReadDir(thread + "/fd")
+	all := len(fds) > 0
+	for _, fd := range fds {
+		there, bad := record(thread + "/fd/" + fd.Name())
+		all = all && there
+		if err == nil {
+			err = bad
 		}
 	}
-	return paths, nil
+	if all && err == nil {
+		return false, nil
+	}
+	// Looked at after the files: it can have ended while they were read.
+	stat, unread := os.ReadFile(thread + "/stat")
+	if unread != nil && !alive(unread) {
+		return false, nil // all of it is gone
+	}
+	if state, flags := threadState(stat); state == 'Z' || state == 'X' || flags&threadExiting != 0 {
+		return true, nil
+	}
+	if err == nil || !alive(err) {
+		err = unread
+	}
+	return false, err
 }
 
 // placementAttrs are the attributes statx found. Tests stand in for chattr,

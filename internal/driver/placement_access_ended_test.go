@@ -91,6 +91,50 @@ func TestBusyFilesOfAProcessWithoutItsFirstThread(t *testing.T) {
 	}
 }
 
+// On many kernels only root may list the files of a first thread that has
+// ended. That matters no more than an empty list; for a program that goes on
+// it does.
+func TestBusyFilesWithAnUnreadableFirstThread(t *testing.T) {
+	const running, exiting, zombie = "S 1 7 7 0 -1 4194304", "R 1 7 7 0 -1 4194308", "Z 1 7 7 0 -1 4194308"
+	for name, tc := range map[string]struct {
+		first           string
+		empty           bool // the list can be read and has nothing
+		wantErr, wantIt bool
+	}{
+		"ended, unreadable":        {first: zombie, wantIt: true},
+		"ended, empty":             {first: zombie, empty: true, wantIt: true},
+		"about to end, unreadable": {first: exiting, wantIt: true},
+		"about to end, empty":      {first: exiting, empty: true, wantIt: true},
+		"goes on, unreadable":      {first: running, wantErr: true},
+		"goes on, empty":           {first: running, empty: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if !tc.empty && os.Geteuid() == 0 {
+				t.Skip("root may read everything")
+			}
+			held := filepath.Join(t.TempDir(), "held.bin")
+			writeFiles(t, held)
+			proc := filepath.Join(t.TempDir(), "7")
+			for thread, state := range map[string]string{"": tc.first, "task/7": tc.first, "task/8": running} {
+				dir := filepath.Join(proc, thread)
+				fd := filepath.Join(dir, "fd")
+				mustOK(t, os.MkdirAll(fd, 0o755))
+				mustOK(t, os.WriteFile(dir+"/stat", []byte("7 (a (b) Z c) "+state+" 0 0\n"), 0o644))
+				if thread == "task/8" {
+					mustOK(t, os.Symlink(held, fd+"/3"))
+				} else if !tc.empty {
+					mustOK(t, os.Chmod(fd, 0))
+					t.Cleanup(func() { _ = os.Chmod(fd, 0o755) })
+				}
+			}
+			busy, err := busyPlacementFiles(t.Context(), []string{proc + "/fd"}, nil)
+			if (err != nil) != tc.wantErr || (len(busy) == 1) != tc.wantIt {
+				t.Fatalf("got %v, %v", busy, err)
+			}
+		})
+	}
+}
+
 // What was there when it was listed can be gone when it is read: a program that ended (the
 // kernel says "no such process" for a moment) and a loop device that was detached.
 func TestBusyFilesWhileThingsGoAway(t *testing.T) {
