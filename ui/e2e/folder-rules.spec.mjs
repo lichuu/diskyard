@@ -220,3 +220,21 @@ for (const width of [390, 1366]) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
   });
 }
+
+test('discarded folder paths stay out of the next placement rule', async ({ page }) => {
+  await signIn(page);
+  await openFolders(page);
+  const open = page.getByRole('button', { name: 'New folder rule' });
+  await open.click();
+  await page.getByLabel('Move to slow storage when finished').check();
+  const fast = page.getByLabel('Fast folder', { exact: true });
+  const slow = page.getByLabel('Slow folder', { exact: true });
+  await fast.fill('/mnt/old/fast');
+  await slow.fill('/mnt/old/slow');
+  await page.locator('form').getByText('Cancel', { exact: true }).click();
+  await page.getByRole('button', { name: 'Discard Changes' }).click();
+  await open.click();
+  await page.getByLabel('Move to slow storage when finished').check();
+  await expect(fast).toHaveValue('');
+  await expect(slow).toHaveValue('');
+});

@@ -96,6 +96,8 @@
   function openForm(record: RuleRecord | null) {
     editing = record;
     form = record ? ruleToForm(record.rule) : emptyRuleForm();
+    newPrimary = '';
+    newSecondary = '';
     formErrors = [];
     err = '';
     browseFor = '';
