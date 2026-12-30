@@ -70,6 +70,7 @@ func (e *Engine) SyncRecycleJobs(ctx context.Context) error {
 	changed := false
 	want := map[string]bool{}
 	var errs []string
+	var pending []domain.Job
 	for _, sh := range shares {
 		if !sh.SMB.Enabled || !sh.SMB.RecycleBin || sh.SMB.RecycleRetentionDays <= 0 || userMade[strings.ToLower(sh.Name)] {
 			continue
@@ -105,11 +106,7 @@ func (e *Engine) SyncRecycleJobs(ctx context.Context) error {
 			j = domain.Job{ID: id, Kind: "recycle.prune", Schedule: RecycleJobSchedule, Enabled: true}
 		}
 		j.Name, j.Spec = recycleJobName(sh), spec
-		if err := e.WhileIdle(id, func() error { return e.store.UpsertJob(ctx, j) }); err != nil {
-			errs = append(errs, fmt.Sprintf("%s: %v", id, err))
-			continue
-		}
-		changed = true
+		pending = append(pending, j)
 	}
 	for id := range ours {
 		if want[id] {
@@ -117,6 +114,14 @@ func (e *Engine) SyncRecycleJobs(ctx context.Context) error {
 		}
 		if err := e.WhileIdle(id, func() error { return e.store.DeleteJob(ctx, id) }); err != nil {
 			errs = append(errs, fmt.Sprintf("%s: %v", id, err))
+			continue
+		}
+		changed = true
+	}
+	// A removed share's job can still have the name its replacement needs.
+	for _, j := range pending {
+		if err := e.WhileIdle(j.ID, func() error { return e.store.UpsertJob(ctx, j) }); err != nil {
+			errs = append(errs, fmt.Sprintf("%s: %v", j.ID, err))
 			continue
 		}
 		changed = true

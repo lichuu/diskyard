@@ -74,7 +74,7 @@ func TestRecycleBinRetentionGetsAPruneJob(t *testing.T) {
 	}
 }
 func TestRecycleSyncPreservesExistingJobs(t *testing.T) {
-	for _, test := range []string{"user prune with mixed case", "unrelated job with the generated ID", "report on a managed job"} {
+	for _, test := range []string{"user prune with mixed case", "unrelated job with the generated ID", "report on a managed job", "leftover with the same name"} {
 		t.Run(test, func(t *testing.T) {
 			eng, st, host, _ := newTestJobsEnv(t)
 			ctx := t.Context()
@@ -115,6 +115,17 @@ func TestRecycleSyncPreservesExistingJobs(t *testing.T) {
 				}
 				if got, err := st.GetJob(ctx, id); err != nil || got.Kind != own.Kind || got.Name != own.Name || string(got.Spec) != string(own.Spec) {
 					t.Errorf("existing job was overwritten: %v %v", got, err)
+				}
+			case "leftover with the same name":
+				old := domain.Job{ID: "recycle-bin-old", Name: "Empty recycle bin of MediaTest (keep 14 days)", Kind: "recycle.prune", Schedule: jobs.RecycleJobSchedule}
+				if err := st.UpsertJob(ctx, old); err != nil {
+					t.Fatal(err)
+				}
+				if err := eng.SyncRecycleJobs(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if got := pruneJobs(t, st); len(got) != 1 || got[0].ID != id || got[0].Name != old.Name {
+					t.Fatalf("after one sync: %+v", got)
 				}
 			case "report on a managed job":
 				if err := eng.SyncRecycleJobs(ctx); err != nil {
