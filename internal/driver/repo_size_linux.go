@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -479,19 +480,53 @@ func OwnFilesystemUsed(path string) int64 {
 	if err != nil || !ownFilesystem(string(raw), filepath.Clean(path)) {
 		return 0
 	}
-	used := make(chan int64, 1)
-	go func() { // a failing disk may not answer
+	return usedSpace.ask(path, func() int64 {
 		var st unix.Statfs_t
 		if unix.Statfs(path, &st) != nil || st.Blocks < st.Bfree {
-			used <- 0
-			return
+			return 0
 		}
-		used <- int64(st.Blocks-st.Bfree) * st.Bsize
-	}()
+		return int64(st.Blocks-st.Bfree) * st.Bsize
+	}, 2*time.Second)
+}
+
+// usedSpace has one question about a path open at a time. A failing disk may
+// never answer, and every question it leaves open holds a thread.
+var usedSpace questions
+
+type questions struct {
+	mu   sync.Mutex
+	open map[string]*question
+}
+
+type question struct {
+	answered chan struct{}
+	answer   int64
+}
+
+// ask waits up to limit for what look finds, or for what the open question
+// about the path does, and returns 0 when nothing came.
+func (q *questions) ask(path string, look func() int64, limit time.Duration) int64 {
+	q.mu.Lock()
+	one, asked := q.open[path]
+	if !asked {
+		one = &question{answered: make(chan struct{})}
+		if q.open == nil {
+			q.open = map[string]*question{}
+		}
+		q.open[path] = one
+		go func() {
+			one.answer = look()
+			q.mu.Lock()
+			delete(q.open, path)
+			q.mu.Unlock()
+			close(one.answered)
+		}()
+	}
+	q.mu.Unlock()
 	select {
-	case n := <-used:
-		return n
-	case <-time.After(2 * time.Second):
+	case <-one.answered:
+		return one.answer
+	case <-time.After(limit):
 		return 0
 	}
 }
