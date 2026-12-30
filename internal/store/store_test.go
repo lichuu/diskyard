@@ -267,3 +267,37 @@ func TestRenameShareSkipsUnreadableJobs(t *testing.T) {
 		}
 	}
 }
+
+type readingShareHost struct {
+	*driver.MockHost
+	st *store.Store
+}
+
+func (h readingShareHost) ApplyShares(ctx context.Context, cfg domain.SystemConfig, shares []domain.Share) (domain.ApplyResult, error) {
+	readCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	current, err := h.st.ListShares(readCtx)
+	if err != nil {
+		return domain.ApplyResult{}, err
+	}
+	if len(current) != 0 {
+		return domain.ApplyResult{}, errors.New("uncommitted share visible during apply")
+	}
+	return h.MockHost.ApplyShares(ctx, cfg, shares)
+}
+
+func TestListSharesDuringApply(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "diskyard.db"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	host := readingShareHost{driver.NewMock(), st}
+	sh := domain.Share{Name: "media", Path: "/srv/media", SMB: domain.SMBConfig{Enabled: true, Access: domain.AccessPublic}}
+	if _, _, err := st.SaveShare(t.Context(), host, sh, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.GetShare(t.Context(), sh.Name); err != nil {
+		t.Fatal(err)
+	}
+}

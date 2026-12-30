@@ -33,11 +33,26 @@ var (
 
 // Store wraps the single WAL-mode SQLite database for diskyard v2.
 type Store struct {
-	db *sql.DB
+	db *database
 	secretStore
 	mountOps sync.Map // mount IDs being reconciled or removed
 	dbPath   string
 	keyPath  string
+}
+
+// Standalone queries can read the last committed state while a share
+// change holds the writer across a call to the host.
+type database struct {
+	*sql.DB
+	reader *sql.DB
+}
+
+func (db *database) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	return db.reader.QueryContext(ctx, query, args...)
+}
+
+func (db *database) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	return db.reader.QueryRowContext(ctx, query, args...)
 }
 
 // Open opens (or creates) the SQLite DB at dbPath in WAL mode and runs migrations.
@@ -82,15 +97,25 @@ func Open(dbPath, masterKeyPath string) (*Store, error) {
 		}
 	}
 
-	s := &Store{db: db, secretStore: secretStore{q: db, box: box}, dbPath: dbPath, keyPath: masterKeyPath}
+	pool := &database{DB: db, reader: db}
+	s := &Store{db: pool, secretStore: secretStore{q: pool, box: box}, dbPath: dbPath, keyPath: masterKeyPath}
 	if err := s.migrate(context.Background()); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
+	if dbPath != ":memory:" {
+		pool.reader = sql.OpenDB(uncancelled{dsn + "&_pragma=query_only(ON)"})
+		pool.reader.SetMaxOpenConns(1)
+	}
 	return s, nil
 }
 
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error {
+	if s.db.reader != s.db.DB {
+		return errors.Join(s.db.reader.Close(), s.db.Close())
+	}
+	return s.db.Close()
+}
 
 // uncancelled opens SQLite connections that never see a request being
 // cancelled; database/sql still stops waiting and closes the rows itself.

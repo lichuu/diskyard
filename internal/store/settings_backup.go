@@ -59,7 +59,7 @@ func (s *Store) SnapshotSettings(ctx context.Context) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if err := box.checkDatabase(s.db); err != nil {
+		if err := box.checkDatabase(s.db.DB); err != nil {
 			return "", err
 		}
 	}
