@@ -615,16 +615,29 @@ func (h *LinuxHost) ListFolders(_ context.Context, roots []string, path string) 
 	gids := invertMap(readGroupGIDs())
 	targets := roots
 	if path != "" {
-		if !slices.Contains(roots, filepath.Clean(path)) {
-			if err := ensureInsideRoots(roots, path); err != nil {
-				return nil, err
-			}
-		}
 		targets = []string{path}
 	}
 	out := make([]domain.FolderEntry, 0)
 	for _, base := range targets {
-		entries, err := os.ReadDir(base)
+		real, err := RealPath(base)
+		if path != "" && !slices.Contains(roots, filepath.Clean(path)) {
+			if err != nil {
+				return nil, err
+			}
+			if !insideRealRoots(roots, real) {
+				return nil, fmt.Errorf("%s is outside allowed share roots", base)
+			}
+		}
+		if err != nil {
+			continue
+		}
+		beforeHold(real)
+		dir, err := holdDir(real, base)
+		if err != nil {
+			continue
+		}
+		defer dir.Close()
+		entries, err := os.ReadDir(heldPath(dir))
 		if err != nil {
 			continue
 		}
@@ -632,18 +645,18 @@ func (h *LinuxHost) ListFolders(_ context.Context, roots []string, path string) 
 			if !de.IsDir() || strings.HasPrefix(de.Name(), ".") {
 				continue
 			}
-			full := filepath.Join(base, de.Name())
+			held := filepath.Join(heldPath(dir), de.Name())
 			var st unix.Stat_t
-			if err := unix.Lstat(full, &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR {
+			if err := unix.Lstat(held, &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR {
 				continue
 			}
 			out = append(out, domain.FolderEntry{
 				Name:    de.Name(),
-				Path:    full,
+				Path:    filepath.Join(base, de.Name()),
 				Owner:   nameOrID(uids, int(st.Uid)),
 				Group:   nameOrID(gids, int(st.Gid)),
 				Mode:    fmt.Sprintf("%04o", st.Mode&0o7777),
-				HasACLs: hasACLXattr(full),
+				HasACLs: hasACLXattr(held),
 			})
 		}
 	}

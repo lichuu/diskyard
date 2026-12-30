@@ -177,3 +177,27 @@ func TestMakeEmptyDir(t *testing.T) {
 		}
 	}
 }
+
+func TestListFoldersListsTheCheckedFolder(t *testing.T) {
+	base := t.TempDir()
+	share, victim := filepath.Join(base, "srv/share"), filepath.Join(base, "victim")
+	layFiles(t, map[string]string{filepath.Join(share, "mine/f"): "", filepath.Join(victim, "secret/f"): ""})
+	holdHook(t, func(string) { swapForLink(t, share, victim) })
+	list, _ := NewLinux().ListFolders(context.Background(), []string{filepath.Join(base, "srv")}, share)
+	for _, f := range list {
+		if f.Name != "mine" {
+			t.Errorf("listed %+v", f)
+		}
+	}
+}
+
+// The roots themselves are listed however they are written.
+func TestListFoldersOfARootWithASlash(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "media"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := paths(NewLinux().ListFolders(context.Background(), []string{root + "/"}, "")); err != nil || len(got) != 1 {
+		t.Errorf("listed %q, %v", got, err)
+	}
+}
