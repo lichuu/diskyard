@@ -14,7 +14,7 @@ The database is useless without `master.key`, and the key opens every stored sec
 
 ## With a backup job
 
-Tick **Diskyard's settings** on a [restic backup job](jobs.md#restic-and-rustic). Each run then writes a consistent copy of the database and `master.key` to `/var/lib/diskyard/settings-backup` and backs that folder up. On a new server, restore that folder [with Rustic or restic itself](restore.md#without-diskyard): the repository password is in the lost database. Then stop Diskyard, put its `diskyard.db` and `master.key` in `/var/lib/diskyard`, and go on as [below](#restore). To back up `/etc/diskyard` too, list it in a job that backs up fixed folders rather than a share. It is outside the share roots, so add it to `backupRoots` in [`agent.json`](configuration.md#agentjson) first.
+Tick **Diskyard's settings** on a [restic backup job](jobs.md#restic-and-rustic). Each run then writes a consistent copy of the database and `master.key` to `/var/lib/diskyard/settings-backup` and backs that folder up. On a new server, restore that folder [with Rustic or restic itself](restore.md#without-diskyard): the repository password is in the lost database. Then stop Diskyard, delete `diskyard.db-wal` and `diskyard.db-shm` from `/var/lib/diskyard`, put its `diskyard.db` and `master.key` there, and go on as [below](#restore). To back up `/etc/diskyard` too, list it in a job that backs up fixed folders rather than a share. It is outside the share roots, so add it to `backupRoots` in [`agent.json`](configuration.md#agentjson) first.
 
 ## By hand
 
@@ -34,6 +34,7 @@ On a new server, install the same version of Diskyard first (see [Install](insta
 
 ```bash
 sudo systemctl stop diskyard-web diskyardd
+sudo rm -f /var/lib/diskyard/diskyard.db-wal /var/lib/diskyard/diskyard.db-shm
 sudo tar -xzf diskyard-backup.tgz -C /
 sudo chown -R _diskyard:_diskyard /var/lib/diskyard
 sudo chown -R root:root /etc/diskyard

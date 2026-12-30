@@ -87,6 +87,12 @@ func (s *Store) SnapshotSettings(ctx context.Context) (string, error) {
 		if err := os.WriteFile(tmpKey, key, 0o600); err != nil {
 			return "", err
 		}
+		if err := syncPath(tmpKey); err != nil {
+			return "", err
+		}
+	}
+	if err := syncPath(tmp); err != nil {
+		return "", err
 	}
 	if err := os.Rename(tmp, filepath.Join(dir, "diskyard.db")); err != nil {
 		return "", err
@@ -96,7 +102,17 @@ func (s *Store) SnapshotSettings(ctx context.Context) (string, error) {
 			return "", err
 		}
 	}
-	return dir, nil
+	return dir, syncPath(dir)
+}
+
+// syncPath writes the file or folder p to the disk.
+func syncPath(p string) error {
+	f, err := os.Open(p)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return f.Sync()
 }
 
 // disownRuns takes the owner off the runs still going in a copy of the
