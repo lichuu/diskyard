@@ -246,6 +246,14 @@ func (s *Server) checkBackupSource(path string) error {
 // checkMountInsidePolicy also refuses a link inside the roots: mount and
 // umount would act on the folder it leads to, which has a name of its own.
 func (s *Server) checkMountInsidePolicy(mountpoint string) error {
+	if err := domain.ValidateAbsPath(mountpoint); err != nil {
+		return err
+	}
+	// What something is mounted on is no link, and looking at a share whose
+	// server went away has no end.
+	if folder := driver.MountedFolder(mountpoint); folder != "" {
+		return s.checkRealBelowRoots("mountpoint", mountpoint, folder)
+	}
 	if err := s.checkBelowRoots("mountpoint", mountpoint); err != nil {
 		return err
 	}
@@ -318,6 +326,11 @@ func (s *Server) checkBelowRoots(what, p string) error {
 	if err != nil {
 		return err
 	}
+	return s.checkRealBelowRoots(what, p, clean)
+}
+
+// checkRealBelowRoots is checkBelowRoots for p, which is clean without links.
+func (s *Server) checkRealBelowRoots(what, p, clean string) error {
 	for _, r := range s.activePolicy().ShareRoots {
 		rc := filepath.Clean(r)
 		if resolved, err := filepath.EvalSymlinks(rc); err == nil {

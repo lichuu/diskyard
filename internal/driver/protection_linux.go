@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"log"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -1738,9 +1740,14 @@ func (h *LinuxHost) RunReplication(ctx context.Context, jobID, sharePath, target
 
 // --- Phase 3: Remote Mounts (SMB / NFS) ---
 
+// runDir is a variable for the tests. Only root can change anything in it.
+var runDir = "/run/diskyard"
+
+// shareTypes are the filesystem types of shares of other machines.
+var shareTypes = []string{"cifs", "smb3", "nfs", "nfs4"}
+
 // holdMountpoint opens the folder a share is mounted on and makes what is
-// missing of its path. mount turns it into the folder's real path, under which
-// the mount is then listed.
+// missing of its path.
 func (h *LinuxHost) holdMountpoint(mountpoint string) (*os.File, error) {
 	parent, err := RealPath(filepath.Dir(mountpoint))
 	if err != nil {
@@ -1775,6 +1782,11 @@ func (h *LinuxHost) MountRemote(ctx context.Context, m domain.RemoteMount, passw
 	if strings.ContainsAny(m.Username, "\x00\r\n") || strings.ContainsAny(password, "\x00\r\n") {
 		return errors.New("mount credentials must not contain control characters")
 	}
+	// One whose server went away would keep whoever opens the folder waiting,
+	// and with that server back there would be two on top of each other.
+	if folder, types, err := mountedBelow(m.Mountpoint); err == nil && len(types) > 0 && slices.Contains(shareTypes, types[len(types)-1]) {
+		return fmt.Errorf("a share of another machine is mounted on %s already", folder)
+	}
 	dir, err := h.holdMountpoint(m.Mountpoint)
 	if err != nil {
 		return err
@@ -1784,8 +1796,8 @@ func (h *LinuxHost) MountRemote(ctx context.Context, m domain.RemoteMount, passw
 	if m.Protocol == "smb" {
 		opts := []string{"vers=3.0", "nosuid", "nodev"}
 		if m.Username != "" {
-			credPath := filepath.Join("/run/diskyard", "cred-"+m.ID)
-			_ = os.MkdirAll("/run/diskyard", 0o750)
+			credPath := filepath.Join(runDir, "cred-"+m.ID)
+			_ = os.MkdirAll(runDir, 0o750)
 			if err := writeAtomic(credPath, []byte(fmt.Sprintf("username=%s\npassword=%s\n", m.Username, password)), 0o600); err != nil {
 				return fmt.Errorf("write smb credentials: %w", err)
 			}
@@ -1796,19 +1808,85 @@ func (h *LinuxHost) MountRemote(ctx context.Context, m domain.RemoteMount, passw
 			opts = append(opts, "guest")
 		}
 		opts = append(opts, extraOpts...)
-		args = []string{"-t", "cifs", "-o", strings.Join(opts, ","), "--", m.Source, heldArg(0)}
+		args = []string{"-t", "cifs", "-o", strings.Join(opts, ","), "--", m.Source}
 	} else {
 		opts := []string{"_netdev", "nosuid", "nodev"}
 		if len(extraOpts) > 0 {
 			opts = append(opts, extraOpts...)
 		}
-		args = []string{"-t", "nfs", "-o", strings.Join(opts, ","), "--", m.Source, heldArg(0)}
+		args = []string{"-t", "nfs", "-o", strings.Join(opts, ","), "--", m.Source}
 	}
-	_, stderr, code, err := runToolHeld(ctx, "mount", args, "", dir)
+	return mountOnHeld(ctx, args, dir)
+}
+
+// mountOnHeld runs mount with args and has what it mounts appear on the folder
+// open as dir. mount looks a path up again for itself, and whoever may rename
+// a folder above it can have put a link to anywhere in its place by then. So
+// mount gets a folder that is out of everyone's reach, and the kernel moves
+// the result onto the open one.
+func mountOnHeld(ctx context.Context, args []string, dir *os.File) error {
+	if err := os.MkdirAll(runDir, 0o750); err != nil {
+		return err
+	}
+	at, err := os.MkdirTemp(runDir, "mount-")
+	if err != nil {
+		return err
+	}
+	defer leaveMountDir(ctx, at)
+	_, stderr, code, err := runTool(ctx, "mount", append(args, at), "")
 	if err != nil || code != 0 {
-		return fmt.Errorf("mount failed: %s", toolFailure(stderr, code, err))
+		return fmt.Errorf("mount failed: %s", strings.ReplaceAll(toolFailure(stderr, code, err), at, dir.Name()))
+	}
+	if _, types, err := mountsAt(at); err != nil {
+		return fmt.Errorf("mount failed: cannot tell what is mounted: %w", err)
+	} else if len(types) == 0 {
+		return errors.New("mount failed: it reported no error, but nothing is mounted")
+	}
+	if err := copyMount(at, dir); err != nil {
+		return fmt.Errorf("mount failed: %s: %w", dir.Name(), err)
 	}
 	return nil
+}
+
+// copyMount puts what is mounted on the folder from on the open folder onto
+// too. It is a variable for the tests, which have nothing mounted.
+var copyMount = func(from string, onto *os.File) error {
+	tree, err := unix.OpenTree(unix.AT_FDCWD, from, unix.OPEN_TREE_CLONE|unix.OPEN_TREE_CLOEXEC)
+	if err != nil {
+		return fmt.Errorf("open_tree: %w", err)
+	}
+	defer unix.Close(tree)
+	if err := unix.MoveMount(tree, "", int(onto.Fd()), "", unix.MOVE_MOUNT_F_EMPTY_PATH|unix.MOVE_MOUNT_T_EMPTY_PATH); err != nil {
+		return fmt.Errorf("move_mount: %w", err)
+	}
+	return nil
+}
+
+// leaveMountDir removes the folder at and what is mounted there. A mount that
+// was stopped can leave a helper at work, which mounts something later.
+func leaveMountDir(ctx context.Context, at string) {
+	for range 3 {
+		if _, types, err := mountsAt(at); err == nil && len(types) > 0 {
+			// umount also takes it off the list mount keeps in /run/mount.
+			_, _, _, _ = runTool(context.WithoutCancel(ctx), "umount", []string{"-c", "-i", "-l", "--", at}, "")
+			_ = unix.Unmount(at, unix.MNT_DETACH|unix.UMOUNT_NOFOLLOW)
+		}
+		if err := os.Remove(at); err == nil || errors.Is(err, fs.ErrNotExist) {
+			return
+		}
+	}
+	log.Printf("could not remove %s", at)
+}
+
+// MountedFolder is mountpoint without links when something is mounted there,
+// and "" when nothing is. It does not touch the folder itself: a share whose
+// server went away answers nobody.
+func MountedFolder(mountpoint string) string {
+	folder, types, err := mountedBelow(mountpoint)
+	if err != nil || len(types) == 0 {
+		return ""
+	}
+	return folder
 }
 
 func (h *LinuxHost) UnmountRemote(ctx context.Context, mountpoint string) error {
@@ -1822,17 +1900,25 @@ func (h *LinuxHost) UnmountRemote(ctx context.Context, mountpoint string) error 
 	if len(stack) == 0 {
 		return nil
 	}
-	if fstype := stack[len(stack)-1]; !slices.Contains([]string{"cifs", "smb3", "nfs", "nfs4"}, fstype) {
+	if fstype := stack[len(stack)-1]; !slices.Contains(shareTypes, fstype) {
 		return fmt.Errorf("%s is not a share of another machine (%s is mounted there)", mountpoint, fstype)
 	}
 	p := findTool("umount")
 	if p == "" {
 		return errors.New("umount is not installed")
 	}
+	// umount looks its path up again, as mount does.
+	fd, err := walkDirNoFollow(filepath.Dir(folder), unix.O_PATH, 0)
+	if err != nil {
+		return fmt.Errorf("umount failed: %w", &os.PathError{Op: "open", Path: filepath.Dir(folder), Err: err})
+	}
+	parent := os.NewFile(uintptr(fd), filepath.Dir(folder))
+	defer parent.Close()
 	// Without -c and -i umount asks the folder and the other machine first,
 	// and one that is switched off never answers.
-	cmd := exec.Command(p, "-c", "-i", "--", folder)
+	cmd := exec.Command(p, "-c", "-i", "--", filepath.Join(heldArg(0), filepath.Base(folder)))
 	cmd.Env = []string{"LC_ALL=C", "PATH=" + toolPath}
+	cmd.ExtraFiles = []*os.File{parent}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
@@ -1855,7 +1941,7 @@ func (h *LinuxHost) UnmountRemote(ctx context.Context, mountpoint string) error 
 		select {
 		case err := <-done:
 			if err != nil {
-				return fmt.Errorf("umount failed: %s", cmp.Or(strings.TrimSpace(stderr.String()), err.Error()))
+				return fmt.Errorf("umount failed: %s", cmp.Or(heldNames(cmd.ExtraFiles).Replace(strings.TrimSpace(stderr.String())), err.Error()))
 			}
 			return nil
 		case <-look.C:
@@ -1878,32 +1964,44 @@ var mountTable = "/proc/self/mounts"
 // mountsAt is mountpoint without links, and the types of the filesystems
 // mounted there, the one on top last.
 func mountsAt(mountpoint string) (string, []string, error) {
-	mounts, err := os.ReadFile(mountTable)
-	if err != nil {
-		return "", nil, err
-	}
-	typesAt := func(folder string) (types []string) {
-		for line := range strings.Lines(string(mounts)) {
-			if f := strings.Fields(line); len(f) > 2 && unescapeMountPath(f[1]) == folder {
-				types = append(types, f[2])
-			}
-		}
-		return types
-	}
 	// The folder itself is looked at last: one whose server went away does
 	// not answer.
+	folder, types, err := mountedBelow(mountpoint)
+	if err != nil || len(types) > 0 {
+		return folder, types, err
+	}
+	if folder, err = RealPath(mountpoint); err != nil {
+		return "", nil, err
+	}
+	types, err = mountTypes(folder)
+	return folder, types, err
+}
+
+// mountedBelow is mountsAt for a mountpoint that is no link itself. It looks
+// only at the folders above it.
+func mountedBelow(mountpoint string) (string, []string, error) {
 	dir, err := RealPath(filepath.Dir(mountpoint))
 	if err != nil {
 		return "", nil, err
 	}
 	folder := filepath.Join(dir, filepath.Base(mountpoint))
-	if types := typesAt(folder); len(types) > 0 {
-		return folder, types, nil
+	types, err := mountTypes(folder)
+	return folder, types, err
+}
+
+// mountTypes are the types of the filesystems mounted on folder, which has no
+// links.
+func mountTypes(folder string) (types []string, err error) {
+	mounts, err := os.ReadFile(mountTable)
+	if err != nil {
+		return nil, err
 	}
-	if folder, err = RealPath(mountpoint); err != nil {
-		return "", nil, err
+	for line := range strings.Lines(string(mounts)) {
+		if f := strings.Fields(line); len(f) > 2 && unescapeMountPath(f[1]) == folder {
+			types = append(types, f[2])
+		}
 	}
-	return folder, typesAt(folder), nil
+	return types, nil
 }
 
 // DatasetMountpoint is the mountpoint property of a ZFS dataset, or "" when

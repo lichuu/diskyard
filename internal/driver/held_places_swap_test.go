@@ -69,20 +69,42 @@ func TestEnsureSubvolumeKeepsToTheCheckedFolder(t *testing.T) {
 	}
 }
 
+func mustOK(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestMountRemoteKeepsToTheCheckedFolder(t *testing.T) {
+	saved, savedRun := copyMount, runDir
+	t.Cleanup(func() { copyMount, runDir = saved, savedRun })
 	for _, protocol := range []string{"nfs", "smb"} {
 		for _, tc := range []struct{ swap, below string }{{"team", "far/away"}, {"team/far/away", ""}} {
 			t.Run(protocol+", "+tc.swap, func(t *testing.T) {
 				base := t.TempDir()
+				runDir = filepath.Join(t.TempDir(), "run")
 				swapped, victim := filepath.Join(base, tc.swap), filepath.Join(base, "victim")
 				layFiles(t, map[string]string{filepath.Join(victim, tc.below, "theirs"): ""})
 				before := contentOf(t, victim)
-				fakeTools(t, map[string]string{"mount": fmt.Sprintf(`for last; do :; done
-mv %q %q && ln -s %q %q || exit 9
-mkdir "$last/mounted"
-echo "mounted on $last" >&2
-exit 32
-`, swapped, swapped+".held", victim, swapped)})
+				dir := fakeTools(t, map[string]string{"mount": fmt.Sprintf(`for last; do :; done
+echo "$last" >> "@DIR@/at"
+[ ! -e "@DIR@/fail" ] || { echo "mount: $last: no" >&2; exit 32; }
+[ ! -e "@DIR@/idle" ] || exit 0
+mv %[1]q %[2]q && ln -s %[3]q %[1]q || exit 9
+echo "far $last nfs4 rw 0 0" >> "@DIR@/table"
+`, swapped, swapped+".held", victim), "umount": `: > "@DIR@/table"`})
+				savedTable := mountTable
+				mountTable = filepath.Join(dir, "table")
+				t.Cleanup(func() { mountTable = savedTable })
+				mustOK(t, os.WriteFile(mountTable, nil, 0o600))
+				var from, onto string
+				copyMount = func(f string, to *os.File) error {
+					from = f
+					var err error
+					onto, err = os.Readlink(fmt.Sprintf("/proc/self/fd/%d", to.Fd()))
+					return err
+				}
 				source := "server:/export"
 				if protocol == "smb" {
 					source = "//server/share"
@@ -90,16 +112,72 @@ exit 32
 				h := NewLinux()
 				h.ShareRoots = []string{base}
 				path := filepath.Join(base, "team/far/away")
-				err := h.MountRemote(context.Background(), domain.RemoteMount{ID: "m1", Name: "far", Protocol: protocol, Source: source, Mountpoint: path}, "")
-				if err == nil || !strings.Contains(err.Error(), "mounted on "+path) {
-					t.Errorf("want the path the user knows, got %v", err)
+				mount := func() error {
+					return h.MountRemote(context.Background(), domain.RemoteMount{ID: "m1", Name: "far", Protocol: protocol, Source: source, Mountpoint: path}, "")
+				}
+				for name, want := range map[string]string{"fail": "mount failed: mount: " + path + ": no", "idle": "mount failed: it reported no error, but nothing is mounted"} {
+					mustOK(t, os.WriteFile(filepath.Join(dir, name), nil, 0o600))
+					if err := mount(); err == nil || err.Error() != want {
+						t.Errorf("%v, want %q", err, want)
+					}
+					mustOK(t, os.Remove(filepath.Join(dir, name)))
+				}
+				if from != "" {
+					t.Errorf("a mount that failed was put on %s", onto)
+				}
+				if err := mount(); err != nil {
+					t.Error(err)
 				}
 				wantUntouched(t, victim, before)
-				if _, err := os.Stat(filepath.Join(swapped+".held", tc.below, "mounted")); err != nil {
-					t.Error(err)
+				if want := filepath.Join(swapped+".held", tc.below); onto != want {
+					t.Errorf("mounted on %s, want %s", onto, want)
+				}
+				tried := readLines(t, filepath.Join(dir, "at"))
+				if from != tried[len(tried)-1] {
+					t.Errorf("mount worked on %q, and %q was taken from there", tried, from)
+				}
+				for _, at := range tried {
+					if filepath.Dir(at) != runDir {
+						t.Errorf("mount was given %s", at)
+					}
+				}
+				if left := entries(t, runDir); len(left) != 0 {
+					t.Errorf("left behind: %q", left)
 				}
 			})
 		}
+	}
+}
+
+func TestMountRemoteDoesNotCoverAnotherShare(t *testing.T) {
+	base := t.TempDir()
+	dir := fakeTools(t, map[string]string{"mount": `touch "@DIR@/ran"`})
+	setMountTable(t, "nas:/y "+base+"/off nfs4 rw 0 0\n")
+	err := NewLinux().MountRemote(t.Context(), domain.RemoteMount{ID: "m1", Name: "far", Protocol: "nfs", Source: "server:/export", Mountpoint: base + "/off"}, "")
+	if err == nil || !strings.Contains(err.Error(), "is mounted on "+base+"/off already") || fileExists(filepath.Join(dir, "ran")) {
+		t.Error(err)
+	}
+}
+
+func TestUnmountRemoteKeepsToTheCheckedFolder(t *testing.T) {
+	base := t.TempDir()
+	team, victim := filepath.Join(base, "team"), filepath.Join(base, "victim")
+	layFiles(t, map[string]string{filepath.Join(team, "far/mine"): "", filepath.Join(victim, "far/theirs"): ""})
+	before := contentOf(t, victim)
+	fakeTools(t, map[string]string{"umount": fmt.Sprintf(`for last; do :; done
+mv %[1]q %[1]q.held && ln -s %[2]q %[1]q || exit 9
+rm "$last/mine" || exit 8
+echo "umount: $last: target is busy." >&2
+exit 32
+`, team, victim)})
+	setMountTable(t, "nas:/y "+team+"/far nfs4 rw 0 0\n")
+	err := NewLinux().UnmountRemote(t.Context(), team+"/far")
+	if want := "umount failed: umount: " + team + "/far: target is busy."; err == nil || err.Error() != want {
+		t.Errorf("%v, want %q", err, want)
+	}
+	wantUntouched(t, victim, before)
+	if left := entries(t, team+".held/far"); len(left) != 0 {
+		t.Errorf("umount did not find the folder: %q", left)
 	}
 }
 

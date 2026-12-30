@@ -134,6 +134,25 @@ func TestMountsAt(t *testing.T) {
 	}
 }
 
+// A share whose server went away answers nobody, so its folder is not looked
+// at. This one would be found to be a link.
+func TestMountedFolder(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	mustOK(t, err)
+	mustOK(t, os.Mkdir(dir+"/up", 0o755))
+	mustOK(t, os.Symlink(dir+"/up", dir+"/link"))
+	mustOK(t, os.Symlink("nowhere", dir+"/up/off"))
+	setMountTable(t, "nas:/y "+dir+"/up/off nfs4 rw 0 0\n")
+	for p, want := range map[string]string{"/up/off": "/up/off", "/link/off": "/up/off", "/link": "", "/up": "", "/up/none": ""} {
+		if want != "" {
+			want = dir + want
+		}
+		if got := MountedFolder(dir + p); got != want {
+			t.Errorf("%s: %q, want %q", p, got, want)
+		}
+	}
+}
+
 // umount takes a share off its folder at once, and then waits for the other
 // machine for as long as that is off.
 func TestUnmountRemoteFromAMachineThatIsOff(t *testing.T) {
