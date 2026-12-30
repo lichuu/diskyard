@@ -158,3 +158,57 @@ func TestRealBtrfsReplicationIntoAHeldFolder(t *testing.T) {
 		t.Errorf("the copy holds %q", got)
 	}
 }
+
+// A share's subvolume and its quota, made while the folder above it makes way
+// for a link to another folder of the same filesystem.
+func TestRealBtrfsEnsureSubvolumeInAHeldFolder(t *testing.T) {
+	fs := os.Getenv("DISKYARD_BTRFS_FS")
+	if fs == "" {
+		t.Fatal("DISKYARD_BTRFS_FS is not set")
+	}
+	ctx, base := context.Background(), filepath.Join(fs, "ensure")
+	path, victim := filepath.Join(base, "team/new"), filepath.Join(base, "victim")
+	mustOK(t, os.MkdirAll(victim, 0o755))
+	limit := func(dir string) string {
+		t.Helper()
+		out, stderr, code, err := runTool(ctx, "btrfs", []string{"qgroup", "show", "-r", "-f", "--raw", dir}, "")
+		if err != nil || code != 0 {
+			t.Fatalf("qgroup show %s: %s %v", dir, stderr, err)
+		}
+		return out
+	}
+	ensure := func(quota int) {
+		t.Helper()
+		if err := NewLinux().EnsureShareDataset(ctx, []string{base}, path, "btrfs", quota); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ensure(2)
+	if out := limit(path); !strings.Contains(out, "2147483648") {
+		t.Errorf("no limit of 2 GiB:\n%s", out)
+	}
+	ensure(0)
+	if out := limit(path); strings.Contains(out, "2147483648") {
+		t.Errorf("the limit is still there:\n%s", out)
+	}
+	mustOK(t, os.Mkdir(filepath.Join(base, "team/plain"), 0o755))
+	if err := NewLinux().EnsureShareDataset(ctx, []string{base}, filepath.Join(base, "team/plain"), "btrfs", 1); err == nil || !strings.Contains(err.Error(), "is not a Btrfs subvolume") {
+		t.Errorf("a plain folder: %v", err)
+	}
+
+	path = filepath.Join(base, "team/second")
+	real, team := findTool("btrfs"), filepath.Join(base, "team")
+	saved := toolDirs
+	defer func() { toolDirs = saved }()
+	fakeTools(t, map[string]string{"btrfs": `if [ "$1 $2" = "subvolume create" ]; then mv ` + team + ` ` + team + `.held; ln -s ` + victim + ` ` + team + `; fi
+exec ` + real + ` "$@"
+`})
+	ensure(3)
+	toolDirs = saved
+	if left := entries(t, victim); len(left) != 0 {
+		t.Errorf("made in the other folder: %q", left)
+	}
+	if out := limit(team + ".held/second"); !strings.Contains(out, "3221225472") {
+		t.Errorf("no limit of 3 GiB:\n%s", out)
+	}
+}

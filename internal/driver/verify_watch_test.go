@@ -55,7 +55,7 @@ ls)
 restore)
   mkdir -p "$4/srv"
   printf 'hello world\n' > "$4/srv/a[1]*.txt"
-  echo "$4" > "@DIR@/target"
+  (cd "$4" && pwd -P) > "@DIR@/target"
   ;;
 esac
 `
@@ -85,7 +85,7 @@ func TestVerifyResticBackupChecksAndTestRestoresSample(t *testing.T) {
 		t.Fatalf("unexpected restic calls: %q", args)
 	}
 	target := strings.TrimSpace(readLines(t, filepath.Join(dir, "target"))[0])
-	if args[2] != "restore latest --target "+target+" --verify --include /srv/a\\[1\\]\\*.txt" {
+	if args[2] != "restore latest --target /proc/self/fd/3/. --verify --include /srv/a\\[1\\]\\*.txt" {
 		t.Fatalf("restore must use --verify and a glob-escaped include: %q", args[2])
 	}
 	for _, line := range append(args, logBuf.String()) {

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"os"
 	"os/exec"
 	"regexp"
 	"strconv"
@@ -414,8 +415,10 @@ func (r *resticRepo) ls(ctx context.Context, args []string, visit func(snapshotE
 	return nil
 }
 
-func (r *resticRepo) Restore(ctx context.Context, snapshot, p, target string, verify bool, logOut io.Writer) error {
-	args := r.args("restore", snapshot, "--target", target)
+func (r *resticRepo) Restore(ctx context.Context, snapshot, p string, target *os.File, verify bool, logOut io.Writer) error {
+	// restic wants its target to be a folder and not a link, which
+	// /proc/self/fd/N alone is: it would try to remove it.
+	args := r.args("restore", snapshot, "--target", heldArg(0)+"/.")
 	if verify {
 		args = append(args, "--verify")
 	}
@@ -426,8 +429,12 @@ func (r *resticRepo) Restore(ctx context.Context, snapshot, p, target string, ve
 	cmd.Env = r.sess.env
 	var tail tailBuffer
 	out := &maskingWriter{w: io.MultiWriter(logOut, &tail), mask: r.sess.mask}
-	cmd.Stdout, cmd.Stderr = out, out
-	if err := cmd.Run(); err != nil {
+	names := &heldNamesWriter{w: out, names: strings.NewReplacer(heldArg(0)+"/.\n", target.Name()+"\n", heldArg(0), target.Name())}
+	cmd.ExtraFiles = []*os.File{target}
+	cmd.Stdout, cmd.Stderr = names, names
+	err := cmd.Run()
+	names.flush()
+	if err != nil {
 		if ctx.Err() != nil {
 			return fmt.Errorf("restic restore: %w", ctx.Err())
 		}

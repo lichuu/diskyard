@@ -71,11 +71,11 @@ func resolveZFSDatasetForPath(zfsListOut, targetPath string) (dataset string, ex
 	return cand, false, nil
 }
 
-func isBtrfsSubvolume(ctx context.Context, dir string) bool {
+func isBtrfsSubvolume(ctx context.Context, dir string, held ...*os.File) bool {
 	if findTool("btrfs") == "" {
 		return false
 	}
-	_, _, code, err := runTool(ctx, "btrfs", []string{"subvolume", "show", dir}, "")
+	_, _, code, err := runToolHeld(ctx, "btrfs", []string{"subvolume", "show", dir}, "", held...)
 	return err == nil && code == 0
 }
 
@@ -163,27 +163,51 @@ func (h *LinuxHost) EnsureShareDataset(ctx context.Context, roots []string, targ
 		if findTool("btrfs") == "" {
 			return errors.New("btrfs is not installed")
 		}
-		alreadySubvol := isBtrfsSubvolume(ctx, targetPath)
-		if !alreadySubvol {
-			if _, err := os.Lstat(targetPath); err == nil {
+		real, err := RealPath(targetPath)
+		if err != nil {
+			return err
+		}
+		if !insideRealRoots(roots, real) {
+			return fmt.Errorf("%s is outside allowed share roots", targetPath)
+		}
+		fd, err := walkDirNoFollow(filepath.Dir(real), unix.O_RDONLY, 0o755)
+		if err != nil {
+			return &os.PathError{Op: "mkdir", Path: filepath.Dir(targetPath), Err: err}
+		}
+		parent := os.NewFile(uintptr(fd), filepath.Dir(targetPath))
+		defer parent.Close()
+		name := filepath.Base(real)
+		subvol, err := holdSubdir(parent, name)
+		alreadySubvol := err == nil
+		switch {
+		case alreadySubvol:
+			defer subvol.Close()
+			if !isBtrfsSubvolume(ctx, heldArg(0), subvol) {
 				return fmt.Errorf("%s already exists and is not a Btrfs subvolume", targetPath)
 			}
-			if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
-				return err
-			}
-			if _, stderr, code, err := runTool(ctx, "btrfs", []string{"subvolume", "create", targetPath}, ""); err != nil || code != 0 {
+		case !errors.Is(err, os.ErrNotExist):
+			return fmt.Errorf("%s already exists and is not a Btrfs subvolume", targetPath)
+		default:
+			if _, stderr, code, err := runToolHeld(ctx, "btrfs", []string{"subvolume", "create", filepath.Join(heldArg(0), name)}, "", parent); err != nil || code != 0 {
 				return fmt.Errorf("btrfs subvolume create %s: %s", targetPath, toolFailure(stderr, code, err))
 			}
+			if quotaGB == 0 {
+				return nil
+			}
+			if subvol, err = holdSubdir(parent, name); err != nil {
+				return err
+			}
+			defer subvol.Close()
 		}
 		if quotaGB > 0 {
 			// Enable Btrfs quotas on the filesystem if not already enabled.
-			_, _, _, _ = runTool(ctx, "btrfs", []string{"quota", "enable", targetPath}, "")
+			_, _, _, _ = runToolHeld(ctx, "btrfs", []string{"quota", "enable", heldArg(0)}, "", subvol)
 			limit := fmt.Sprintf("%dG", quotaGB)
-			if _, stderr, code, err := runTool(ctx, "btrfs", []string{"qgroup", "limit", limit, targetPath}, ""); err != nil || code != 0 {
+			if _, stderr, code, err := runToolHeld(ctx, "btrfs", []string{"qgroup", "limit", limit, heldArg(0)}, "", subvol); err != nil || code != 0 {
 				return fmt.Errorf("btrfs qgroup limit %s %s: %s", limit, targetPath, toolFailure(stderr, code, err))
 			}
 		} else if alreadySubvol {
-			_, stderr, code, err := runTool(ctx, "btrfs", []string{"qgroup", "limit", "none", targetPath}, "")
+			_, stderr, code, err := runToolHeld(ctx, "btrfs", []string{"qgroup", "limit", "none", heldArg(0)}, "", subvol)
 			if err != nil || (code != 0 && !strings.Contains(strings.ToLower(stderr), "not enabled")) {
 				return fmt.Errorf("btrfs qgroup limit none %s: %s", targetPath, toolFailure(stderr, code, err))
 			}
