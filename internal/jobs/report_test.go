@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -246,6 +247,24 @@ func TestReportFailureAddress(t *testing.T) {
 		}
 		if got := <-target; got != want {
 			t.Errorf("a verify job reported %q to %s, want %s", path, got, want)
+		}
+	}
+}
+
+func TestReportAfterIdleConnectionClosed(t *testing.T) {
+	var seen sync.Map
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, reused := seen.LoadOrStore(r.RemoteAddr, true); reused {
+			// The idle connection closes just as the next POST arrives.
+			panic(http.ErrAbortHandler)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	r := jobReport{Type: reportHealthchecks, URL: srv.URL}
+	for range 2 {
+		if err := postReport(t.Context(), r, "", true, "ok", 0); err != nil {
+			t.Fatal(err)
 		}
 	}
 }

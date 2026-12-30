@@ -3,8 +3,10 @@ package alerts
 import (
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -243,6 +245,24 @@ func TestHeartbeatStateReasons(t *testing.T) {
 		e.health = healthSnapshot{at: now, critical: c.critical, warning: c.warning}
 		if ok, msg, ready := e.heartbeatState(domain.AlertRoute{Config: c.config}, now); ok != c.ok || msg != c.msg || !ready {
 			t.Errorf("%+v: got %v %q %v", c, ok, msg, ready)
+		}
+	}
+}
+
+func TestAlertAfterIdleConnectionClosed(t *testing.T) {
+	var seen sync.Map
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, reused := seen.LoadOrStore(r.RemoteAddr, true); reused {
+			// The idle connection closes just as the next POST arrives.
+			panic(http.ErrAbortHandler)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	e := NewEngine(nil, nil, nil)
+	for range 2 {
+		if err := e.SendTest(t.Context(), domain.AlertRoute{Kind: "webhook", Endpoint: srv.URL}); err != nil {
+			t.Fatal(err)
 		}
 	}
 }

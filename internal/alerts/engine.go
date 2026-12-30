@@ -75,11 +75,14 @@ type healthSnapshot struct {
 }
 
 func NewEngine(st *store.Store, host driver.Host, onEvent func(topic string)) *Engine {
+	// A POST lost when the peer closes an idle connection cannot safely be repeated.
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DisableKeepAlives = true
 	return &Engine{
 		store: st,
 		host:  host,
 		// Alert addresses and headers hold tokens: they go nowhere else.
-		client:  &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		client:  &http.Client{Transport: transport, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		onEvent: onEvent,
 		now:     func() time.Time { return time.Now().UTC() },
 		workers: map[string]*sync.Mutex{},
