@@ -140,14 +140,22 @@ func normLVM(l []domain.LVMSnapshotSource) []domain.LVMSnapshotSource {
 	return l
 }
 
-// cleanupContext is the context for the commands after and the cleanup: the
-// run's, or after a stop a fresh one with a short deadline, so a stop still
-// starts what was stopped and removes the snapshots.
+// cleanupContext is the context for the commands after and the cleanup. A stop
+// does not end it, before or during them: what was stopped must be started
+// again and the snapshots removed. They have cleanupBudget from the stop on.
 func cleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	if ctx.Err() != nil {
-		return context.WithTimeout(context.WithoutCancel(ctx), cleanupBudget)
+	cctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	unwatch := context.AfterFunc(ctx, func() {
+		select {
+		case <-time.After(cleanupBudget):
+			cancel()
+		case <-cctx.Done():
+		}
+	})
+	return cctx, func() {
+		unwatch()
+		cancel()
 	}
-	return context.WithCancel(ctx)
 }
 
 // runBackupSteps runs backup between the commands before and after and the
