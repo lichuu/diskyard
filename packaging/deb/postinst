@@ -5,10 +5,10 @@ if [ -L /var/lib/diskyard ]; then
     exit 1
 fi
 if ! getent group _diskyard >/dev/null; then
-    addgroup --system _diskyard
+    addgroup --system --force-badname _diskyard
 fi
 if ! getent passwd _diskyard >/dev/null; then
-    adduser --system --ingroup _diskyard --home /var/lib/diskyard --no-create-home --shell /usr/sbin/nologin _diskyard
+    adduser --system --force-badname --ingroup _diskyard --home /var/lib/diskyard --no-create-home --shell /usr/sbin/nologin _diskyard
 fi
 install -d -m 0700 -o _diskyard -g _diskyard /var/lib/diskyard
 if command -v systemctl >/dev/null 2>&1; then
