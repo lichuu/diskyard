@@ -689,7 +689,7 @@ func (h *LinuxHost) CreateSnapshot(ctx context.Context, shareName, sharePath, sn
 		if ds, err := zfsDatasetForPath(ctx, sharePath); err == nil && ds != "" {
 			_, stderr, code, err := runTool(ctx, "zfs", []string{"snapshot", ds + "@" + snapName}, "")
 			if err != nil || code != 0 {
-				return domain.Snapshot{}, fmt.Errorf("zfs snapshot: %s %v", strings.TrimSpace(stderr), err)
+				return domain.Snapshot{}, fmt.Errorf("zfs snapshot: %s", toolFailure(stderr, code, err))
 			}
 			return domain.Snapshot{Name: snapName, Share: shareName, Backend: "zfs", Dataset: ds, CreatedAt: time.Now().UTC().Format(time.RFC3339)}, nil
 		}
@@ -717,7 +717,7 @@ func (h *LinuxHost) DeleteSnapshot(ctx context.Context, _, sharePath, snapName s
 		if ds, err := zfsDatasetForPath(ctx, sharePath); err == nil && ds != "" {
 			_, stderr, code, err := runTool(ctx, "zfs", []string{"destroy", ds + "@" + snapName}, "")
 			if err != nil || code != 0 {
-				return fmt.Errorf("zfs destroy: %s %v", strings.TrimSpace(stderr), err)
+				return fmt.Errorf("zfs destroy: %s", toolFailure(stderr, code, err))
 			}
 			return nil
 		}
@@ -1168,7 +1168,7 @@ func replSnapshotsToRemove(names []string, stem, newest string, keepN int) []str
 func pruneReplSnapshots(ctx context.Context, sshHost, ds, stem, newest string, keepN int, snaps []zfsSnapshot, logOut io.Writer) {
 	for _, name := range replSnapshotsToRemove(zfsSnapshotNames(snaps), stem, newest, keepN) {
 		if _, stderr, code, err := zfsOn(ctx, sshHost, "destroy", ds+"@"+name); err != nil || code != 0 {
-			_, _ = fmt.Fprintf(logOut, "Could not remove old replication snapshot %s@%s: %s %v\n", ds, name, strings.TrimSpace(stderr), err)
+			_, _ = fmt.Fprintf(logOut, "Could not remove old replication snapshot %s@%s: %s\n", ds, name, toolFailure(stderr, code, err))
 			continue
 		}
 		_, _ = fmt.Fprintf(logOut, "Removed old replication snapshot %s@%s\n", ds, name)
@@ -1382,7 +1382,7 @@ func deleteTargetBtrfsSubvolume(ctx context.Context, target btrfsTarget, name st
 		err = destroySubvolume(target.held, name)
 	}
 	if err != nil || code != 0 {
-		_, _ = fmt.Fprintf(logOut, "Could not remove Btrfs replication snapshot %s on the copy: %s\n", full, strings.TrimSpace(fmt.Sprintf("%s %v", strings.TrimSpace(stderr), err)))
+		_, _ = fmt.Fprintf(logOut, "Could not remove Btrfs replication snapshot %s on the copy: %s\n", full, toolFailure(stderr, code, err))
 		return
 	}
 	_, _ = fmt.Fprintf(logOut, "Removed Btrfs replication snapshot %s on the copy\n", full)
@@ -1787,7 +1787,7 @@ func (h *LinuxHost) MountRemote(ctx context.Context, m domain.RemoteMount, passw
 	}
 	_, stderr, code, err := runTool(ctx, "mount", args, "")
 	if err != nil || code != 0 {
-		return fmt.Errorf("mount failed: %s %v", strings.TrimSpace(stderr), err)
+		return fmt.Errorf("mount failed: %s", toolFailure(stderr, code, err))
 	}
 	return nil
 }

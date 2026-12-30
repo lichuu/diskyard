@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"strconv"
-	"strings"
 	"time"
 
 	"diskyard/internal/domain"
@@ -86,7 +85,7 @@ func (h *LinuxHost) ImportUserHash(ctx context.Context, file, name string, uid i
 	}
 	_, stderr, code, err := runTool(ctx, "pdbedit", []string{"-i", "smbpasswd:" + f.Name()}, "")
 	if err != nil || code != 0 {
-		return false, fmt.Errorf("pdbedit -i %s: %s %v", name, strings.TrimSpace(stderr), err)
+		return false, fmt.Errorf("pdbedit -i %s: %s", name, toolFailure(stderr, code, err))
 	}
 	return true, nil
 }
