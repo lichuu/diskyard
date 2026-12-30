@@ -85,3 +85,18 @@ export function resolveConfirm(accepted: boolean): void {
   uiState.confirm = null;
   current.resolve(accepted);
 }
+
+// Keep a form and the values it submitted still until the request finishes.
+export function submitOnce(submit: (event: SubmitEvent) => Promise<void>) {
+  return async (event: SubmitEvent) => {
+    event.preventDefault();
+    const form = event.currentTarget as HTMLFormElement;
+    if (form.inert) return;
+    form.inert = true;
+    try {
+      await submit(event);
+    } finally {
+      form.inert = false;
+    }
+  };
+}

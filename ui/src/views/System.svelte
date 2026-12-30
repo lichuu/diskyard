@@ -1,7 +1,7 @@
 <script lang="ts">
   import DocsLink from '../components/DocsLink.svelte';
   import { untrack } from 'svelte';
-  import { api, apiErr } from '../lib/client';
+  import { api, apiErr, requestError } from '../lib/client';
   import {
     buildOIDCConfig,
     countOIDCRules,
@@ -19,7 +19,7 @@
     savePushSubscription,
     sendTestPush,
   } from '../lib/recovery';
-  import { confirmAction, toast, uiState } from '../lib/ui.svelte';
+  import { confirmAction, submitOnce, toast, uiState } from '../lib/ui.svelte';
   import { alertHref, revealOf } from '../lib/attention';
   import { agoWords } from '../lib/people';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
@@ -255,10 +255,10 @@
   async function load(silent = false) {
     if (!silent) err = '';
     const [cRes, alRes, kRes, aRes] = await Promise.all([
-      api.GET('/api/v1/config'),
-      api.GET('/api/v1/alerts'),
-      admin ? api.GET('/api/v1/keys') : null,
-      api.GET('/api/v1/audit', { params: { query: { limit: 100 } } }),
+      api.GET('/api/v1/config').catch(requestError),
+      api.GET('/api/v1/alerts').catch(requestError),
+      admin ? api.GET('/api/v1/keys').catch(requestError) : null,
+      api.GET('/api/v1/audit', { params: { query: { limit: 100 } } }).catch(requestError),
     ]);
     if (cRes.data && (!silent || !configDirty)) {
       hydrateConfig(cRes.data);
@@ -296,7 +296,7 @@
         },
         oidcClientSecret: oidcSecret || undefined,
       },
-    });
+    }).catch(requestError);
     if (res.error) {
       err = apiErr(res.error);
       toast.err(err);
@@ -426,7 +426,7 @@
         },
         secret: arSecret || undefined,
       },
-    });
+    }).catch(requestError);
     if (res.error) {
       err = apiErr(res.error);
       toast.err(err);
@@ -483,7 +483,7 @@
 
   async function testAlertRoute(id: string) {
     err = '';
-    const res = await api.POST('/api/v1/alerts/routes/{id}/test', { params: { path: { id } } });
+    const res = await api.POST('/api/v1/alerts/routes/{id}/test', { params: { path: { id } } }).catch(requestError);
     if (res.error) {
       err = apiErr(res.error);
       toast.err(err);
@@ -501,7 +501,7 @@
       danger: true,
     });
     if (!ok) return;
-    const res = await api.DELETE('/api/v1/alerts/routes/{id}', { params: { path: { id: r.id } } });
+    const res = await api.DELETE('/api/v1/alerts/routes/{id}', { params: { path: { id: r.id } } }).catch(requestError);
     if (res.error) {
       err = apiErr(res.error);
       toast.err(err);
@@ -517,7 +517,7 @@
     mintedToken = '';
     const name = newKeyName.trim();
     const scopes = newKeyScope === 'admin' ? ['admin'] : ['read'];
-    const res = await api.POST('/api/v1/keys', { body: { name, scopes } });
+    const res = await api.POST('/api/v1/keys', { body: { name, scopes } }).catch(requestError);
     if (res.error) {
       err = apiErr(res.error);
       toast.err(err);
@@ -540,7 +540,7 @@
       danger: true,
     });
     if (!ok) return;
-    const res = await api.DELETE('/api/v1/keys/{id}', { params: { path: { id: k.id } } });
+    const res = await api.DELETE('/api/v1/keys/{id}', { params: { path: { id: k.id } } }).catch(requestError);
     if (res.error) {
       err = apiErr(res.error);
       toast.err(err);
@@ -611,7 +611,7 @@
   <div class="stack">
     <form
       class="card stack"
-      onsubmit={saveConfig}
+      onsubmit={submitOnce(saveConfig)}
       oninput={() => { configDirty = true; }}
       onchange={() => { configDirty = true; }}
     >
@@ -723,7 +723,7 @@
     </div>
 
     {#if routeForm !== null}
-      <form class="card stack panel" onsubmit={saveAlertRoute} {@attach trackDirty({ id: 'alert-route', label: 'the alert destination' })}>
+      <form class="card stack panel" onsubmit={submitOnce(saveAlertRoute)} {@attach trackDirty({ id: 'alert-route', label: 'the alert destination' })}>
         <div class="card-top">
           <h2>{editingRoute ? `Edit ${editingRoute.name}` : 'New destination'}</h2>
           <button class="btn sm" type="button" onclick={closeRouteForm}>Cancel</button>
@@ -850,7 +850,7 @@
     {/if}
 
     {#if keyForm}
-      <form class="card stack panel" onsubmit={createKey} {@attach trackDirty({ id: 'api-key', label: 'the new API key' })}>
+      <form class="card stack panel" onsubmit={submitOnce(createKey)} {@attach trackDirty({ id: 'api-key', label: 'the new API key' })}>
         <div class="card-top">
           <h2>New API key</h2>
           <button class="btn sm" type="button" onclick={closeKeyForm}>Cancel</button>
