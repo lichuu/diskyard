@@ -65,8 +65,8 @@ case "$1 $2" in
 "receive "*)
   read -r snap who
   [ -z %q ] || mkdir %q/"$snap"
-  mkdir -p "$2/$snap" && echo "$who" > "$2/$snap/who"
-  echo "At snapshot $2/$snap" >&2
+  mkdir -p "$3/$snap" && echo "$who" > "$3/$snap/who"
+  echo "At snapshot $3/$snap" >&2
   [ -z %q ]; exit ;;
 esac
 exit 1

@@ -1263,8 +1263,11 @@ func buildBtrfsSendArgs(snapDir, parentSnap, snapName string) []string {
 }
 
 // buildBtrfsReceiveCommand constructs the binary and arguments for receiving a
-// Btrfs stream locally (`btrfs receive <targetDir>`) or over SSH
-// (`ssh -o BatchMode=yes -- <sshHost> btrfs receive <targetDir>`).
+// Btrfs stream locally (`btrfs receive --chroot <targetDir>`) or over SSH
+// (`ssh -o BatchMode=yes -- <sshHost> btrfs receive <targetDir>`). Receive
+// works by full path for as long as the stream takes. With --chroot these
+// paths start at the target, so a link that takes the place of a folder above
+// it leads nowhere else.
 func buildBtrfsReceiveCommand(btrfsBin, sshBin, targetDir, sshHost string) (string, []string, error) {
 	if sshHost != "" {
 		if sshBin == "" {
@@ -1275,7 +1278,7 @@ func buildBtrfsReceiveCommand(btrfsBin, sshBin, targetDir, sshHost string) (stri
 	if btrfsBin == "" {
 		return "", nil, errors.New("btrfs is not installed")
 	}
-	return btrfsBin, []string{"receive", targetDir}, nil
+	return btrfsBin, []string{"receive", "--chroot", targetDir}, nil
 }
 
 // listLocalBtrfsSnapshots lists snapshot directories in dir ordered oldest-first.

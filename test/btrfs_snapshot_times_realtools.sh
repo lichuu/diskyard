@@ -2,8 +2,9 @@
 # Real Btrfs snapshots, several of them made in the same second: the creation
 # times and order read from the kernel must be those of `btrfs subvolume
 # show`, for the share itself and for the same share through mergerfs, where
-# the kernel call does not reach Btrfs. See
-# internal/driver/btrfs_time_realtools_test.go.
+# the kernel call does not reach Btrfs. Then snapshots and replications in
+# folders that a share user swaps for links. See
+# internal/driver/btrfs_time_realtools_test.go and held_realtools_test.go.
 #
 # Run it in the shared test VM (the test binary is built on the workstation
 # and copied in with the directory):
@@ -56,4 +57,5 @@ mergerfs "$fs" "$pool"
 
 DISKYARD_BTRFS_SNAPS="$fs/photos" DISKYARD_BTRFS_SNAPS_POOL="$pool/photos" \
 	"$BIN" -test.run '^TestRealBtrfsSnapshotTimes$' -test.v -test.timeout 5m
-echo "OK: the kernel and btrfs agree on every creation time and on the order."
+DISKYARD_BTRFS_FS="$fs" "$BIN" -test.run '^TestRealBtrfsReplicationIntoAHeldFolder$' -test.v -test.timeout 5m
+echo "OK: the kernel and btrfs agree on every creation time and on the order, and replication keeps to the folders it opened."
