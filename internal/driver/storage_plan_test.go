@@ -924,3 +924,34 @@ func TestDirOfAnUnsafeBranchHasItsSize(t *testing.T) {
 		t.Errorf("%+v", d)
 	}
 }
+
+// Failing a working disk of an array that has nothing left to lose stops the
+// array for good.
+func TestReplaceMDKeepsTheLastCopy(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		level           string
+		disks, degraded int
+		state           string
+		refused         bool
+	}{
+		{"raid1", 2, 0, "in_sync", false},
+		{"raid1", 2, 1, "in_sync", true},
+		{"raid1", 3, 1, "in_sync,write_mostly", false},
+		{"raid1", 3, 2, "in_sync,write_mostly", true},
+		{"raid5", 3, 0, "in_sync", false},
+		{"raid5", 3, 1, "in_sync", true},
+		{"raid5", 3, 1, "spare", false}, // the disk that is being rebuilt
+		{"raid5", 3, 1, "faulty", false},
+		{"raid6", 5, 1, "in_sync", false},
+		{"raid6", 5, 2, "in_sync", true},
+		{"raid10", 4, 1, "in_sync", false},
+	} {
+		env := newFakeEnv()
+		env.md["md0"] = mdArrayInfo{Dev: "/dev/md0", Level: c.level, RaidDisks: c.disks, Degraded: c.degraded, Members: []mdMember{{Dev: "/dev/sdq", State: c.state}, {Dev: "/dev/sdr", State: "in_sync"}}}
+		_, err := buildStoragePlan(env, domain.StorageOpRequest{Action: "replace_disk", Kind: "mdadm", Pool: "md0", TargetMember: "/dev/sdq", Devices: []string{"/dev/sdd"}}, &planIDs{})
+		if refused := err != nil && strings.Contains(err.Error(), "would lose its data without /dev/sdq"); refused != c.refused || (err != nil && !refused) {
+			t.Errorf("%+v: %v", c, err)
+		}
+	}
+}

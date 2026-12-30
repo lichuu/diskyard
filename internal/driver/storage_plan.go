@@ -52,6 +52,20 @@ type mdArrayInfo struct {
 	Members       []mdMember
 }
 
+// copiesToSpare is how many members the whole array can lose. Not known for
+// raid10, where it depends on which ones; there the kernel keeps the last.
+func (a mdArrayInfo) copiesToSpare() (n int, known bool) {
+	switch a.Level {
+	case "raid1":
+		return a.RaidDisks - 1, true
+	case "raid4", "raid5":
+		return 1, true
+	case "raid6":
+		return 2, true
+	}
+	return 0, false
+}
+
 type btrfsInfo struct {
 	UUID       string
 	Devices    []string // present devices
@@ -1557,6 +1571,11 @@ func (b *planBuilder) replaceMD() error {
 	}
 	if member == nil && arr.Degraded == 0 {
 		return fmt.Errorf("%s is not a member of %s", r.TargetMember, r.Pool)
+	}
+	// Marking a disk failed takes effect at once, and mdadm before 4.3 does
+	// it even when the array stops for good.
+	if spare, known := arr.copiesToSpare(); known && member != nil && strings.Contains(member.State, "in_sync") && arr.Degraded >= spare {
+		return fmt.Errorf("array %s has a disk missing or still rebuilding and would lose its data without %s: wait until the rebuild is done, or first add a disk for the missing one", r.Pool, r.TargetMember)
 	}
 	b.plan.Summary = fmt.Sprintf("Replace %s in array %s with %s", r.TargetMember, r.Pool, d.stablePath())
 	b.warn("Replacement disk %s will be overwritten with rebuilt data.", d.Path)

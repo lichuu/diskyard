@@ -495,7 +495,11 @@ func runStorageStep(ctx context.Context, step domain.StorageStep, logOut io.Writ
 			}
 		}
 		_, _ = fmt.Fprintf(logOut, "→ %s\n  $ %s %s\n", step.Description, step.Program, strings.Join(step.Args, " "))
-		out, stderr, code, err := runLongTool(ctx, step.Program, step.Args, logOut)
+		run := runLongTool
+		if isMDRemove(step) {
+			run = removeMDMember
+		}
+		out, stderr, code, err := run(ctx, step.Program, step.Args, logOut)
 		if ctx.Err() == nil && err == nil && isBtrfsBalance(step) {
 			if berr := btrfsBalanceOutcome(stderr, code); berr != nil {
 				return berr
@@ -540,6 +544,31 @@ func runStorageStep(ctx context.Context, step domain.StorageStep, logOut io.Writ
 		return storageResult(ctx, step, logOut)
 	}
 	return fmt.Errorf("unknown storage step %q", step.Op)
+}
+
+// mdReleaseWait bounds how long a disk that was just marked failed may stay
+// in use by its array.
+var mdReleaseWait = 10 * time.Second
+
+func isMDRemove(step domain.StorageStep) bool {
+	return step.Program == "mdadm" && len(step.Args) == 3 && step.Args[1] == "--remove"
+}
+
+// removeMDMember takes a failed disk out of its array. When a check or a
+// rebuild was running, md needs a moment to end it, and refuses until then.
+// mdadm itself waits 50 ms. The log gets the last answer only.
+func removeMDMember(ctx context.Context, tool string, args []string, logOut io.Writer) (string, string, int, error) {
+	for end := time.Now().Add(mdReleaseWait); ; {
+		out, stderr, code, err := runLongTool(ctx, tool, args, nil)
+		if err != nil || code == 0 || !strings.Contains(stderr, "Device or resource busy") || !time.Now().Before(end) {
+			_, _ = io.WriteString(logOut, out+stderr)
+			return out, stderr, code, err
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
 }
 
 func isBtrfsBalance(step domain.StorageStep) bool {
