@@ -119,6 +119,10 @@ func findTool(name string) string {
 	return ""
 }
 
+// toolPipeGrace is how long the output of a tool that has ended is read when
+// something it started still holds it open.
+var toolPipeGrace = 5 * time.Second
+
 func runTool(ctx context.Context, tool string, args []string, stdin string) (string, string, int, error) {
 	return runToolHeld(ctx, tool, args, stdin)
 }
@@ -138,13 +142,18 @@ func runToolHeld(ctx context.Context, tool string, args []string, stdin string, 
 		cmd.Stdin = strings.NewReader(stdin)
 	}
 	cmd.ExtraFiles = held
+	// What the tool started can keep its output open after it has ended.
+	cmd.WaitDelay = toolPipeGrace
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	err := cmd.Run()
 	code := 0
 	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
+	switch {
+	case errors.As(err, &exitErr):
 		code = exitErr.ExitCode()
+		err = nil
+	case errors.Is(err, exec.ErrWaitDelay): // the tool itself did its work
 		err = nil
 	}
 	names := heldNames(held)

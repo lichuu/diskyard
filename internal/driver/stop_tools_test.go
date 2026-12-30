@@ -153,3 +153,15 @@ func TestToolFailureTexts(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+func TestToolDoesNotWaitForAnInheritedOutputPipe(t *testing.T) {
+	fakeTool(t, "zfs", "echo answer; sleep 10 &")
+	grace := toolPipeGrace
+	toolPipeGrace = 500 * time.Millisecond
+	defer func() { toolPipeGrace = grace }()
+	start := time.Now()
+	out, _, code, err := runToolHeld(context.Background(), "zfs", nil, "")
+	if out != "answer\n" || code != 0 || err != nil || time.Since(start) > 8*time.Second {
+		t.Fatalf("got %q, code %d after %s: %v", out, code, time.Since(start), err)
+	}
+}
