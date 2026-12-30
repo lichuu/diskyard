@@ -328,7 +328,7 @@ func TestFailedRestoreCleansUpInTheCheckedFolder(t *testing.T) {
 	}
 	layFiles(t, files)
 	var theirs string
-	inTime := swapDuring("copyFileBetweenRoots", func() {
+	swapped := swapDuring("copyFileBetweenRoots", func() {
 		made, _ := filepath.Glob(filepath.Join(dest, "diskyard-snap-restore-*"))
 		if len(made) != 1 {
 			t.Errorf("restore folders: %q", made)
@@ -343,7 +343,9 @@ func TestFailedRestoreCleansUpInTheCheckedFolder(t *testing.T) {
 		}
 	})
 	_, err := NewLinux().RestoreSnapshotFile(context.Background(), []string{filepath.Join(base, "srv")}, share, "s1", "docs", dest)
-	if !inTime() || err == nil {
+	swapped()
+	// z-last went after the swap, so a restore that missed it was still busy.
+	if err == nil || !strings.Contains(err.Error(), "z-last") {
 		t.Fatalf("the folder was not swapped in time (restore: %v)", err)
 	}
 	if _, err := os.Stat(theirs); err != nil {
