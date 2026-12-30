@@ -100,6 +100,30 @@ test('a slow account list cannot bring a removed account back', async ({ page })
   await expect(page.getByText('gone', { exact: true })).toHaveCount(0);
 });
 
+test('a password set late leaves the other account’s form open', async ({ page }) => {
+  const account = (name) => ({ name, role: 'viewer', createdAt: '2026-01-01T00:00:00Z' });
+  await page.route('**/api/v1/accounts', (route) => route.fulfill({ json: { accounts: ['admin', 'ann', 'ben'].map(account) } }));
+  await page.goto('/#/system/access');
+  const open = async (name) => {
+    await page.getByRole('button', { name: `Actions for ${name}`, exact: true }).click();
+    await page.getByRole('menuitem', { name: /password/i }).click();
+    return page.getByRole('form', { name: `Set a password for ${name}` });
+  };
+  const ann = await open('ann');
+  await ann.locator('input[type="password"]').first().fill('long-password-1');
+  await ann.locator('input[type="password"]').last().fill('long-password-1');
+  const held = await holdResponse(page, '**/accounts/ann/password', {});
+  await ann.getByRole('button', { name: 'Save password' }).click();
+  await page.getByRole('button', { name: 'Set password', exact: true }).click();
+  await held.started;
+  const ben = await open('ben');
+  await discard(page);
+  const field = ben.locator('input[type="password"]').first();
+  await field.fill('typed-meanwhile');
+  await held.finish();
+  await expect(field).toHaveValue('typed-meanwhile');
+});
+
 for (const link of [false, true]) {
   test(`${link ? 'an email' : 'a password'} saved late leaves the other user’s form open`, async ({ page }) => {
     await page.goto('/#/shares/users');

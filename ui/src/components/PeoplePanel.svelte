@@ -230,11 +230,11 @@
     }).catch(requestError);
     busy = null;
     if (res.error) {
-      resetErr = apiErr(res.error);
-      toast.err(resetErr);
+      if (resetTarget === account.name) resetErr = apiErr(res.error);
+      toast.err(apiErr(res.error));
       return;
     }
-    void closeReset(true);
+    if (resetTarget === account.name) void closeReset(true);
     toast.ok(`New password set for "${account.name}".`);
     await onChanged?.();
   }
