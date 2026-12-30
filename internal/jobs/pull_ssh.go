@@ -789,45 +789,11 @@ func execPullTool(ctx context.Context, binary string, args []string) ([]byte, []
 	cmd.Env = env
 
 	// The remote server decides how much is printed.
-	var stdout, stderr headTailBuffer
+	var stdout, stderr driver.HeadTailBuffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	err := cmd.Run()
 	return stdout.Bytes(), stderr.Bytes(), err
-}
-
-// headTailPart is how much a headTailBuffer keeps of each end.
-const headTailPart = 512 << 10
-
-// headTailBuffer keeps the start and the end of a command's output: rsync's
-// totals come last.
-type headTailBuffer struct {
-	head, tail []byte
-	dropped    int
-}
-
-func (b *headTailBuffer) Write(p []byte) (int, error) {
-	n := len(p)
-	if room := headTailPart - len(b.head); room > 0 {
-		k := min(room, len(p))
-		b.head = append(b.head, p[:k]...)
-		p = p[k:]
-	}
-	b.tail = append(b.tail, p...)
-	if len(b.tail) > 2*headTailPart {
-		cut := len(b.tail) - headTailPart
-		b.dropped += cut
-		b.tail = append(b.tail[:0], b.tail[cut:]...)
-	}
-	return n, nil
-}
-
-func (b *headTailBuffer) Bytes() []byte {
-	out := bytes.Clone(b.head)
-	if b.dropped > 0 {
-		out = fmt.Appendf(out, "\n[%d bytes left out]\n", b.dropped)
-	}
-	return append(out, b.tail...)
 }
 
 func writeSanitizedLog(w io.Writer, data []byte, keyFile string) {

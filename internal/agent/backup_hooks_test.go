@@ -2,6 +2,7 @@ package agent_test
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,11 +13,11 @@ import (
 	"diskyard/internal/driver"
 )
 
-func startAgent(t *testing.T, mock *driver.MockHost, policyPath string, policy agent.Policy) *agent.Client {
+func startAgent(t *testing.T, host driver.Host, policyPath string, policy agent.Policy) *agent.Client {
 	t.Helper()
 	sock := filepath.Join(t.TempDir(), "agent.sock")
 	ctx, cancel := context.WithCancel(context.Background())
-	srv := &agent.Server{Host: mock, AllowedUIDs: map[uint32]bool{uint32(os.Getuid()): true}, Policy: policy, PolicyPath: policyPath}
+	srv := &agent.Server{Host: host, AllowedUIDs: map[uint32]bool{uint32(os.Getuid()): true}, Policy: policy, PolicyPath: policyPath}
 	done := make(chan struct{})
 	go func() { _ = srv.Serve(ctx, sock, -1); close(done) }()
 	t.Cleanup(func() { cancel(); <-done })
@@ -85,5 +86,31 @@ func TestAgentRunsBackupHooksAndLVMSnapshotsOnlyWhenItsPolicyAllows(t *testing.T
 	}
 	if err := cli.ReleaseLVMSnapshots(ctx, "j1", srcs, nil); err != nil {
 		t.Fatalf("cleanup must work whatever the policy: %v", err)
+	}
+}
+
+// loudHost runs a command that prints more than anybody wants to keep.
+type loudHost struct{ *driver.MockHost }
+
+func (loudHost) RunBackupHooks(_ context.Context, _ domain.BackupHooksRequest, logOut io.Writer) error {
+	_, _ = io.WriteString(logOut, "first line\n")
+	line := strings.Repeat("x", 1023) + "\n"
+	for range 16 << 10 {
+		if _, err := io.WriteString(logOut, line); err != nil {
+			return err
+		}
+	}
+	_, err := io.WriteString(logOut, "last line\n")
+	return err
+}
+
+func TestAgentKeepsTheEndsOfWhatABackupCommandPrints(t *testing.T) {
+	cli := startAgent(t, loudHost{driver.NewMock()}, "", agent.Policy{AllowBackupHooks: true})
+	var log strings.Builder
+	if err := cli.RunBackupHooks(t.Context(), domain.BackupHooksRequest{JobID: "j1", Commands: [][]string{{"/usr/bin/true"}}}, &log); err != nil {
+		t.Fatal(err)
+	}
+	if s := log.String(); len(s) > 2<<20 || !strings.HasPrefix(s, "first line\n") || !strings.HasSuffix(s, "last line\n") || !strings.Contains(s, "bytes left out]") {
+		t.Fatalf("kept %d of 16 MiB", len(s))
 	}
 }

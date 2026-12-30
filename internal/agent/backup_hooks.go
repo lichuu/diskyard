@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 
 	"diskyard/internal/domain"
+	"diskyard/internal/driver"
 )
 
 // Commands before and after a backup, and LVM snapshot sources. Both run as
@@ -76,9 +77,9 @@ func (s *Server) handleRunBackupHooks(w http.ResponseWriter, r *http.Request) {
 		writeStep(w, "", nil, fmt.Errorf("commands before and after a backup are turned off on this server; root can allow them with \"allowBackupHooks\": true in %s", s.policyFile()))
 		return
 	}
-	var buf bytes.Buffer
+	var buf driver.HeadTailBuffer
 	err := s.Host.RunBackupHooks(r.Context(), req, &buf)
-	writeStep(w, buf.String(), nil, err)
+	writeStep(w, string(buf.Bytes()), nil, err)
 }
 
 func (s *Server) handleMountLVMSnapshots(w http.ResponseWriter, r *http.Request) {

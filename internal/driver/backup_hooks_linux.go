@@ -272,14 +272,14 @@ func (h *LinuxHost) ReleaseLVMSnapshots(ctx context.Context, jobID string, srcs 
 			}
 		}
 		qctx, cancel := context.WithTimeout(ctx, lvmTimeout)
-		tags, _, code, err := runLongTool(qctx, "lvs", []string{"--noheadings", "-o", "lv_tags", "--", snap}, nil)
+		tags, stderr, code, err := runLongTool(qctx, "lvs", []string{"--noheadings", "-o", "lv_tags", "--", snap}, nil)
 		cancel()
-		if err != nil {
-			errs = append(errs, err)
-			continue
+		if err == nil && code != 0 && lvmVolumeMissing(stderr, vg, snap) {
+			continue // nothing to remove
 		}
-		if code != 0 {
-			continue // no such volume: nothing to remove
+		if err != nil || code != 0 {
+			errs = append(errs, fmt.Errorf("can't tell whether the snapshot %s is still there: lvs: %s", snap, toolFailure(stderr, code, err)))
+			continue
 		}
 		if !hasLVMTag(tags, domain.LVMSnapshotTag) {
 			errs = append(errs, fmt.Errorf("LVM volume %s exists but Diskyard did not create it (it has no %s tag); rename or remove it, Diskyard left it alone", snap, domain.LVMSnapshotTag))
@@ -290,6 +290,12 @@ func (h *LinuxHost) ReleaseLVMSnapshots(ctx context.Context, jobID string, srcs 
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// lvmVolumeMissing says whether lvs failed because there is no such volume. Its
+// exit status is the same when it could not look, as without a lock.
+func lvmVolumeMissing(stderr, vg, volume string) bool {
+	return strings.Contains(stderr, `Failed to find logical volume "`+volume+`"`) || strings.Contains(stderr, `Volume group "`+vg+`" not found`)
 }
 
 func hasLVMTag(out, tag string) bool {

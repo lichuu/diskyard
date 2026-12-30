@@ -3,6 +3,7 @@ package driver
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -172,5 +173,41 @@ func TestReleaseLeavesAForeignMountAlone(t *testing.T) {
 	err := NewLinux().ReleaseLVMSnapshots(context.Background(), "j", []domain.LVMSnapshotSource{src}, nil)
 	if err == nil || !strings.Contains(err.Error(), "/dev/sdb1 is mounted on /mnt/snap, not the snapshot of vg0/data") {
 		t.Fatalf("expected the foreign mount to be reported, got %v", err)
+	}
+}
+
+// Only a volume that is not there needs no removing: lvs has the same exit
+// status when it could not look.
+func TestReleaseReportsASnapshotItCannotSee(t *testing.T) {
+	dir := t.TempDir()
+	mi, calls := filepath.Join(dir, "mountinfo"), filepath.Join(dir, "calls")
+	oldInfo, oldTools := lvmMountinfoPath, toolDirs
+	lvmMountinfoPath, toolDirs = mi, []string{dir}
+	t.Cleanup(func() { lvmMountinfoPath, toolDirs = oldInfo, oldTools })
+	src := domain.LVMSnapshotSource{Volume: "vg0/data", Mount: "/mnt/snap"}
+	snap := "vg0/" + domain.LVMSnapshotName("j", "data")
+	if err := errors.Join(os.WriteFile(mi, nil, 0o644),
+		os.WriteFile(filepath.Join(dir, "lvremove"), []byte("#!/bin/sh\necho \"$*\" >>"+calls+"\n"), 0o755)); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, lvs, err, removed string }{
+		{"there", "echo '  " + domain.LVMSnapshotTag + "'", "", "-fy -- " + snap + "\n"},
+		{"gone", `echo '  Failed to find logical volume "` + snap + `"' >&2; exit 5`, "", ""},
+		{"its group is gone", `echo '  Volume group "vg0" not found' >&2; exit 5`, "", ""},
+		{"another volume is not found", `echo '  Failed to find logical volume "vg0/data"' >&2; exit 5`, "can't tell whether the snapshot " + snap + " is still there", ""},
+		{"no lock", "echo \"  Can't get lock for vg0\" >&2; exit 5", "Can't get lock for vg0", ""},
+		{"no message", "exit 5", "exit status 5", ""},
+		{"killed", "kill -9 $$", "is still there", ""},
+	} {
+		if err := errors.Join(os.WriteFile(filepath.Join(dir, "lvs"), []byte("#!/bin/sh\n"+tc.lvs+"\n"), 0o755), os.WriteFile(calls, nil, 0o644)); err != nil {
+			t.Fatal(err)
+		}
+		err := NewLinux().ReleaseLVMSnapshots(t.Context(), "j", []domain.LVMSnapshotSource{src}, nil)
+		if (err != nil || tc.err != "") && (err == nil || tc.err == "" || !strings.Contains(err.Error(), tc.err)) {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+		if got, _ := os.ReadFile(calls); string(got) != tc.removed {
+			t.Errorf("%s: lvremove ran with %q", tc.name, got)
+		}
 	}
 }
