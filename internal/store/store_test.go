@@ -1,11 +1,16 @@
 package store_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"diskyard/internal/domain"
@@ -167,5 +172,61 @@ func TestAuditEntryIsKeptWhenTheRequestIsCancelled(t *testing.T) {
 	}
 	if len(entries) != 1 || entries[0].Target != "docs" {
 		t.Fatalf("audit log: %+v", entries)
+	}
+}
+
+func TestAuditEntryIsKeptWhileTheDatabaseIsHeld(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		st, err := store.Open(filepath.Join(dir, "a.db"), filepath.Join(dir, "a.key"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+		appended := make(chan error, 1)
+		if err := st.WithJobWrite(t.Context(), func(*store.JobWrite) error {
+			go func() {
+				appended <- st.AppendAudit(t.Context(), domain.AuditEntry{Actor: "admin", Action: "share.delete", Target: "docs", Outcome: "ok"})
+			}()
+			time.Sleep(time.Hour) // on the test's own clock
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-appended; err != nil {
+			t.Errorf("append: %v", err)
+		}
+		entries, err := st.ListAudit(t.Context(), 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 1 || entries[0].Target != "docs" {
+			t.Fatalf("audit log: %+v", entries)
+		}
+	})
+}
+
+func TestLostAuditEntryIsLoggedWithoutItsDetail(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "a.db"), filepath.Join(dir, "a.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	err = st.AppendAudit(context.Background(), domain.AuditEntry{Actor: "eve\nforged line", Action: "auth.login", Outcome: "denied", Detail: "SECRETKEY"})
+	if err == nil {
+		t.Fatal("a closed store took the entry")
+	}
+	got := logged.String()
+	for _, want := range []string{`"auth.login"`, `"eve\nforged line"`, err.Error()} {
+		if !strings.Contains(got, want) {
+			t.Errorf("log lacks %s: %q", want, got)
+		}
+	}
+	if strings.Count(got, "\n") != 1 || strings.Contains(got, "SECRETKEY") {
+		t.Errorf("log: %q", got)
 	}
 }

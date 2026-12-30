@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -977,18 +978,21 @@ func (s *Store) GetJobRunLog(ctx context.Context, runID string) (string, error) 
 // --- Audit Log ---
 
 // AppendAudit records what was done. The entry is kept when the request it
-// belongs to is cancelled: a client that hangs up must not go unrecorded.
+// belongs to is cancelled: a client that hangs up must not go unrecorded. It
+// waits as long as another transaction holds the database. Callers drop the
+// error, so a lost entry is logged, without its detail: that may be sensitive.
 func (s *Store) AppendAudit(ctx context.Context, e domain.AuditEntry) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-	defer cancel()
 	ts := e.Timestamp
 	if ts == "" {
 		ts = nowUTC()
 	}
-	_, err := s.db.ExecContext(ctx,
+	_, err := s.db.ExecContext(context.WithoutCancel(ctx),
 		`INSERT INTO audit_log(timestamp, actor, role, action, target, outcome, detail) VALUES(?, ?, ?, ?, ?, ?, ?)`,
 		ts, e.Actor, e.Role, e.Action, e.Target, e.Outcome, e.Detail,
 	)
+	if err != nil {
+		log.Printf("audit entry lost: action %q, actor %q: %q", e.Action, e.Actor, err)
+	}
 	return err
 }
 
