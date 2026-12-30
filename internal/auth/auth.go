@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -892,6 +893,26 @@ func oidcActor(c domain.OIDCClaims) string {
 	return "sub:" + c.Subject
 }
 
+// exchangeError is why the provider gave no token. It is shown to whoever signs
+// in and stands in the audit log, so it has neither the page the provider sent
+// nor the secrets of the request, which a provider may repeat.
+func exchangeError(err error, secrets ...string) string {
+	text := err.Error()
+	var refused *oauth2.RetrieveError
+	if errors.As(err, &refused) && refused.ErrorCode == "" && refused.Response != nil {
+		text = "oauth2: cannot fetch token: " + refused.Response.Status
+	}
+	for _, s := range secrets {
+		if len(s) < 4 {
+			continue
+		}
+		for _, form := range []string{s, url.QueryEscape(s), url.PathEscape(s)} {
+			text = strings.ReplaceAll(text, form, "[hidden]")
+		}
+	}
+	return text
+}
+
 // CompleteOIDC verifies the provider's answer and applies the configured
 // rules. An account matching no rule gets ErrOIDCRefused and no session; the
 // returned actor still names it for the audit log.
@@ -913,7 +934,7 @@ func (m *Manager) CompleteOIDC(ctx context.Context, state, code string) (OIDCRes
 	}
 	tok, err := oauthCfg.Exchange(ctx, code, oauth2.VerifierOption(pending.verifier))
 	if err != nil {
-		return OIDCResult{}, fmt.Errorf("oidc token exchange: %w", err)
+		return OIDCResult{}, errors.New("oidc token exchange: " + exchangeError(err, code, pending.verifier, oauthCfg.ClientSecret))
 	}
 	rawID, ok := tok.Extra("id_token").(string)
 	if !ok || rawID == "" {

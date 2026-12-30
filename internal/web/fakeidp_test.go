@@ -28,6 +28,8 @@ type fakeIdP struct {
 	claims map[string]any
 	// onToken, if set, runs while the token endpoint answers.
 	onToken func()
+	// refuse, if set, answers at the token endpoint.
+	refuse http.HandlerFunc
 }
 
 func newFakeIdP(t *testing.T, clientID string) *fakeIdP {
@@ -60,6 +62,10 @@ func newFakeIdP(t *testing.T, clientID string) *fakeIdP {
 	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
 		if f.onToken != nil {
 			f.onToken()
+		}
+		if f.refuse != nil {
+			f.refuse(w, r)
+			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{

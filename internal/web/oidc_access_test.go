@@ -3,10 +3,13 @@ package web_test
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 
+	"diskyard/internal/auth"
 	"diskyard/internal/domain"
 	"diskyard/internal/web"
 )
@@ -85,6 +88,58 @@ func TestOIDCRefusesAccountOutsideTheRules(t *testing.T) {
 
 // The provider takes a while to answer. A sign-in that began under rules that
 // are gone by then opens no session.
+func TestOIDCRefusedCodeShowsNoSecrets(t *testing.T) {
+	const secret = "s3cr3t/with+signs"
+	srv, idp, _ := oidcServer(t, nil)
+	if err := srv.Store.PutSecret(t.Context(), auth.OIDCSecretName, []byte(secret)); err != nil {
+		t.Fatal(err)
+	}
+	answers := map[string]struct {
+		kind string
+		say  func(form url.Values) string
+		want string
+	}{
+		"a page": {"text/html", func(f url.Values) string {
+			return "<h1>No</h1>" + f.Encode() + f.Get("client_secret")
+		}, "cannot fetch token: 400 Bad Request"},
+		"an error": {"application/json", func(f url.Values) string {
+			b, _ := json.Marshal(map[string]string{"error": "invalid_grant", "error_description": "bad request " + f.Encode() + " " + f.Get("code_verifier")})
+			return string(b)
+		}, `"invalid_grant" "bad request`},
+	}
+	for name, a := range answers {
+		var form url.Values
+		idp.refuse = func(w http.ResponseWriter, r *http.Request) {
+			_ = r.ParseForm()
+			form = r.PostForm
+			if _, pw, ok := r.BasicAuth(); ok {
+				form.Set("client_secret", pw)
+			}
+			w.Header().Set("Content-Type", a.kind)
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, a.say(form))
+		}
+		rec, cookie := oidcSignIn(t, srv.Handler(), idp, nil)
+		audit, err := srv.Store.ListAudit(t.Context(), 1)
+		if err != nil || len(audit) == 0 {
+			t.Fatal(err)
+		}
+		if cookie != nil || rec.Code != http.StatusUnauthorized {
+			t.Fatalf("%s: %d", name, rec.Code)
+		}
+		for _, text := range []string{rec.Body.String(), audit[0].Detail} {
+			if !strings.Contains(text, a.want) || strings.Contains(text, "<h1>") {
+				t.Errorf("%s: %s", name, text)
+			}
+			for _, s := range []string{secret, url.QueryEscape(secret), "fake-code", form.Get("code_verifier")} {
+				if s == "" || strings.Contains(text, s) {
+					t.Errorf("%s shows %q: %s", name, s, text)
+				}
+			}
+		}
+	}
+}
+
 func TestOIDCRulesChangedDuringASignInGiveNoSession(t *testing.T) {
 	srv, idp, admin := oidcServer(t, func(o *domain.OIDCConfig) { o.AdminGroups = []string{"nas-admins"} })
 	h := srv.Handler()
