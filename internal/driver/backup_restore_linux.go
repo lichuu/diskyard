@@ -408,12 +408,14 @@ type folderFiller struct {
 	dest       *os.File // the folder the current ones are in, when that is the destination
 }
 
-// holdCurrent opens the current folder p, for its owner, mode and ACL.
+// holdCurrent opens the current folder p, for its owner, mode and ACL. A link
+// anywhere on the way is refused: who may write above p could lend the
+// restored folder the rights of another one.
 func (f *folderFiller) holdCurrent(p string) (*os.File, error) {
 	if f.dest != nil {
 		return holdBelow(f.dest, strings.TrimPrefix(p, f.dest.Name()), unix.O_PATH, 0)
 	}
-	fd, err := unix.Open(p, unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	fd, err := walkDirNoFollow(p, unix.O_PATH, 0)
 	if err != nil {
 		return nil, err
 	}
