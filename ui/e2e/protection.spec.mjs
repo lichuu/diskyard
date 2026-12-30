@@ -197,3 +197,23 @@ test('the schedule preview always describes the latest choice', async ({ page })
   await first.finish();
   await expect(card.locator('.sched-preview')).toContainText('09:15');
 });
+
+test('an old log cannot replace the output just refreshed', async ({ page }) => {
+  await signIn(page);
+  const runs = [{ id: 'test-run', status: 'ok', startedAt: '2026-01-01T00:00:00Z', trigger: 'manual' }];
+  await page.route('**/jobs/job-backup-docs/runs*', (route) => route.fulfill({ json: { runs } }));
+  const url = '**/jobs/runs/test-run/log';
+  await page.route(url, (route) => route.fulfill({ json: { log: 'new log' } }));
+  const old = await holdResponse(page, url, { log: 'old log' });
+  await page.goto('/#/protection');
+  const card = page.locator('[data-job="job-backup-docs"]');
+  await card.locator('summary', { hasText: 'More' }).click();
+  await card.getByRole('button', { name: 'History', exact: true }).click();
+  await card.getByText('Show log').click();
+  await old.started;
+  await card.getByText('Refresh log').click();
+  const log = card.locator('.run-log pre');
+  await expect(log).toHaveText('new log');
+  await old.finish();
+  await expect(log).toHaveText('new log');
+});

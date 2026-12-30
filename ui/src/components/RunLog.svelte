@@ -12,9 +12,12 @@
   let err = $state('');
   let loading = $state(false);
 
+  let logRequest = 0;
   async function read(silent = false) {
+    const request = ++logRequest;
     if (!silent) loading = true;
     const res = await api.GET('/api/v1/jobs/runs/{runId}/log', { params: { path: { runId: run.id } } }).catch(requestError);
+    if (request !== logRequest) return;
     loading = false;
     if (res.data) {
       err = '';
