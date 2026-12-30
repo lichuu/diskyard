@@ -418,6 +418,15 @@ func (s *Store) DeleteOAuthGrant(ctx context.Context, id string) error {
 	return nil
 }
 
+// EndOAuthGrant revokes a connected assistant for the reason why, and returns
+// it, or what kept the connection from being revoked.
+func (s *Store) EndOAuthGrant(ctx context.Context, id string, why error) error {
+	if err := s.DeleteOAuthGrant(ctx, id); err != nil && !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	return why
+}
+
 // RotateOAuthRefresh exchanges a refresh token (by hash) for a new one. A
 // token that was already exchanged revokes the grant and returns
 // ErrOAuthRefreshReused; an expired grant is removed and returns
@@ -435,8 +444,7 @@ func (s *Store) RotateOAuthRefresh(ctx context.Context, oldHash, newHash string,
 		var grantID string
 		if tx.QueryRowContext(ctx, `SELECT grant_id FROM oauth_retired_refresh WHERE hash = ?`, oldHash).Scan(&grantID) == nil {
 			_ = tx.Rollback()
-			_ = s.DeleteOAuthGrant(ctx, grantID)
-			return OAuthGrant{}, ErrOAuthRefreshReused
+			return OAuthGrant{}, s.EndOAuthGrant(ctx, grantID, ErrOAuthRefreshReused)
 		}
 		return OAuthGrant{}, ErrNotFound
 	}
@@ -447,8 +455,7 @@ func (s *Store) RotateOAuthRefresh(ctx context.Context, oldHash, newHash string,
 	refreshExp, _ := time.Parse(oauthTimeLayout, g.RefreshExpiresAt)
 	if !now.Before(expires) || !now.Before(refreshExp) {
 		_ = tx.Rollback()
-		_ = s.DeleteOAuthGrant(ctx, g.ID)
-		return OAuthGrant{}, ErrOAuthGrantExpired
+		return OAuthGrant{}, s.EndOAuthGrant(ctx, g.ID, ErrOAuthGrantExpired)
 	}
 	if refreshExpires.After(expires) {
 		refreshExpires = expires

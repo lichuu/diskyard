@@ -722,16 +722,14 @@ func (m *Manager) RefreshAssistant(ctx context.Context, clientID, refreshToken s
 	}
 	if g.ClientID != clientID {
 		// A token presented by another client is treated as stolen.
-		_ = m.Store.DeleteOAuthGrant(ctx, g.ID)
-		return OAuthTokens{}, store.OAuthGrant{}, store.ErrOAuthRefreshReused
+		return OAuthTokens{}, store.OAuthGrant{}, m.Store.EndOAuthGrant(ctx, g.ID, store.ErrOAuthRefreshReused)
 	}
 	role, err := m.actorRole(ctx, g.Actor)
 	if err != nil {
 		return OAuthTokens{}, store.OAuthGrant{}, err
 	}
 	if role == "" || !roleAllows(role, g.Scopes) {
-		_ = m.Store.DeleteOAuthGrant(ctx, g.ID)
-		return OAuthTokens{}, store.OAuthGrant{}, store.ErrNotFound
+		return OAuthTokens{}, store.OAuthGrant{}, m.Store.EndOAuthGrant(ctx, g.ID, store.ErrNotFound)
 	}
 	t, err := m.issueAccess(ctx, g)
 	if err != nil {

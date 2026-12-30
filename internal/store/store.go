@@ -555,19 +555,29 @@ func (s *Store) PruneExpiredSessions(ctx context.Context) error {
 // --- API Keys ---
 
 // CreateAPIKey stores a key by its token's hash; ErrConflict if the name is taken.
+// CreateAPIKey stores a key. One that belongs to a connected assistant is
+// stored only while the connection is there (ErrNotFound otherwise): it may
+// have been revoked since the key was made, and would not end the key.
 func (s *Store) CreateAPIKey(ctx context.Context, key domain.APIKey, keyHash []byte) error {
 	scopesRaw, err := json.Marshal(key.Scopes)
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx,
-		`INSERT INTO api_keys(id, name, prefix, key_hash, scopes_json, created_at, expires_at, grant_id) VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
-		key.ID, key.Name, key.Prefix, keyHash, string(scopesRaw), nowUTC(), key.ExpiresAt, key.GrantID,
+	res, err := s.db.ExecContext(ctx,
+		`INSERT INTO api_keys(id, name, prefix, key_hash, scopes_json, created_at, expires_at, grant_id)
+		 SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE ? = '' OR EXISTS (SELECT 1 FROM oauth_grants WHERE id = ?)`,
+		key.ID, key.Name, key.Prefix, keyHash, string(scopesRaw), nowUTC(), key.ExpiresAt, key.GrantID, key.GrantID, key.GrantID,
 	)
-	if err != nil && strings.Contains(err.Error(), "api_keys.name") {
-		return fmt.Errorf("%w: an API key named %q already exists", ErrConflict, key.Name)
+	if err != nil {
+		if strings.Contains(err.Error(), "api_keys.name") {
+			return fmt.Errorf("%w: an API key named %q already exists", ErrConflict, key.Name)
+		}
+		return err
 	}
-	return err
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return errors.Join(err, ErrNotFound)
+	}
+	return nil
 }
 
 func (s *Store) ListAPIKeys(ctx context.Context) ([]domain.APIKey, error) {
