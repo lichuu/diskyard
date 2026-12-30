@@ -249,7 +249,7 @@ func (s *Store) renameShareTx(ctx context.Context, tx *sql.Tx, shares []domain.S
 		}
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET spec_json=json_set(spec_json,'$.shareName',?),updated_at=? WHERE lower(json_extract(spec_json,'$.shareName'))=lower(?)`, name, nowUTC(), cur.Name); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET spec_json=json_set(spec_json,'$.shareName',?),updated_at=? WHERE json_valid(spec_json) AND lower(json_extract(spec_json,'$.shareName'))=lower(?)`, name, nowUTC(), cur.Name); err != nil {
 		return err
 	}
 	_, err := tx.ExecContext(ctx, `UPDATE share_history SET share_name=? WHERE share_name=?`, name, cur.Name)

@@ -230,3 +230,40 @@ func TestLostAuditEntryIsLoggedWithoutItsDetail(t *testing.T) {
 		t.Errorf("log: %q", got)
 	}
 }
+
+func TestRenameShareSkipsUnreadableJobs(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "diskyard.db")
+	st, err := store.Open(path, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	host := driver.NewMock()
+	sh, _, err := st.SaveShare(ctx, host, domain.Share{Name: "media", Path: "/srv/media", SMB: domain.SMBConfig{Enabled: true, Access: domain.AccessPublic}}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, spec := range map[string]string{"broken": "{}", "linked": `{"shareName":"media"}`} {
+		if err := st.UpsertJob(ctx, domain.Job{ID: id, Name: id, Kind: "backup.restic", Spec: json.RawMessage(spec)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw, err := store.OpenRawForTest(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(`UPDATE jobs SET spec_json='{' WHERE id='broken'`); err != nil {
+		t.Fatal(err)
+	}
+	sh.Name = "films"
+	if _, _, err := st.SaveShare(ctx, host, sh, false); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{"broken": "{", "linked": `{"shareName":"films"}`} {
+		if job, err := st.GetJob(ctx, id); err != nil || string(job.Spec) != want {
+			t.Errorf("%s after rename: %s, %v", id, job.Spec, err)
+		}
+	}
+}
