@@ -112,7 +112,8 @@ type PlacementPoolResolver func(dir string) (kind, name string, devices []string
 // StorageOpTarget names the pools and disks a plan works on, for refusing a
 // second operation on them while one runs. A placement operation reserves
 // every pool and device both of its tiers live on, which is what
-// placementPools resolves; other kinds name their pool and disks directly.
+// placementPools resolves, and its rule and folder; other kinds name their
+// pool and disks directly.
 func StorageOpTarget(req StorageOpRequest, placementPools PlacementPoolResolver) (pools []string, devices []string) {
 	devices = append(append([]string(nil), req.Devices...), req.ParityDevices...)
 	if req.Action != "remove_disk" && strings.HasPrefix(req.TargetMember, "/dev/") {
@@ -147,8 +148,23 @@ func StorageOpTarget(req StorageOpRequest, placementPools PlacementPoolResolver)
 			}
 		}
 	}
+	// The first is the one a refusal names, so the folder comes before the rule.
+	if req.Kind == "placement" && req.Placement != nil && req.Placement.RuleID != "" {
+		if rule != nil {
+			pools = append(pools, PlacementFolderKey(rule.ClientPath))
+		}
+		pools = append(pools, PlacementRuleKey(req.Placement.RuleID))
+	}
 	return pools, devices
 }
+
+// PlacementRuleKey is what every operation of a folder rule reserves beside
+// its storage: a drain or detach must not run beside a move of the same rule.
+func PlacementRuleKey(id string) string { return "rule:" + id }
+
+// PlacementFolderKey is the same for the folder the rule's view is mounted
+// at, which a mergerfs operation can also change.
+func PlacementFolderKey(clientPath string) string { return "folder:" + filepath.Clean(clientPath) }
 
 // poolKey: one key per pool. A SnapRAID array and the mergerfs pools over its
 // disks share disks and /etc/snapraid.conf, so they count as one.
@@ -239,7 +255,13 @@ func poolBusyName(o StorageOperation, key string) string {
 		return "the SnapRAID array"
 	}
 	name := o.Pool
-	if _, n, found := strings.Cut(key, ":"); found {
+	if kind, n, found := strings.Cut(key, ":"); found {
+		switch kind {
+		case "folder":
+			return "folder " + n
+		case "rule":
+			return "folder rule " + n
+		}
 		name = n
 	}
 	if name == "" {

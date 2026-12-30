@@ -171,6 +171,9 @@ type placementParityDeps struct {
 	// fsid is the lasting identity of the filesystem under a directory.
 	fsid func(dir string) (string, error)
 	now  func() time.Time
+	// hold reserves the rule, or says why it cannot; nil when the caller is
+	// the rule's own operation.
+	hold func() (release func(), why string)
 }
 
 // releaseCoveredCopies goes through one rule's retired handoffs and removes
@@ -179,6 +182,14 @@ type placementParityDeps struct {
 // doubt, about the array, a branch or a file, keeps the copy.
 func releaseCoveredCopies(ctx context.Context, dir string, deps placementParityDeps) (placementParityRelease, error) {
 	var out placementParityRelease
+	if deps.hold != nil {
+		// Only one may work on the rule's journal: this, or a move.
+		release, why := deps.hold()
+		if why != "" {
+			return out, errors.New(why)
+		}
+		defer release()
+	}
 	journal, err := OpenHandoffJournal(dir)
 	if err != nil {
 		return out, err
@@ -301,8 +312,9 @@ func (r placementParityRelease) write(w io.Writer) {
 
 // releaseCoveredMoves looks at the kept copies of one rule, or of every rule
 // when ruleID is empty. It never fails the work it runs after: a copy kept
-// too long costs space, and the next sync tries again.
-func (h *LinuxHost) releaseCoveredMoves(ctx context.Context, ruleID string, w io.Writer) {
+// too long costs space, and the next sync tries again. hold reserves a rule
+// for the caller; nil when the caller's operation holds it already.
+func (h *LinuxHost) releaseCoveredMoves(ctx context.Context, ruleID string, w io.Writer, hold func(ruleID string) (func(), string)) {
 	if h.placement.stateDir == "" {
 		return
 	}
@@ -319,6 +331,9 @@ func (h *LinuxHost) releaseCoveredMoves(ctx context.Context, ruleID string, w io
 	for _, e := range entries {
 		if !e.IsDir() || !placementIDRe.MatchString(e.Name()) || (ruleID != "" && e.Name() != ruleID) {
 			continue
+		}
+		if hold != nil {
+			deps.hold = func() (func(), string) { return hold(e.Name()) }
 		}
 		r, err := releaseCoveredCopies(ctx, filepath.Join(root, e.Name()), deps)
 		r.write(w)

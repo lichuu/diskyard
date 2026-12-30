@@ -1336,6 +1336,31 @@ func (h *LinuxHost) reconcilePlacementGate(ctx context.Context) error {
 	return h.placementGate().reconcile(ctx)
 }
 
+// putBackWindowOf puts back a window that an earlier move of the same rule
+// left behind, before a drain or detach changes the view: the window's record
+// holds the branches from before that change, and would give them back later.
+// A move looks for the record itself.
+func (h *LinuxHost) putBackWindowOf(ctx context.Context, req domain.StorageOpRequest) error {
+	if req.Kind != "placement" || req.Placement == nil || (req.Action != "drain" && req.Action != "detach") {
+		return nil
+	}
+	placementGateMu.Lock()
+	defer placementGateMu.Unlock()
+	g := h.placementGate()
+	if g.stateDir == "" {
+		return nil
+	}
+	data, err := os.ReadFile(g.recordPath())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	var rec placementGateRecord
+	if err == nil && json.Unmarshal(data, &rec) == nil && rec.RuleID != req.Placement.RuleID {
+		return nil
+	}
+	return g.reconcile(ctx)
+}
+
 // bulkRead is placementBulk.read, after another try to open a folder that
 // stayed closed.
 func (h *LinuxHost) bulkRead(ctx context.Context, logOut io.Writer, what string) (done func(), err error) {

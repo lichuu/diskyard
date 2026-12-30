@@ -45,12 +45,13 @@ func TestStorageOpTargetPlacement(t *testing.T) {
 	if p, d := domain.StorageOpTarget(placementOpReq(), nil); len(p) != 0 || len(d) != 0 {
 		t.Fatalf("without a resolver a placement names nothing: %v %v", p, d)
 	}
-	// A saved-rule placement carries no rule here, so it reserves nothing yet.
-	if p, d := domain.StorageOpTarget(domain.StorageOpRequest{Kind: "placement", Action: "pause", Placement: &domain.PlacementRequest{RuleID: "x", Revision: 1}}, resolvePlacement); len(p) != 0 || len(d) != 0 {
-		t.Fatalf("saved-rule placement %v %v, want nothing", p, d)
+	// A saved-rule placement that carries no rule reserves the rule alone.
+	if p, d := domain.StorageOpTarget(domain.StorageOpRequest{Kind: "placement", Action: "pause", Placement: &domain.PlacementRequest{RuleID: "x", Revision: 1}}, resolvePlacement); strings.Join(p, ",") != "rule:x" || len(d) != 0 {
+		t.Fatalf("saved-rule placement %v %v, want its rule", p, d)
 	}
 	// Once the server has resolved the saved rule, a drain or detach reserves
-	// the same storage as the rule's preview.
+	// the same storage as the rule's preview, and the folder and the rule.
+	wantPools = append(wantPools, "folder:/srv/imports", "rule:x")
 	detach := domain.StorageOpRequest{Kind: "placement", Action: "detach", Placement: &domain.PlacementRequest{RuleID: "x", Revision: 1,
 		Saved: &domain.SavedPlacement{State: "active", Rule: *placementOpRule()}}}
 	if p, d := domain.StorageOpTarget(detach, resolvePlacement); strings.Join(p, ",") != strings.Join(wantPools, ",") || strings.Join(d, ",") != strings.Join(wantDevices, ",") {
@@ -127,6 +128,19 @@ func TestStorageOpConflictPlacement(t *testing.T) {
 			name:    "two placements that share nothing may run together",
 			running: []domain.StorageOperation{runningOp("placement", "", []string{"zfs:backup"}, []string{"/dev/sdd"})},
 			req:     placement,
+		},
+		{
+			name:    "a drain waits for a move of its folder",
+			running: []domain.StorageOperation{runningOp("placement", "", []string{"folder:/srv/imports", "rule:r1", "zfs:fast"}, nil)},
+			req: domain.StorageOpRequest{Kind: "placement", Action: "drain", Placement: &domain.PlacementRequest{RuleID: "r1", Revision: 1, KeepTier: "primary",
+				Saved: &domain.SavedPlacement{State: "active", Rule: domain.PlacementRule{ClientPath: "/srv/imports"}}}},
+			want: "folder /srv/imports" + busy(domain.StorageOperation{}),
+		},
+		{
+			name:    "a rule whose folder is not known waits by its id",
+			running: []domain.StorageOperation{runningOp("placement", "", []string{"rule:r1"}, nil)},
+			req:     domain.StorageOpRequest{Kind: "placement", Action: "drain", Placement: &domain.PlacementRequest{RuleID: "r1", Revision: 1}},
+			want:    "folder rule r1" + busy(domain.StorageOperation{}),
 		},
 		{
 			name:    "a finished placement reserves nothing",

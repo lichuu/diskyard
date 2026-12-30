@@ -56,7 +56,9 @@ func (h *LinuxHost) operations() *storageOperations {
 				}
 				err := runStorageStep(ctx, step, log)
 				if err == nil && step.Program == "snapraid" && len(step.Args) > 0 && step.Args[0] == "sync" {
-					h.releaseCoveredMoves(ctx, "", log)
+					h.releaseCoveredMoves(ctx, "", log, func(ruleID string) (func(), string) {
+						return h.operations().hold(op.ID, domain.PlacementRuleKey(ruleID))
+					})
 				}
 				return err
 			},
@@ -83,9 +85,16 @@ func (h *LinuxHost) operations() *storageOperations {
 // StartStoragePlan starts a confirmed plan and returns at once; the plan runs
 // in diskyardd until it ends or is stopped.
 func (h *LinuxHost) StartStoragePlan(ctx context.Context, req domain.ExecutePlanRequest) (domain.StorageOperation, error) {
+	var asked domain.StorageOpRequest
 	return h.operations().start(
-		func() (domain.StorageOpRequest, error) { return h.plans.peek(req) },
+		func() (r domain.StorageOpRequest, err error) {
+			asked, err = h.plans.peek(req)
+			return asked, err
+		},
 		func() (domain.StoragePlan, domain.StorageOpRequest, error) {
+			if err := h.putBackWindowOf(ctx, asked); err != nil {
+				return domain.StoragePlan{}, domain.StorageOpRequest{}, err
+			}
 			sp, err := h.plans.takeStored(h.storageEnv(ctx), req)
 			return sp.plan, sp.req, err
 		})

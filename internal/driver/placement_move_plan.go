@@ -463,9 +463,21 @@ func tierWord(tier string) string {
 }
 
 // planReservation is the storage a plan reserves beyond its request: for a
-// placement move, every pool and device both tiers are on.
+// placement move, every pool and device both tiers are on; for a change of a
+// mergerfs pool, its folder, since a rule's view is one too.
 func planReservation(plan domain.StoragePlan) (pools, devices []string) {
+	if plan.Kind == "mergerfs" {
+		for _, mp := range plan.Mountpoints {
+			pools = append(pools, domain.PlacementFolderKey(mp))
+		}
+	}
 	for _, st := range plan.Steps {
+		if st.Op == "branches" && plan.Kind != "placement" {
+			if key := domain.PlacementFolderKey(st.File); !slices.Contains(pools, key) {
+				pools = append(pools, key)
+			}
+			continue
+		}
 		if st.Op != placementMoveOp {
 			continue
 		}
@@ -505,7 +517,7 @@ func (h *LinuxHost) runPlacementMoveStep(ctx context.Context, step domain.Storag
 	}
 	if spec.Parity {
 		// A sync run outside Diskyard may have covered earlier moves.
-		h.releaseCoveredMoves(ctx, saved.ID, log)
+		h.releaseCoveredMoves(ctx, saved.ID, log, nil)
 	}
 	rep, err := runPlacementMove(ctx, spec.job(saved, journalDir), placementMoveDeps{
 		access: h.placementMoveAccess(saved.ID, spec.Unattended, spec.CloseFolder),

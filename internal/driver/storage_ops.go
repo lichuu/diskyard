@@ -181,6 +181,10 @@ func (s *storageOperations) start(peek func() (domain.StorageOpRequest, error), 
 	// A plan that reserves storage of its own (a placement move: every pool
 	// and device both tiers are on) is checked again with all of it.
 	extraPools, extraDevs := planReservation(plan)
+	if req.Kind == "placement" {
+		// Kept in the record: a placement has no pool to read them from.
+		extraPools = append(slices.Clone(pools), extraPools...)
+	}
 	if len(extraPools)+len(extraDevs) > 0 {
 		devs = append(devs, extraDevs...)
 		if why := domain.StorageReservationConflict(s.running(), append(pools, extraPools...), devs, s.hooks.devName); why != "" {
@@ -202,6 +206,38 @@ func (s *storageOperations) start(peek func() (domain.StorageOpRequest, error), 
 	s.mu.Unlock()
 	s.launch(o, 0)
 	return s.view(o, false), nil
+}
+
+// hold reserves key for an operation that is already running, until release is
+// called; why says what else holds it, and then nothing was reserved.
+func (s *storageOperations) hold(id, key string) (release func(), why string) {
+	s.startMu.Lock()
+	defer s.startMu.Unlock()
+	others := slices.DeleteFunc(s.running(), func(o domain.StorageOperation) bool { return o.ID == id })
+	if why := domain.StorageReservationConflict(others, []string{key}, nil, s.hooks.devName); why != "" {
+		return nil, why
+	}
+	set := func(change func([]string) []string) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if o := s.find(id); o != nil {
+			o.op.Pools = change(slices.Clone(o.op.Pools)) // copies of the record share the old one
+		}
+	}
+	set(func(p []string) []string { return append(p, key) })
+	return func() {
+		set(func(p []string) []string {
+			if i := slices.Index(p, key); i >= 0 {
+				p = slices.Delete(p, i, i+1)
+			}
+			return p
+		})
+	}, ""
+}
+
+// holds reports whether a running operation reserved key.
+func (s *storageOperations) holds(key string) bool {
+	return domain.StorageReservationConflict(s.running(), []string{key}, nil, s.hooks.devName) != ""
 }
 
 // operationPlacement records a placement activation on the operation: the
