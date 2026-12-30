@@ -596,7 +596,7 @@ func (s *Store) ListPlacementBudgets(ctx context.Context) ([]PlacementBudget, er
 // RememberPlacementPlan keeps the revision while the helper can still run
 // the plan, even across a web restart. The helper expires plans in ten minutes.
 func (s *Store) RememberPlacementPlan(ctx context.Context, planID, ruleID string, revision int64) error {
-	if _, err := s.db.ExecContext(ctx, "DELETE FROM placement_plans WHERE created_at < unixepoch('-1 hour')"); err != nil {
+	if _, err := s.db.ExecContext(ctx, "DELETE FROM placement_plans WHERE created_at < unixepoch('now','-1 hour')"); err != nil {
 		return err
 	}
 	_, err := s.db.ExecContext(ctx, "INSERT INTO placement_plans(plan_id,rule_id,revision,created_at) VALUES(?,?,?,unixepoch())", planID, ruleID, revision)

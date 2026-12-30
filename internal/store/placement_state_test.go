@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -325,5 +326,35 @@ func TestResolveDetachRefusesDependents(t *testing.T) {
 				t.Fatalf("still refused after removing it: %v", err)
 			}
 		})
+	}
+}
+
+// The note of a plan goes an hour after it was made; the helper has long
+// dropped the plan itself.
+func TestOldPlacementPlansAreForgotten(t *testing.T) {
+	ctx := context.Background()
+	st, dir := openPlacementStore(t, "plans.db")
+	for _, id := range []string{"old", "recent"} {
+		if err := st.RememberPlacementPlan(ctx, id, "pl_gone", 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw, err := store.OpenRawForTest(filepath.Join(dir, "plans.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(`UPDATE placement_plans SET created_at = created_at - CASE plan_id WHEN 'old' THEN 3660 ELSE 3000 END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RememberPlacementPlan(ctx, "new", "pl_gone", 1); err != nil {
+		t.Fatal(err)
+	}
+	var left string
+	if err := raw.QueryRow(`SELECT group_concat(plan_id, ' ') FROM (SELECT plan_id FROM placement_plans ORDER BY plan_id)`).Scan(&left); err != nil {
+		t.Fatal(err)
+	}
+	if left != "new recent" {
+		t.Fatalf("notes left: %q", left)
 	}
 }

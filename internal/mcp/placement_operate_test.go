@@ -104,6 +104,52 @@ func TestPlacementOperateTools(t *testing.T) {
 	}
 }
 
+// The console can plan on a saved rule and the tool can start that plan, so
+// the tool refuses it too once the rule changed or went away.
+func TestExecutePlanOfAChangedRuleIsRefused(t *testing.T) {
+	srv, st, host := newAPIBackedMCP(t)
+	ctx := t.Context()
+	rec, err := st.CreatePlacementDraft(ctx, domain.PlacementRule{
+		ClientPath: "/srv/imports",
+		Primary:    domain.PlacementTier{Directories: []string{"/mnt/tank/imports"}, ReserveBytes: 16 << 20},
+		Direction:  "off",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := host.PlanStorageOp(ctx, domain.StorageOpRequest{Action: "create_pool", Kind: "zfs", Pool: "archive", Layout: "mirror", Devices: []string{"/dev/sdc", "/dev/sdd"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RememberPlacementPlan(ctx, plan.PlanID, rec.ID, rec.Revision); err != nil {
+		t.Fatal(err)
+	}
+	refused := func(phrase, want string) {
+		t.Helper()
+		r := callToolHTTP(t, srv, adminKey, "execute_storage_plan", map[string]any{"planId": plan.PlanID, "confirmPhrase": phrase})
+		if r.Error != nil || !r.Result.IsError || !strings.Contains(r.Result.Content[0].Text, want) {
+			t.Fatalf("want a refusal with %q, got %+v", want, r)
+		}
+	}
+	refused("wrong phrase", "mismatch") // the rule is as planned
+
+	rule := rec.Rule
+	rule.Primary.ReserveBytes = 32 << 20
+	changed, err := st.UpdatePlacementRule(ctx, rec.ID, rec.Revision, rule)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused(plan.ConfirmPhrase, "changed since it was planned")
+
+	if err := st.DeletePlacementRule(ctx, rec.ID, changed.Revision); err != nil {
+		t.Fatal(err)
+	}
+	refused(plan.ConfirmPhrase, "folder rule not found")
+	if ops, err := host.ListStorageOperations(ctx); err != nil || len(ops) != 0 {
+		t.Fatalf("a refused plan was started: %+v %v", ops, err)
+	}
+}
+
 func decodeRecord(t *testing.T, text string) store.PlacementRuleRecord {
 	t.Helper()
 	var rec store.PlacementRuleRecord

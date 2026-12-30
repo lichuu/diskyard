@@ -443,6 +443,16 @@ func (s *Server) baseTools() []toolDef {
 				if strings.TrimSpace(req.PlanID) == "" || strings.TrimSpace(req.ConfirmPhrase) == "" {
 					return nil, errors.New("planId and confirmPhrase are required")
 				}
+				// A plan made in the console for a saved folder rule can be
+				// started here too, so the rule is checked here as well.
+				switch err := s.Store.CheckPlacementPlan(ctx, req.PlanID); {
+				case errors.Is(err, store.ErrNotFound):
+					return nil, errors.New("folder rule not found")
+				case errors.Is(err, store.ErrStale):
+					return nil, errors.New("this folder rule changed since it was planned; plan it again")
+				case err != nil:
+					return nil, err
+				}
 				op, err := s.Host.StartStoragePlan(ctx, req)
 				if err != nil {
 					return nil, err
