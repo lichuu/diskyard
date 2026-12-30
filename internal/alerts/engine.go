@@ -82,7 +82,7 @@ func NewEngine(st *store.Store, host driver.Host, onEvent func(topic string)) *E
 		store: st,
 		host:  host,
 		// Alert addresses and headers hold tokens: they go nowhere else.
-		client:  &http.Client{Transport: transport, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		client:  &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		onEvent: onEvent,
 		now:     func() time.Time { return time.Now().UTC() },
 		workers: map[string]*sync.Mutex{},

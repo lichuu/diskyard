@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"diskyard/internal/domain"
@@ -265,4 +266,25 @@ func TestAlertAfterIdleConnectionClosed(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+}
+
+func TestHTTPAlertDeliveryTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := NewEngine(nil, nil, nil)
+		route := domain.AlertRoute{Kind: "webhook", Endpoint: "https://alerts.example"}
+		for _, delay := range []time.Duration{18 * time.Second, 21 * time.Second} {
+			e.client.Transport = pushTransport(func(r *http.Request) (*http.Response, error) {
+				select {
+				case <-time.After(delay):
+					return &http.Response{StatusCode: 204, Body: http.NoBody}, nil
+				case <-r.Context().Done():
+					return nil, r.Context().Err()
+				}
+			})
+			err := e.SendTest(t.Context(), route)
+			if (err == nil) != (delay < 20*time.Second) {
+				t.Errorf("destination answered after %s: %v", delay, err)
+			}
+		}
+	})
 }
