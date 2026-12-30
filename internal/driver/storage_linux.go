@@ -487,15 +487,11 @@ func runStorageStep(ctx context.Context, step domain.StorageStep, logOut io.Writ
 				return err
 			}
 		}
-		if strings.HasPrefix(step.Program, "mkfs.") {
-			// Whatever the plan says, a device that holds a filesystem is
-			// never formatted: checked on the device itself, now.
-			for _, dev := range step.Args {
-				if strings.HasPrefix(dev, "/dev/") {
-					if err := mkfsTargetBlank(ctx, dev); err != nil {
-						return err
-					}
-				}
+		// Whatever the plan says, a device that holds a filesystem is
+		// never formatted: checked on the device itself, now.
+		for _, dev := range mustBeBlank(step) {
+			if err := mkfsTargetBlank(ctx, dev); err != nil {
+				return err
 			}
 		}
 		_, _ = fmt.Fprintf(logOut, "→ %s\n  $ %s %s\n", step.Description, step.Program, strings.Join(step.Args, " "))
@@ -592,6 +588,27 @@ func btrfsBalanceOutcome(stderr string, code int) error {
 		return errors.New("the balance was stopped before it finished")
 	}
 	return nil
+}
+
+// mustBeBlank names the devices that step formats or makes into a new array
+// or vdev. mdadm --run and zpool -f skip those tools' own look at them.
+func mustBeBlank(step domain.StorageStep) []string {
+	args := step.Args
+	switch {
+	case strings.HasPrefix(step.Program, "mkfs."):
+	case step.Program == "mdadm" && len(args) > 1 && args[0] == "--create":
+		args = args[2:] // after the array itself
+	case step.Program == "zpool" && len(args) > 0 && (args[0] == "create" || args[0] == "add"):
+	default:
+		return nil
+	}
+	var devs []string
+	for _, a := range args {
+		if strings.HasPrefix(a, "/dev/") {
+			devs = append(devs, a)
+		}
+	}
+	return devs
 }
 
 // mkfsTargetBlank refuses to format a device that carries a filesystem,

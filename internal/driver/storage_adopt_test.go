@@ -370,6 +370,45 @@ func TestMkfsRefusesADeviceWithASignature(t *testing.T) {
 	}
 }
 
+// mdadm --run and zpool -f do not look at the disks, so the executor does.
+func TestPoolDisksAreCheckedBeforeTheToolRuns(t *testing.T) {
+	old := mkfsTargetBlank
+	defer func() { mkfsTargetBlank = old }()
+	disks := []string{"/dev/sdb", "/dev/sdz"}
+	e := newFakeEnv()
+	e.zfs["twos"] = zfsPoolInfo{Vdevs: []string{"mirror-0"}, Members: make([]domain.PoolMember, 2)}
+	for _, req := range []domain.StorageOpRequest{
+		{Action: "create_pool", Kind: "mdadm", Pool: "md100", Layout: "raid1", Devices: disks},
+		{Action: "create_pool", Kind: "zfs", Pool: "a", Layout: "mirror", Devices: disks},
+		{Action: "add_disk", Kind: "zfs", Pool: "twos", Layout: "mirror", Devices: disks},
+	} {
+		step := mustPlan(t, e, req).Steps[0]
+		want := step.Args[len(step.Args)-2:]
+		if got := mustBeBlank(step); !slices.Equal(got, want) {
+			t.Errorf("%s %v: checks %q, want %q", step.Program, step.Args, got, want)
+		}
+		refusal := errors.New("it holds a xfs signature now")
+		mkfsTargetBlank = func(_ context.Context, dev string) error {
+			if dev == want[1] {
+				return refusal
+			}
+			return nil
+		}
+		if err := runStorageStep(context.Background(), step, &strings.Builder{}); !errors.Is(err, refusal) {
+			t.Errorf("%s %v ran on a disk with files: %v", step.Program, step.Args, err)
+		}
+	}
+	for _, cmd := range []string{
+		"zpool replace a /dev/sdb /dev/sdc", "zpool attach a /dev/sdb /dev/sdc", "zpool import -d /dev/disk/by-id a",
+		"mdadm /dev/md0 --add /dev/sdb", "mdadm /dev/md0 --re-add /dev/sdb", "wipefs -a /dev/sdb",
+	} {
+		f := strings.Fields(cmd)
+		if got := mustBeBlank(domain.StorageStep{Program: f[0], Args: f[1:]}); got != nil {
+			t.Errorf("%s: checks %q", cmd, got)
+		}
+	}
+}
+
 func TestMergerFSRefusesAReadOnlyLook(t *testing.T) {
 	e := adoptEnv()
 	e.files[fstabPath] += "UUID=" + uuidExtRO + " /mnt/disk3 ext4 defaults,nofail 0 2\n"
