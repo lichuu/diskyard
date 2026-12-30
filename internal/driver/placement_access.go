@@ -411,7 +411,7 @@ func (o AccessObserver) scanMounts(ctx context.Context, r *AccessReport, host []
 	if readBranches == nil {
 		readBranches = mergerfsBranches
 	}
-	scan := func(mounts []accessMount, pid int, cmd string, inHost bool) {
+	scan := func(mounts []accessMount, thread string, pid int, cmd string, inHost bool) {
 		for _, m := range mounts {
 			var branches []string
 			branchesKnown := false
@@ -422,7 +422,7 @@ func (o AccessObserver) scanMounts(ctx context.Context, r *AccessReport, host []
 				// Seen from the namespace that has it mounted.
 				at := m.mountPoint
 				if !inHost {
-					at = filepath.Join(o.proc(strconv.Itoa(pid), "root"), m.mountPoint)
+					at = filepath.Join(o.proc(thread, "root"), m.mountPoint)
 				}
 				var err error
 				if branches, err = readBranches(at); err == nil {
@@ -454,24 +454,31 @@ func (o AccessObserver) scanMounts(ctx context.Context, r *AccessReport, host []
 			}
 		}
 	}
-	scan(host, 0, "", true)
+	scan(host, "", 0, "", true)
 	pids, err := os.ReadDir(o.ProcRoot)
 	if err != nil {
 		c.note("cannot list %s: %v", o.ProcRoot, err)
 		return views
 	}
 	for _, e := range pids {
-		if ctx.Err() != nil || !isPid(e.Name()) || o.isZombie(e.Name()) {
+		if ctx.Err() != nil || !isPid(e.Name()) {
 			continue
 		}
-		mounts, err := parseAccessMounts(o.proc(e.Name(), "mountinfo"))
-		if err != nil {
-			if alive(err) {
+		for thread := o.threadOf(e.Name()); thread != ""; {
+			mounts, err := parseAccessMounts(o.proc(thread, "mountinfo"))
+			if errors.Is(err, unix.EINVAL) { // it ended just now
+				if next := o.threadOf(e.Name()); next != thread {
+					thread = next
+					continue
+				}
+			}
+			if err == nil {
+				scan(mounts, thread, mustAtoi(e.Name()), accessCommand(o.proc(thread)), false)
+			} else if alive(err) {
 				c.note("pid %s: cannot read mountinfo: %v", e.Name(), err)
 			}
-			continue
+			break
 		}
-		scan(mounts, mustAtoi(e.Name()), accessCommand(filepath.Join(o.ProcRoot, e.Name())), false)
 	}
 	if hostErr != nil {
 		c.note("cannot read %s: %v", o.proc("self", "mountinfo"), hostErr)
@@ -495,64 +502,76 @@ func (o AccessObserver) scanProcesses(ctx context.Context, r *AccessReport, p *a
 		return
 	}
 	for _, e := range pids {
-		if ctx.Err() != nil || !isPid(e.Name()) || o.isZombie(e.Name()) {
+		if ctx.Err() != nil || !isPid(e.Name()) {
 			continue
 		}
-		base := filepath.Join(o.ProcRoot, e.Name())
-		pid := mustAtoi(e.Name())
-		cmd := accessCommand(base)
-		// check places one handle and reports what it found. A handle
-		// that cannot be placed and is still there is a gap.
-		check := func(link, what string, report func(t *accessTarget, h *accessHandle)) {
-			h, err := p.handleAt(link, readLink(link), e.Name(), base)
-			if err != nil {
-				if alive(err) {
-					c.note("pid %d (%s): cannot stat %s: %v", pid, cmd, what, err)
-				}
-				return
+		// The thread that was read can have ended since, and the others go on.
+		for thread := o.threadOf(e.Name()); thread != ""; {
+			o.scanProcess(thread, mustAtoi(e.Name()), c, p, gaps)
+			next := o.threadOf(e.Name())
+			if next == thread {
+				break
 			}
-			if !p.onTarget(h) {
-				return
-			}
-			switch pl := p.place(h); pl.where {
-			case placeUnder:
-				report(pl.t, h)
-			case placeUnknown:
-				// A process that exited took its handles with it.
-				if _, err := os.Lstat(link); err == nil || alive(err) {
-					gaps.unplaced(h, pl, func(t *accessTarget) { report(t, h) },
-						"pid %d (%s): cannot tell whether %s (%s) is under a checked directory: %s", pid, cmd, what, h.recorded, pl.why)
-				}
-			}
+			thread = next
 		}
-		fds, err := os.ReadDir(base + "/fd")
+	}
+}
+
+// scanProcess is scanProcesses for process pid, as thread shows it (threadOf).
+func (o AccessObserver) scanProcess(thread string, pid int, c *AccessCategory, p *accessPlacer, gaps *accessGaps) {
+	base := o.proc(thread)
+	cmd := accessCommand(base)
+	// check places one handle and reports what it found. A handle
+	// that cannot be placed and is still there is a gap.
+	check := func(link, what string, report func(t *accessTarget, h *accessHandle)) {
+		h, err := p.handleAt(link, readLink(link), thread, base)
 		if err != nil {
 			if alive(err) {
-				c.note("pid %d (%s): cannot read fd: %v", pid, cmd, err)
+				c.note("pid %d (%s): cannot stat %s: %v", pid, cmd, what, err)
 			}
-			continue
+			return
 		}
-		for _, fd := range fds {
-			if pid == os.Getpid() && isCoverHandle(mustAtoi(fd.Name())) {
-				continue // the window's own way beneath a cover
+		if !p.onTarget(h) {
+			return
+		}
+		switch pl := p.place(h); pl.where {
+		case placeUnder:
+			report(pl.t, h)
+		case placeUnknown:
+			// A process that exited took its handles with it.
+			if _, err := os.Lstat(link); err == nil || alive(err) {
+				gaps.unplaced(h, pl, func(t *accessTarget) { report(t, h) },
+					"pid %d (%s): cannot tell whether %s (%s) is under a checked directory: %s", pid, cmd, what, h.recorded, pl.why)
 			}
-			check(base+"/fd/"+fd.Name(), "fd "+fd.Name(), func(t *accessTarget, h *accessHandle) {
-				item := AccessItem{Kind: "process_open", PID: pid, Command: cmd, Path: h.recorded, Detail: "fd " + fd.Name() + " under " + t.path}
-				if h.nlink == 0 && !h.isDir() {
-					item.Kind = "process_deleted"
-					item.Path, _ = strings.CutSuffix(h.recorded, " (deleted)")
-					item.Detail += ", unlinked while open"
-				}
-				c.add(item)
-			})
 		}
-		for _, w := range []struct{ name, kind string }{{"cwd", "process_cwd"}, {"root", "process_root"}} {
-			check(base+"/"+w.name, w.name, func(t *accessTarget, h *accessHandle) {
-				c.add(AccessItem{Kind: w.kind, PID: pid, Command: cmd, Path: h.recorded, Detail: w.name + " under " + t.path})
-			})
-		}
-		o.scanMaps(base, e.Name(), pid, cmd, c, p, gaps)
 	}
+	fds, err := os.ReadDir(base + "/fd")
+	if err != nil {
+		if alive(err) {
+			c.note("pid %d (%s): cannot read fd: %v", pid, cmd, err)
+		}
+		return
+	}
+	for _, fd := range fds {
+		if pid == os.Getpid() && isCoverHandle(mustAtoi(fd.Name())) {
+			continue // the window's own way beneath a cover
+		}
+		check(base+"/fd/"+fd.Name(), "fd "+fd.Name(), func(t *accessTarget, h *accessHandle) {
+			item := AccessItem{Kind: "process_open", PID: pid, Command: cmd, Path: h.recorded, Detail: "fd " + fd.Name() + " under " + t.path}
+			if h.nlink == 0 && !h.isDir() {
+				item.Kind = "process_deleted"
+				item.Path, _ = strings.CutSuffix(h.recorded, " (deleted)")
+				item.Detail += ", unlinked while open"
+			}
+			c.add(item)
+		})
+	}
+	for _, w := range []struct{ name, kind string }{{"cwd", "process_cwd"}, {"root", "process_root"}} {
+		check(base+"/"+w.name, w.name, func(t *accessTarget, h *accessHandle) {
+			c.add(AccessItem{Kind: w.kind, PID: pid, Command: cmd, Path: h.recorded, Detail: w.name + " under " + t.path})
+		})
+	}
+	o.scanMaps(base, thread, pid, cmd, c, p, gaps)
 }
 
 // scanMaps places executable and library mappings. maps names each
@@ -625,22 +644,48 @@ func mustAtoi(s string) int {
 	return n
 }
 
-// isZombie reports a reaped process still listed in /proc. It owns no
-// file descriptors, its mountinfo reads as EINVAL, and its mounts have
-// been released with it; skipping it keeps a machine littered with
-// defunct children able to report exclusive. An unreadable stat is not
-// treated as a zombie so a real reading gap still surfaces.
-func (o AccessObserver) isZombie(pid string) bool {
-	stat, err := os.ReadFile(o.proc(pid, "stat"))
-	if err != nil {
-		return false
+// threadOf names the directory under /proc that shows what process pid has
+// open: its own or, once its first thread has ended before the others, that of
+// one that goes on. /proc/PID shows a zombie without files or mounts then,
+// although the process has both. "" means that all of it has ended: a machine
+// littered with defunct children can still report exclusive.
+func (o AccessObserver) threadOf(pid string) string {
+	if !o.ended(pid) {
+		return pid
 	}
+	threads, err := os.ReadDir(o.proc(pid, "task"))
+	if err != nil && alive(err) {
+		return pid // reading it says what is wrong
+	}
+	for _, t := range threads {
+		if name := filepath.Join(pid, "task", t.Name()); !o.ended(name) {
+			return name
+		}
+	}
+	return ""
+}
+
+// ended reports a thread that has let go of its files and mounts: one that is
+// gone, a zombie, or one about to be, for which the kernel has no mounts to show any more and
+// says EINVAL. It lets go of the files before that. A stat that cannot be read
+// is a sign of neither, so a real reading gap still surfaces.
+func (o AccessObserver) ended(thread string) bool {
 	// The state byte follows the (possibly space-and-paren bearing)
 	// comm field, so count back from the last ')'.
-	if i := bytes.LastIndexByte(stat, ')'); i >= 0 && i+2 < len(stat) {
-		return stat[i+2] == 'Z'
+	stat, err := os.ReadFile(o.proc(thread, "stat"))
+	if i := bytes.LastIndexByte(stat, ')'); err == nil && i >= 0 && i+2 < len(stat) && (stat[i+2] == 'Z' || stat[i+2] == 'X') {
+		return true
 	}
-	return false
+	f, err := os.Open(o.proc(thread, "mountinfo"))
+	if err == nil {
+		_ = f.Close()
+		return false
+	}
+	if errors.Is(err, unix.EINVAL) {
+		return true
+	}
+	_, err = os.Stat(o.proc(thread)) // reaped by now
+	return err != nil && !alive(err)
 }
 
 // alive distinguishes a process that vanished mid-scan (normal) from a

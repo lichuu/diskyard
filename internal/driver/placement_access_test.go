@@ -307,6 +307,23 @@ func TestAccessZombieIgnored(t *testing.T) {
 	if r2 := testObserver(proc2, sys2, stubRun(map[string]string{"testparm": "[global]\n", "exportfs": ""})).Check(t, target); r2.Exclusive {
 		t.Fatal("live process mount must still be reported")
 	}
+	// A process whose first thread has ended shows the same zombie, and has
+	// its mounts and files as long as another thread goes on.
+	proc3, sys3 := newAccessFixture(t)
+	coverMountinfo(t, proc3, target)
+	zombie := "902 (worker) Z 1 902 0 0 -1 0 1 0 0 0 0 0 0 0 20 0 0 0\n"
+	fakePid(t, proc3, "902", map[string]string{"cmdline": "", "stat": zombie}, nil)
+	fakePid(t, proc3, "902/task/902", map[string]string{"cmdline": "", "stat": zombie}, nil)
+	fakePid(t, proc3, "902/task/907", map[string]string{"cmdline": "worker\x00", "stat": "907 (a) b) S 1 902 0 0 -1 0 1 0 0 0 0 0 0 0 20 0 0 0\n"},
+		map[string]string{"fd/3": target, "cwd": "/", "root": "/"})
+	writeMountinfo(t, proc3+"/902/task/907/mountinfo", "1 0 "+dev+" / / rw - ext4 /dev/sdb1 rw\n", "2 1 "+dev+" "+target+" /tmp/ghost rw - ext4 /dev/sdb1 rw\n")
+	r3 := testObserver(proc3, sys3, stubRun(map[string]string{"testparm": "[global]\n", "exportfs": ""})).Check(t, target)
+	if it := requireItem(t, r3.Mounts, "container_mount", ""); it.PID != 902 || it.Command != "worker" {
+		t.Errorf("mount of a process without its first thread: %+v", it)
+	}
+	if it := requireItem(t, r3.Processes, "process_open", target); it.PID != 902 {
+		t.Errorf("file of a process without its first thread: %+v", it)
+	}
 }
 
 func TestAccessOtherMounts(t *testing.T) {
