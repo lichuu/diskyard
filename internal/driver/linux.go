@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -753,7 +754,10 @@ func (h *LinuxHost) PruneRecycleBin(_ context.Context, roots []string, sharePath
 	if err := ensureInsideRoots(roots, sharePath); err != nil {
 		return 0, err
 	}
-	if olderThanDays <= 0 {
+	// No file is older than a time.Duration can say, 292 years; more days
+	// would wrap round to a time in the future.
+	const longest = int(math.MaxInt64 / (24 * time.Hour))
+	if olderThanDays <= 0 || olderThanDays > longest {
 		return 0, nil
 	}
 	return pruneRecycleBin(roots, sharePath, time.Now().Add(-time.Duration(olderThanDays)*24*time.Hour))
