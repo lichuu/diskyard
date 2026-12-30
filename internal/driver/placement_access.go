@@ -757,7 +757,7 @@ func (o AccessObserver) scanBlock(r *AccessReport, p *accessPlacer) {
 			}
 			raw, err := os.ReadFile(filepath.Join(o.SysRoot, "block", l.Name(), "loop", "backing_file"))
 			if err != nil {
-				if alive(err) {
+				if alive(err) && !errors.Is(err, unix.ENODEV) { // else detached just now
 					c.note("%s: cannot read backing_file: %v", l.Name(), err)
 				}
 				continue

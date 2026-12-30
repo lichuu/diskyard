@@ -28,7 +28,7 @@ func busyPlacementFiles(ctx context.Context, procDirs, loops []string) (map[file
 	record := func(path, reason string) error {
 		var st unix.Stat_t
 		if err := unix.Stat(path, &st); err != nil {
-			if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ESRCH) {
+			if !alive(err) {
 				return nil
 			}
 			return err
@@ -42,15 +42,12 @@ func busyPlacementFiles(ctx context.Context, procDirs, loops []string) (map[file
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		fds, err := os.ReadDir(dir)
-		if os.IsNotExist(err) {
-			continue
-		}
+		fds, err := openHandles(dir)
 		if err != nil {
 			return nil, err
 		}
 		for _, fd := range fds {
-			if err := record(dir+"/"+fd.Name(), "open"); err != nil {
+			if err := record(fd, "open"); err != nil {
 				return nil, err
 			}
 		}
@@ -58,6 +55,9 @@ func busyPlacementFiles(ctx context.Context, procDirs, loops []string) (map[file
 
 	for _, loop := range loops {
 		raw, err := os.ReadFile(loop)
+		if !alive(err) || errors.Is(err, unix.ENODEV) {
+			continue // detached just now
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -66,6 +66,33 @@ func busyPlacementFiles(ctx context.Context, procDirs, loops []string) (map[file
 		}
 	}
 	return busy, nil
+}
+
+// openHandles lists the files a process holds open, as paths below its fd
+// directory. A process that has ended since holds none. One whose first thread
+// alone has ended shows them only below its other threads.
+func openHandles(dir string) ([]string, error) {
+	var paths []string
+	list := func(dir string) error {
+		fds, err := os.ReadDir(dir)
+		for _, fd := range fds {
+			paths = append(paths, dir+"/"+fd.Name())
+		}
+		if err != nil && alive(err) {
+			return err
+		}
+		return nil
+	}
+	if err := list(dir); err != nil || len(paths) > 0 {
+		return paths, err
+	}
+	threads, _ := filepath.Glob(filepath.Dir(dir) + "/task/[0-9]*/fd")
+	for _, dir := range threads {
+		if err := list(dir); err != nil {
+			return nil, err
+		}
+	}
+	return paths, nil
 }
 
 // placementAttrs are the attributes statx found. Tests stand in for chattr,
