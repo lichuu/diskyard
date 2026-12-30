@@ -11,6 +11,8 @@ import (
 	"diskyard/internal/domain"
 	"diskyard/internal/driver"
 	"diskyard/internal/store"
+
+	"github.com/robfig/cron/v3"
 )
 
 func TestFailedReloadPreservesRunningSchedule(t *testing.T) {
@@ -64,6 +66,62 @@ func TestFailedReloadPreservesRunningSchedule(t *testing.T) {
 	}
 	if got := len(e.cron.Entries()); got != 0 {
 		t.Fatalf("disabled job still scheduled: %d", got)
+	}
+}
+
+// The scheduler's timers stand still while the machine sleeps, and do not
+// follow a clock that is set. The schedule is built anew then, or each job
+// starts late, a second time after its missed run was made up for.
+func TestScheduleIsRebuiltAfterAClockJump(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(":memory:", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	job := domain.Job{ID: "night", Name: "night", Kind: "backup.restic", Spec: []byte(`{"paths":["/srv/media"],"repo":"local"}`), Enabled: true, Schedule: "0 3 * * *"}
+	if err := st.UpsertJob(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	e := NewEngine(st, driver.NewMock(), nil)
+	if err := e.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer e.Stop()
+	schedule := func() *cron.Cron {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		return e.cron
+	}
+	// jump makes the wall clock look as if it had moved by d more than the
+	// time that passed.
+	jump := func(d time.Duration) {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		e.builtWall = e.builtWall.Add(-d)
+	}
+	for _, step := range []struct {
+		by      time.Duration
+		rebuilt bool
+	}{{0, false}, {300 * time.Millisecond, false}, {2 * time.Hour, true}, {0, false}, {-2 * time.Hour, true}, {0, false}, {3 * time.Second, true}} {
+		before := schedule()
+		jump(step.by)
+		e.checkStore(ctx)
+		if got := schedule() != before; got != step.rebuilt {
+			t.Errorf("clock moved by %s: schedule rebuilt = %v, want %v", step.by, got, step.rebuilt)
+		}
+		if n := len(schedule().Entries()); n != 1 {
+			t.Fatalf("clock moved by %s: %d jobs scheduled, want 1", step.by, n)
+		}
+	}
+	// Small steps add up.
+	before := schedule()
+	for range 5 {
+		jump(300 * time.Millisecond)
+		e.checkStore(ctx)
+	}
+	if schedule() == before {
+		t.Error("five steps of 300 ms left the schedule as it was")
 	}
 }
 

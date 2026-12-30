@@ -44,8 +44,11 @@ type Engine struct {
 	stopping bool
 	// loaded identifies the job list the schedule was built from, so a
 	// change made by another process (the CLI, a config restore) is picked up.
-	loaded    string
-	stopWatch chan struct{}
+	loaded string
+	// built is when the schedule was built, and builtWall what the wall
+	// clock said then (see clockJumped).
+	built, builtWall time.Time
+	stopWatch        chan struct{}
 }
 
 // RunsKeptPerJob bounds each job's run history: a job run every hour keeps
@@ -112,9 +115,9 @@ func (e *Engine) Start(ctx context.Context) error {
 
 // watchStore reloads the schedule when the jobs table changed behind the
 // engine's back, so a job paused or edited from the CLI takes effect
-// without restarting the web server. It also closes runs whose process went
-// away (a command line that was killed) and runs a scheduled time that was
-// missed (the machine was asleep).
+// without restarting the web server, and when the clock jumped. It also
+// closes runs whose process went away (a command line that was killed) and
+// runs a scheduled time that was missed (the machine was asleep).
 func (e *Engine) watchStore(stop <-chan struct{}) {
 	t := time.NewTicker(30 * time.Second)
 	defer t.Stop()
@@ -123,18 +126,30 @@ func (e *Engine) watchStore(stop <-chan struct{}) {
 		case <-stop:
 			return
 		case <-t.C:
-			ctx := context.Background()
-			if fp, err := e.store.JobsFingerprint(ctx); err == nil {
-				e.mu.Lock()
-				if e.started && fp != e.loaded {
-					_ = e.reloadLocked(ctx)
-				}
-				e.mu.Unlock()
-			}
-			e.closeAbandoned(ctx, "")
-			e.catchUp(ctx)
+			e.checkStore(context.Background())
 		}
 	}
+}
+
+func (e *Engine) checkStore(ctx context.Context) {
+	if fp, err := e.store.JobsFingerprint(ctx); err == nil {
+		e.mu.Lock()
+		if e.started && (fp != e.loaded || clockJumped(e.built, e.builtWall, time.Now())) {
+			_ = e.reloadLocked(ctx)
+		}
+		e.mu.Unlock()
+	}
+	e.closeAbandoned(ctx, "")
+	e.catchUp(ctx)
+}
+
+// clockJumped reports whether the wall clock moved by more or less than the
+// time that passed since built: the machine was asleep, or its clock was
+// set. The scheduler's timers count only the time awake, so they would start
+// each job late, and once more after catchUp already ran it.
+func clockJumped(built, builtWall, now time.Time) bool {
+	moved := now.Round(0).Sub(builtWall)
+	return (moved - now.Sub(built)).Abs() > time.Second
 }
 
 // Stop stops the schedule and every run in progress, and returns once the
@@ -212,6 +227,8 @@ func (e *Engine) reloadLocked(ctx context.Context) error {
 	}
 	e.cron = next
 	e.loaded = fp
+	e.built = time.Now()
+	e.builtWall = e.built.Round(0)
 	next.Start()
 	return nil
 }
