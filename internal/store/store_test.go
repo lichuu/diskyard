@@ -3,6 +3,7 @@ package store_test
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"log"
@@ -340,5 +341,35 @@ func TestSimultaneousDatabaseOpen(t *testing.T) {
 				t.Errorf("open (upgrade=%t): %v", upgrade, err)
 			}
 		}
+	}
+}
+
+// Nobody shows the cookie of most sessions that have ended, so signing in
+// removes them.
+func TestSigningInRemovesEndedSessions(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "d.db")
+	st, err := store.Open(path, filepath.Join(dir, "k"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	add := func(name string, ends time.Duration) {
+		t.Helper()
+		if err := st.CreateSession(ctx, store.Session{TokenHash: []byte(name), Actor: "ada", Role: "admin", AuthMethod: "password", ExpiresAt: time.Now().Add(ends)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("ended", -time.Hour)
+	add("open", time.Hour)
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var names string
+	if err := db.QueryRow(`SELECT group_concat(CAST(token_hash AS TEXT)) FROM sessions`).Scan(&names); err != nil || names != "open" {
+		t.Errorf("sessions kept: %q %v", names, err)
 	}
 }

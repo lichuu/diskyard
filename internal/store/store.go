@@ -551,7 +551,17 @@ type Session struct {
 	ExpiresAt  time.Time
 }
 
+// pruneSessions removes the sessions that have ended. Only a browser that
+// still shows its cookie would have its own removed otherwise.
+func (s *Store) pruneSessions(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at < ?`, nowUTC())
+	return err
+}
+
 func (s *Store) CreateSession(ctx context.Context, sess Session) error {
+	if err := s.pruneSessions(ctx); err != nil {
+		return err
+	}
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO sessions(token_hash, actor, role, auth_method, expires_at, created_at) VALUES(?, ?, ?, ?, ?, ?)`,
 		sess.TokenHash, sess.Actor, sess.Role, sess.AuthMethod, sess.ExpiresAt.UTC().Format(time.RFC3339Nano), nowUTC(),
@@ -563,6 +573,9 @@ func (s *Store) CreateSession(ctx context.Context, sess Session) error {
 // passwordHash. Checking a password takes a while; one that is replaced
 // meanwhile gets ErrNotFound, not a session that outlives the change.
 func (s *Store) CreatePasswordSession(ctx context.Context, sess Session, passwordHash string) error {
+	if err := s.pruneSessions(ctx); err != nil {
+		return err
+	}
 	res, err := s.db.ExecContext(ctx,
 		`INSERT INTO sessions(token_hash, actor, role, auth_method, expires_at, created_at)
 		 SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM accounts WHERE name = ? AND password_hash = ?)`,
@@ -601,11 +614,6 @@ func (s *Store) GetSession(ctx context.Context, tokenHash []byte) (Session, erro
 
 func (s *Store) DeleteSession(ctx context.Context, tokenHash []byte) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash = ?`, tokenHash)
-	return err
-}
-
-func (s *Store) PruneExpiredSessions(ctx context.Context) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at < ?`, nowUTC())
 	return err
 }
 
