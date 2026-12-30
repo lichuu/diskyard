@@ -204,3 +204,12 @@ func TestCheckBackupRepoPolicyAllowsRemoteRepos(t *testing.T) {
 		}
 	}
 }
+
+func TestBackupPolicyHidesRefusedLogins(t *testing.T) {
+	s := &Server{Policy: Policy{ShareRoots: []string{"/srv"}}}
+	for _, repo := range []string{"s4:https://user:password@host/r", "local:/etc/https://user:password@host/r", "rclone:/https://user:password@host/r"} {
+		if err := s.checkBackupRepoPolicy("restic", repo); err == nil || strings.Contains(err.Error(), "password") {
+			t.Errorf("refusal of %q: %v", repo, err)
+		}
+	}
+}

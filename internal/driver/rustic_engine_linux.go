@@ -156,7 +156,7 @@ func rusticAddress(repo string, env map[string]string) (rusticAddr, error) {
 	case "rclone":
 		target := strings.TrimPrefix(repo, "rclone:")
 		if !rusticRcloneRe.MatchString(repo) || strings.HasPrefix(strings.ToLower(target), "local:") {
-			return rusticAddr{}, fmt.Errorf("rustic rclone repository %q must name a configured rclone remote", repo)
+			return rusticAddr{}, fmt.Errorf("rustic rclone repository %q must name a configured rclone remote", domain.HideRepoLogin(repo))
 		}
 		// Rustic starts rclone, which must read Diskyard's remotes.
 		return rusticAddr{repository: repo, env: []string{"RCLONE_CONFIG=" + rcloneConfigPath}, locks: rcloneLocks(target, rcloneConfigPath, nil, domain.RedactURLUserinfo)}, nil
@@ -240,7 +240,7 @@ func b2Address(repo string) (bucket, root string, err error) {
 func rusticB2(repo string, env map[string]string) (rusticAddr, error) {
 	bucket, root, err := b2Address(repo)
 	if err != nil {
-		return rusticAddr{}, fmt.Errorf("rustic cannot use B2 repository %q: %w", repo, err)
+		return rusticAddr{}, fmt.Errorf("rustic cannot use B2 repository %q: %w", domain.HideRepoLogin(repo), err)
 	}
 	b := &b2Bucket{name: bucket, keyID: env["B2_ACCOUNT_ID"], key: env["B2_ACCOUNT_KEY"]}
 	return rusticAddr{repository: "opendal:b2", b2: b, locks: b.locks(root), env: []string{

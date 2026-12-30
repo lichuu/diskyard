@@ -237,6 +237,9 @@ func lowPriority(prog string, args []string) (string, []string) {
 // in it. Runs that share it must not overlap: Rustic takes no locks.
 func RepositoryKey(repo string) string {
 	repo = strings.TrimSpace(repo)
+	if !strings.HasPrefix(repo, "sftp:") {
+		repo = domain.HideRepoLogin(repo)
+	}
 	scheme, rest, _ := strings.Cut(repo, ":")
 	switch scheme {
 	case "s3":

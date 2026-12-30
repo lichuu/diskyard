@@ -104,6 +104,9 @@ func (s *Server) checkBackupRepoPolicy(tool, repo string) error {
 		return fmt.Errorf("local %s repository %q must be an absolute path inside agent policy shareRoots", tool, domain.HideRepoLogin(repo))
 	}
 	if err := s.checkPathInsidePolicy(local); err != nil {
+		if domain.HideRepoLogin(local) != local {
+			return fmt.Errorf("local %s repository %q must be a clean absolute path inside agent policy shareRoots", tool, domain.HideRepoLogin(repo))
+		}
 		return fmt.Errorf("%s repository: %w", tool, err)
 	}
 	return nil
@@ -124,7 +127,7 @@ func backupRepoLocalPath(tool, repo string) (string, bool, error) {
 			if p == "rclone:" {
 				target := strings.TrimPrefix(repo, p)
 				if !rcloneRemoteRe.MatchString(target) || strings.HasPrefix(strings.ToLower(target), "local:") {
-					return "", false, fmt.Errorf("restic rclone repository %q must name a configured rclone remote", repo)
+					return "", false, fmt.Errorf("restic rclone repository %q must name a configured rclone remote", domain.HideRepoLogin(repo))
 				}
 			}
 			return "", false, nil

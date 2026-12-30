@@ -574,3 +574,15 @@ func TestResticWithoutAzure(t *testing.T) {
 		t.Errorf("a backup with it: %v", err)
 	}
 }
+
+func TestRefusedRepositoryHidesLogin(t *testing.T) {
+	for _, prefix := range []string{"s4:", "rest:", "local:", "b2:", "gs:", "azure:", "swift:", "rclone:/"} {
+		repo := prefix + "https://user:password@host/../r"
+		if _, err := rusticAddress(repo, nil); err == nil || strings.Contains(err.Error(), "password") {
+			t.Errorf("refusal of %q: %v", repo, err)
+		}
+		if key := RepositoryKey(strings.Replace(repo, "/../", "/", 1) + "?bad"); strings.Contains(key, "password") {
+			t.Errorf("job destination shows login: %s", key)
+		}
+	}
+}

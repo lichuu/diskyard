@@ -188,7 +188,7 @@ type azureStore struct {
 func rusticAzure(repo string, env map[string]string) (rusticAddr, error) {
 	container, root, err := bucketAddress(repo, "azure", azureContainerRe)
 	if err != nil {
-		return rusticAddr{}, fmt.Errorf("rustic cannot use Azure repository %q: %w", repo, err)
+		return rusticAddr{}, fmt.Errorf("rustic cannot use Azure repository %q: %w", domain.HideRepoLogin(repo), err)
 	}
 	if env == nil {
 		return rusticAddr{repository: "opendal:azblob"}, nil
@@ -332,7 +332,7 @@ type gcsStore struct {
 func rusticGCS(repo string, env map[string]string) (rusticAddr, error) {
 	bucket, root, err := bucketAddress(repo, "gs", gcsBucketRe)
 	if err != nil {
-		return rusticAddr{}, fmt.Errorf("rustic cannot use Google Cloud Storage repository %q: %w", repo, err)
+		return rusticAddr{}, fmt.Errorf("rustic cannot use Google Cloud Storage repository %q: %w", domain.HideRepoLogin(repo), err)
 	}
 	if env == nil {
 		return rusticAddr{repository: "opendal:gcs"}, nil
@@ -635,7 +635,7 @@ var sshAlgorithmRe = regexp.MustCompile(`^[a-z0-9][a-z0-9@.-]*$`)
 func rusticSwift(repo string, env map[string]string) (rusticAddr, error) {
 	container, root, err := bucketAddress(repo, "swift", swiftContainerRe)
 	if err != nil || !strings.HasPrefix(repo, "swift:"+container+":/") {
-		return rusticAddr{}, fmt.Errorf("rustic cannot use Swift repository %q: give it as swift:name:/[folder]", repo)
+		return rusticAddr{}, fmt.Errorf("rustic cannot use Swift repository %q: give it as swift:name:/[folder]", domain.HideRepoLogin(repo))
 	}
 	target := rcloneRemoteName + ":" + strings.TrimSuffix(container+root, "/")
 	a := rusticAddr{repository: "rclone:" + target}
@@ -730,5 +730,5 @@ func remoteKey(repo string) string {
 			return scheme + ":" + bucket + ":" + strings.Trim(path.Join("/", prefix), "/")
 		}
 	}
-	return strings.TrimRight(repo, "/")
+	return strings.TrimRight(domain.HideRepoLogin(repo), "/")
 }
