@@ -223,6 +223,8 @@
   let newDefAclPerm = $state('rwx');
 
   const loadOrder = answerOrder();
+  // The folder whose contents the list shows.
+  let listedPath = '';
   async function loadAll(silent = false) {
     if (!silent) {
       err = '';
@@ -253,11 +255,16 @@
     // Another folder may have been opened while this one was being read.
     if (browsing !== folderBrowsePath) return;
     if (fRes.data) {
+      listedPath = browsing;
       folders = fRes.data.folders ?? [];
       folderRoots = fRes.data.roots ?? [];
       if (!fPathTouched) {
         fPath = folderBrowsePath ? `${folderBrowsePath}/new-folder` : defaultNewFolderPath(folderRoots);
       }
+    } else if (fRes.error && !('response' in fRes)) {
+      // No answer at all: stay in the folder the list shows.
+      if (!silent || browsing !== listedPath) err = apiErr(fRes.error);
+      folderBrowsePath = listedPath;
     } else if (fRes.error && folderBrowsePath) {
       // The folder being browsed went away: back to the share roots.
       folderBrowsePath = '';
