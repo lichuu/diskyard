@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 
+	"github.com/go-chi/chi/v5"
+
 	"diskyard/internal/auth"
 	"diskyard/internal/store"
 )
@@ -22,6 +24,9 @@ func (s *Server) LocalHandler(p auth.Principal) http.Handler {
 		r.Header.Del("Authorization")
 		r.Header.Del("Cookie")
 		ctx := context.WithValue(store.WithActor(r.Context(), p.Actor), principalKey{}, p)
+		// A tool called over HTTP hands on the context of that request. With the
+		// router's notes in it, this one would be routed as a POST too.
+		ctx = context.WithValue(ctx, chi.RouteCtxKey, (*chi.Context)(nil))
 		h.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
