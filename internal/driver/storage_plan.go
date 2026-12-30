@@ -154,6 +154,24 @@ var virtualDiskRe = regexp.MustCompile(`^(loop|ram|zram|zd|nbd|sr|md|dm-|fd)`)
 type planIDs struct {
 	replay []string
 	used   []string
+	// disks are the disks the request names, as they were found.
+	disks []diskIdentity
+}
+
+// diskIdentity is what tells a disk from another one that has its device name
+// now: its serial number and size, and what is on it.
+type diskIdentity struct {
+	Serial, Type, FSType, UUID string
+	Size                       int64
+	Parts                      []diskIdentity
+}
+
+func identityOf(d blockDev) diskIdentity {
+	id := diskIdentity{Serial: d.Serial, Type: d.Type, FSType: d.FSType, UUID: d.UUID, Size: d.Size}
+	for _, c := range d.Children {
+		id.Parts = append(id.Parts, identityOf(c))
+	}
+	return id
 }
 
 func (p *planIDs) uuid() string {
@@ -192,6 +210,7 @@ type storedPlan struct {
 	plan    domain.StoragePlan
 	req     domain.StorageOpRequest
 	ids     []string
+	disks   []diskIdentity
 	expires time.Time
 }
 
@@ -221,7 +240,7 @@ func (s *storagePlans) make(env storageEnv, req domain.StorageOpRequest) (domain
 	}
 	exp := now.Add(storagePlanTTL)
 	plan.ExpiresAt = exp.UTC().Format(time.RFC3339)
-	s.plans[plan.PlanID] = storedPlan{plan: plan, req: req, ids: ids.used, expires: exp}
+	s.plans[plan.PlanID] = storedPlan{plan: plan, req: req, ids: ids.used, disks: ids.disks, expires: exp}
 	return plan, nil
 }
 
@@ -264,12 +283,13 @@ func (s *storagePlans) takeStored(env storageEnv, req domain.ExecutePlanRequest)
 	if expired {
 		return storedPlan{}, fmt.Errorf("storage plan expired %s ago: plan it again", s.now().Sub(sp.expires).Round(time.Second))
 	}
-	again, err := buildStoragePlan(env, sp.req, &planIDs{replay: sp.ids})
+	ids := &planIDs{replay: sp.ids}
+	again, err := buildStoragePlan(env, sp.req, ids)
 	if err != nil {
 		return storedPlan{}, fmt.Errorf("storage plan no longer safe to run: %w", err)
 	}
 	if !reflect.DeepEqual(again.Steps, sp.plan.Steps) || !reflect.DeepEqual(again.Disks, sp.plan.Disks) ||
-		!reflect.DeepEqual(again.Undo, sp.plan.Undo) ||
+		!reflect.DeepEqual(again.Undo, sp.plan.Undo) || !reflect.DeepEqual(ids.disks, sp.disks) ||
 		!sameApprovedStorage(sp.plan.ApprovedAssignments, again.ApprovedAssignments) {
 		return storedPlan{}, errors.New("the disks or pools changed since this plan was made: plan it again")
 	}
@@ -470,6 +490,7 @@ func (b *planBuilder) disk(path string) (blockDev, error) {
 		return blockDev{}, fmt.Errorf("%s is named twice", path)
 	}
 	b.claimed = append(b.claimed, d.Name)
+	b.ids.disks = append(b.ids.disks, identityOf(d))
 	return d, nil
 }
 

@@ -377,6 +377,51 @@ func TestStoragePlansExpireAndAreCheckedAgain(t *testing.T) {
 	}
 }
 
+// A disk without a /dev/disk/by-id name is known by its kernel name only, which
+// another disk may have by the time the plan is confirmed.
+func TestAPlanDoesNotRunOnAnotherDiskWithTheSameName(t *testing.T) {
+	t.Parallel()
+	old := blockDev{Path: "/dev/sdx", Name: "sdx", Type: "disk", Size: 2 * tb, Serial: "OLD", FSType: "ext4", UUID: "u-old"}
+	part := func(d blockDev, uuid string) blockDev {
+		d.FSType, d.UUID = "", ""
+		d.Children = []blockDev{{Path: "/dev/sdx1", Name: "sdx1", Type: "part", Size: tb, FSType: "ext4", UUID: uuid}}
+		return d
+	}
+	blank := blockDev{Path: "/dev/sdx", Name: "sdx", Type: "disk", Size: 2 * tb, Serial: "OLD"}
+	wipe := domain.StorageOpRequest{Action: "wipe_disk", Kind: "disk", Devices: []string{"/dev/sdx"}}
+	create := domain.StorageOpRequest{Action: "create_pool", Kind: "btrfs", Pool: "media", Layout: "single", Devices: []string{"/dev/sdx"}}
+	for _, tc := range []struct {
+		name   string
+		req    domain.StorageOpRequest
+		before blockDev
+		change func(*blockDev)
+		runs   bool
+	}{
+		{"the same disk", wipe, old, func(*blockDev) {}, true},
+		{"another serial number", wipe, old, func(d *blockDev) { d.Serial = "NEW" }, false},
+		{"another size", wipe, old, func(d *blockDev) { d.Size = 8 * tb }, false},
+		{"another filesystem", wipe, old, func(d *blockDev) { d.UUID = "u-new" }, false},
+		{"another partition", wipe, part(old, "u-old"), func(d *blockDev) { *d = part(*d, "u-new") }, false},
+		{"blank, the same", create, blank, func(*blockDev) {}, true},
+		{"blank, another serial number", create, blank, func(d *blockDev) { d.Serial = "NEW" }, false},
+	} {
+		env := newFakeEnv()
+		env.disks["sdx"] = tc.before
+		s := newStoragePlans()
+		p, err := s.make(env, tc.req)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		now := tc.before
+		tc.change(&now)
+		env.disks["sdx"] = now
+		_, err = s.take(env, domain.ExecutePlanRequest{PlanID: p.PlanID, ConfirmPhrase: p.ConfirmPhrase})
+		if tc.runs && err != nil || !tc.runs && (err == nil || !strings.Contains(err.Error(), "plan it again") && !strings.Contains(err.Error(), "no longer safe")) {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+	}
+}
+
 func TestWipeDiskAlsoWipesPartitions(t *testing.T) {
 	t.Parallel()
 	env := newFakeEnv()
