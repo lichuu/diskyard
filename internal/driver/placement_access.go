@@ -572,8 +572,12 @@ func (o AccessObserver) scanMaps(base, pidName string, pid int, cmd string, c *A
 	seen := map[fileKey]bool{}
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
-		fl := strings.Fields(sc.Text())
-		if len(fl) < 6 || strings.HasPrefix(fl[5], "[") {
+		header, name, found := strings.Cut(sc.Text(), "/")
+		if !found {
+			continue
+		}
+		fl := strings.Fields(header)
+		if len(fl) != 5 {
 			continue
 		}
 		maj, min, ok := strings.Cut(fl[3], ":")
@@ -588,7 +592,7 @@ func (o AccessObserver) scanMaps(base, pidName string, pid int, cmd string, c *A
 			continue
 		}
 		seen[key] = true
-		recorded := strings.Join(fl[5:], " ")
+		recorded := "/" + name
 		h, err := p.handleAt(base+"/map_files/"+fl[0], recorded, pidName, base)
 		if err != nil {
 			h = &accessHandle{recorded: recorded, pid: pidName, procBase: base, sbDev: key.dev, ino: key.ino, mode: unix.S_IFREG}

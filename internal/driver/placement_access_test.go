@@ -130,7 +130,7 @@ func TestAccessProcesses(t *testing.T) {
 	if err := os.Mkdir(target+"/sub", 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range []string{target + "/data.bin", target + "/sub/nested.bin", target + "/app.bin"} {
+	for _, f := range []string{target + "/data.bin", target + "/sub/nested.bin", target + "/app  file.bin"} {
 		if err := os.WriteFile(f, []byte("x"), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -146,7 +146,7 @@ func TestAccessProcesses(t *testing.T) {
 	fakePid(t, proc, "4242",
 		map[string]string{
 			"cmdline": "holder\x00--running\x00",
-			"maps":    mapLineFor(target+"/app.bin") + "7fff00000000-7fff00001000 r--p 00000000 00:00 0 [vvar]\n",
+			"maps":    mapLineFor(target+"/app  file.bin") + "7fff00000000-7fff00001000 r--p 00000000 00:00 0 [vvar]\n",
 		},
 		map[string]string{
 			"fd/3": target + "/data.bin",
@@ -166,7 +166,7 @@ func TestAccessProcesses(t *testing.T) {
 	requireItem(t, r.Processes, "process_open", alias)
 	requireItem(t, r.Processes, "process_open", target+"/sub/nested.bin")
 	requireItem(t, r.Processes, "process_cwd", target+"/sub")
-	requireItem(t, r.Processes, "process_map", target+"/app.bin")
+	requireItem(t, r.Processes, "process_map", target+"/app  file.bin")
 	for _, i := range r.Processes.Items {
 		if i.PID != 4242 || i.Command != "holder --running" {
 			t.Fatalf("missing pid/command: %+v", i)
