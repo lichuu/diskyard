@@ -399,8 +399,12 @@
     await load();
   }
 
+  // Counts the destination forms opened, so a late save leaves a newer one.
+  let routeFormNumber = 0;
+
   async function saveAlertRoute(e: SubmitEvent) {
     e.preventDefault();
+    const number = routeFormNumber;
     err = '';
     const name = arName.trim();
     const editing = editingRoute;
@@ -439,9 +443,11 @@
       toast.err(err);
     } else {
       toast.ok(`Saved "${name}".`);
-      clearDirty('alert-route');
-      arSecret = '';
-      routeForm = null;
+      if (number === routeFormNumber) {
+        clearDirty('alert-route');
+        arSecret = '';
+        routeForm = null;
+      }
       await load();
     }
   }
@@ -449,6 +455,7 @@
   async function openRouteForm(r: AlertRoute | null) {
     if (routeForm !== null && !(await confirmDiscard(['alert-route']))) return;
     clearDirty('alert-route');
+    routeFormNumber++;
     const c = r?.config ?? {};
     arName = r?.name ?? '';
     arEnabled = r?.enabled ?? true;

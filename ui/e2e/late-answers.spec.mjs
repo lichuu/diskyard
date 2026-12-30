@@ -195,6 +195,28 @@ for (const link of [false, true]) {
   });
 }
 
+test('a destination saved late leaves the other destination’s form open', async ({ page }) => {
+  const route = (id) => ({ id, name: id, kind: 'ntfy', enabled: true, endpoint: 'https://example.com/' + id, minLevel: 'warning', hasSecret: false });
+  await page.route('**/api/v1/alerts', (r) => r.fulfill({ json: { active: [], routes: [route('one'), route('two')], settings: { remindHours: 24, limits: {} } } }));
+  await page.goto('/#/system/alerts');
+  const edit = async (name) => {
+    const card = page.locator('li.card').filter({ has: page.locator('.card-title', { hasText: new RegExp(`^${name}$`) }) });
+    await card.locator('summary', { hasText: 'More' }).click();
+    await card.getByRole('button', { name: 'Edit', exact: true }).click();
+  };
+  await edit('one');
+  const field = page.getByLabel('Name', { exact: true });
+  await field.fill('first');
+  const held = await holdResponse(page, '**/api/v1/alerts/routes', {});
+  await page.getByText('Save destination').click();
+  await held.started;
+  await edit('two');
+  await discard(page);
+  await expect(field).toHaveValue('two');
+  await held.finish();
+  await expect(field).toHaveValue('two');
+});
+
 test('a late stop does not put the old operation into the next plan', async ({ page }) => {
   await page.goto('/#/storage');
   const scrub = async () => {
