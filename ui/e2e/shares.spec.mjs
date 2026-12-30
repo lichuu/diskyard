@@ -1,4 +1,4 @@
-import { test, expect } from './test.mjs';
+import { test, expect, holdResponse } from './test.mjs';
 
 async function signIn(page) {
   await page.goto('/');
@@ -256,4 +256,37 @@ test('Delete in a share menu asks first, with the focus in the question', async 
   await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
   await dialog.getByRole('button', { name: 'Cancel' }).click();
   await expect(shareRow(page, 'media')).toBeVisible();
+});
+
+test('folder permissions stay on the last folder picked when the first reply comes late', async ({ page }) => {
+  await signIn(page);
+  await page.goto('/#/shares/folders');
+  const first = await holdResponse(page, '**/api/v1/folders/perms?*');
+  await page.locator('li[data-folder="/mnt/tank"] .row-toggle').click();
+  await first.started;
+  const media = page.locator('li[data-folder="/srv/media"]');
+  await media.locator('.row-toggle').click();
+  await media.getByLabel('Owner', { exact: true }).fill('alice');
+  await first.finish();
+  await expect(media.getByLabel('Owner', { exact: true })).toHaveValue('alice');
+});
+
+test('folder permissions never apply unfinished access entries to another folder', async ({ page }) => {
+  await signIn(page);
+  await page.goto('/#/shares/folders');
+  await page.route('**/api/v1/folders/perms?*', (route) => route.fulfill({ json: {
+    path: new URL(route.request().url()).searchParams.get('path'),
+    aclSupport: true, owner: 'root', group: 'users', mode: '0755',
+  } }));
+  await page.locator('li[data-folder="/mnt/tank"] .row-toggle').click();
+  await page.locator('form.perms summary').click();
+  await page.getByLabel('Name', { exact: true }).fill('alice');
+  await page.getByLabel('Name for new files').fill('bob');
+  const media = page.locator('li[data-folder="/srv/media"]');
+  await media.locator('.row-toggle').click();
+  await page.getByRole('button', { name: 'Discard Changes' }).click();
+  await page.route('**/api/v1/folders/perms', (route) => route.abort());
+  const sent = page.waitForRequest('**/api/v1/folders/perms');
+  await media.getByRole('button', { name: 'Apply' }).click();
+  expect((await sent).postDataJSON()).toMatchObject({ path: '/srv/media', acl: [], defaultAcl: [] });
 });

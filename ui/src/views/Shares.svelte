@@ -813,25 +813,30 @@
   }
 
   function permsSnapshot(): string {
-    return JSON.stringify([permsTarget, permsRecursive, permsIncludeHardLinks]);
+    return JSON.stringify([permsTarget, permsRecursive, permsIncludeHardLinks, newAclName, newDefAclName]);
   }
   let permsBaseline = $state('');
 
   async function closePerms(): Promise<boolean> {
-    if (!(await confirmDiscard(['folder-perms']))) return false;
+    if (permsBusy || !(await confirmDiscard(['folder-perms']))) return false;
     permsTarget = null;
     permsInitial = null;
     permsReport = null;
     return true;
   }
 
+  let permsRequest = 0;
   async function openPerms(path: string) {
-    if (!(await confirmDiscard(['folder-perms']))) return;
+    if (!(await closePerms())) return;
+    const request = ++permsRequest;
+    newAclName = newDefAclName = '';
+    newAclKind = newDefAclKind = 'user';
+    newAclPerm = newDefAclPerm = 'rwx';
     err = '';
     permsRecursive = false;
     permsIncludeHardLinks = false;
-    permsReport = null;
     const res = await api.GET('/api/v1/folders/perms', { params: { query: { path } } });
+    if (request !== permsRequest) return;
     if (res.error) {
       err = apiErr(res.error);
       toast.err(err);

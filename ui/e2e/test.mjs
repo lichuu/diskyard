@@ -10,3 +10,25 @@ export const test = base.extend({
   },
 });
 export { expect };
+
+// Let a later request finish first, then wait for the browser to read this one.
+export async function holdResponse(page, url) {
+  const held = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  await page.route(url, async (route) => {
+    const response = await route.fetch();
+    held.resolve(route.request());
+    await release.promise;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  return {
+    started: held.promise,
+    async finish() {
+      const request = await held.promise;
+      const done = page.waitForEvent('requestfinished', (r) => r === request);
+      release.resolve();
+      await done;
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    },
+  };
+}
