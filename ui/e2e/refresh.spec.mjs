@@ -1,0 +1,24 @@
+import { test, expect, holdResponse } from './test.mjs';
+
+test.beforeEach(async ({ page }) => {
+  await page.goto('/');
+  await page.getByLabel('Password', { exact: true }).fill('dev-password');
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
+});
+
+const refresh = (page) => page.getByRole('button', { name: 'Refresh', exact: true }).first().click();
+
+test('a slow storage report cannot put an old pool back on Overview', async ({ page }) => {
+  const pool = (name) => ({ pools: [{ name, kind: 'zfs', sizeBytes: 100, usedBytes: 10, state: 'online' }] });
+  const url = '**/api/v1/storage';
+  await page.route(url, (route) => route.fulfill({ json: pool('new-pool') }));
+  const old = await holdResponse(page, url, pool('old-pool'));
+  await refresh(page);
+  await old.started;
+  await refresh(page);
+  const latest = page.getByText('new-pool', { exact: true });
+  await expect(latest).toBeVisible();
+  await old.finish();
+  await expect(latest).toBeVisible();
+});

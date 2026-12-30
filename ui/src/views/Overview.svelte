@@ -165,11 +165,13 @@
   }
 
   // The storage report is the slow one: on live ticks, at most once a minute.
+  let poolRequest = 0;
   async function loadPools(silent: boolean) {
     if (silent && Date.now() - poolsAt < 60_000) return;
     poolsAt = Date.now();
+    const request = ++poolRequest;
     const res = await api.GET('/api/v1/storage').catch(() => null);
-    if (res?.data) {
+    if (request === poolRequest && res?.data) {
       pools = res.data.pools ?? [];
       const at = Date.parse(res.data.checkedAt ?? '');
       storageAt = Number.isFinite(at) ? at / 1000 : Date.now() / 1000;
