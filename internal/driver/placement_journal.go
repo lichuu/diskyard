@@ -430,6 +430,8 @@ type HandoffJournal struct {
 	// the record from before or after it, so this journal stops changing
 	// anything until it is opened again and reads what is really there.
 	failed error
+	// readOnly: opened beside an operation that may be writing the journal.
+	readOnly bool
 }
 
 // CorruptHandoff is a record that could not be read. It is left on disk exactly
@@ -445,20 +447,37 @@ type CorruptHandoff struct {
 // and reads the records left there. A directory that cannot be read at all is
 // an error, because the handoffs it may hold are unknown; records that cannot be
 // read are reported by Corrupt instead and only block their own path.
+//
+// It also takes away what an interrupted write left, so only the operation
+// that holds the rule may open it. Everybody else uses ReadHandoffJournal.
 func OpenHandoffJournal(dir string) (*HandoffJournal, error) {
 	return openHandoffJournal(dir, osHandoffFS{})
 }
 
+// ReadHandoffJournal reads the journal in dir and changes nothing, now or
+// later: a move of the rule may be writing it.
+func ReadHandoffJournal(dir string) (*HandoffJournal, error) {
+	return newHandoffJournal(dir, osHandoffFS{}, true)
+}
+
 func openHandoffJournal(dir string, fsys handoffFS) (*HandoffJournal, error) {
+	return newHandoffJournal(dir, fsys, false)
+}
+
+func newHandoffJournal(dir string, fsys handoffFS, readOnly bool) (*HandoffJournal, error) {
 	j := &HandoffJournal{
 		dir:         dir,
 		fs:          fsys,
+		readOnly:    readOnly,
 		byID:        map[string]HandoffRecord{},
 		byPath:      map[string]string{},
 		corruptPath: map[string]bool{},
 	}
 	if err := j.load(); err != nil {
 		return nil, err
+	}
+	if readOnly {
+		j.failed = errors.New("the handoff journal was opened for reading only")
 	}
 	return j, nil
 }
@@ -715,8 +734,10 @@ func (j *HandoffJournal) write(rec HandoffRecord) error {
 // load reads what is in the directory. Nothing here is written to, and no record
 // is skipped quietly: an unreadable one is reported and holds its path.
 func (j *HandoffJournal) load() error {
-	if err := j.fs.MkdirAll(j.dir); err != nil {
-		return fmt.Errorf("handoff journal: %w", err)
+	if !j.readOnly {
+		if err := j.fs.MkdirAll(j.dir); err != nil {
+			return fmt.Errorf("handoff journal: %w", err)
+		}
 	}
 	names, err := j.fs.ReadDir(j.dir)
 	if err != nil {
@@ -730,8 +751,11 @@ func (j *HandoffJournal) load() error {
 		switch {
 		case strings.HasSuffix(name, journalExt+".tmp"):
 			// A write that never got as far as the rename. It describes nothing
-			// the disk has to honour, so it is only junk of our own.
-			_ = j.fs.Remove(j.dir + "/" + name)
+			// the disk has to honour, so it is only junk of our own, unless
+			// a move is about to rename it.
+			if !j.readOnly {
+				_ = j.fs.Remove(j.dir + "/" + name)
+			}
 		case strings.HasSuffix(name, journalExt):
 			j.loadRecord(j.dir+"/"+name, name)
 		}
@@ -757,6 +781,9 @@ func (j *HandoffJournal) loadRecord(full, name string) {
 		return
 	}
 	raw, err := j.fs.ReadFile(full)
+	if j.readOnly && errors.Is(err, fs.ErrNotExist) {
+		return // the move finished that file meanwhile
+	}
 	if err != nil {
 		corrupt(fmt.Sprintf("cannot be read: %v", err))
 		return

@@ -103,7 +103,9 @@ type LinuxHost struct {
 }
 
 func NewLinux() *LinuxHost {
-	return &LinuxHost{plans: newStoragePlans(), placement: placementHostState{grants: &sync.Map{}}}
+	h := &LinuxHost{plans: newStoragePlans(), placement: placementHostState{grants: &sync.Map{}}}
+	h.placement.held = func(ruleID string) bool { return h.operations().holds(domain.PlacementRuleKey(ruleID)) }
+	return h
 }
 
 func findTool(name string) string {

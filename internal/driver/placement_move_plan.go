@@ -50,6 +50,8 @@ type placementHostState struct {
 	// grants are the moves the server asked this agent to plan, by rule id:
 	// the saved rule as the server resolved it, and the window it may hold.
 	grants *sync.Map
+	// held reports whether an operation of a rule is running.
+	held func(ruleID string) bool
 }
 
 // placementGrant is one planned move's saved rule and maintenance window.
@@ -205,7 +207,12 @@ func (e linuxStorageEnv) placementBlockedHandoffs(job placementMoveJob) ([]strin
 	if _, err := os.Stat(job.JournalDir); errors.Is(err, os.ErrNotExist) {
 		return nil, 0, nil // no run ever started: nothing to reconcile
 	}
-	journal, err := OpenHandoffJournal(job.JournalDir)
+	if e.placement.held != nil && e.placement.held(job.RuleID) {
+		// The files change under the records while a move runs. The plan is
+		// made again when it is confirmed, which waits for that move.
+		return nil, 0, nil
+	}
+	journal, err := ReadHandoffJournal(job.JournalDir)
 	if err != nil {
 		return nil, 0, err
 	}

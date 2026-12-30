@@ -34,6 +34,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -183,7 +184,15 @@ type placementParityDeps struct {
 func releaseCoveredCopies(ctx context.Context, dir string, deps placementParityDeps) (placementParityRelease, error) {
 	var out placementParityRelease
 	if deps.hold != nil {
-		// Only one may work on the rule's journal: this, or a move.
+		// Most rules keep no copies. Only one may work on the journal of one
+		// that does: this, or a move.
+		journal, err := ReadHandoffJournal(dir)
+		if err != nil {
+			return out, err
+		}
+		if !slices.ContainsFunc(journal.Unfinished(), func(r HandoffRecord) bool { return r.Phase == PhaseRetired }) {
+			return out, nil
+		}
 		release, why := deps.hold()
 		if why != "" {
 			return out, errors.New(why)

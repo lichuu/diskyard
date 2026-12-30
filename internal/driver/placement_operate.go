@@ -498,7 +498,7 @@ func (e linuxStorageEnv) placementHandoffs(ruleID string) ([]HandoffRecord, []Co
 	} else if err != nil {
 		return nil, nil, err
 	}
-	j, err := OpenHandoffJournal(dir)
+	j, err := ReadHandoffJournal(dir)
 	if err != nil {
 		return nil, nil, err
 	}
