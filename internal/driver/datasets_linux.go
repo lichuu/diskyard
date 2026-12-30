@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -615,51 +614,43 @@ func setDirAttrs(r *os.Root, name string, perm os.FileMode, from os.FileInfo, ke
 // and given their real mode last, so a read-only directory in the snapshot
 // can still be filled.
 func copyTreeBetweenRoots(src *os.Root, srcDir string, dst *os.Root, dstDir string) error {
-	type dirAttr struct {
-		name string
-		info os.FileInfo
-	}
-	var dirs []dirAttr
-	err := fs.WalkDir(src.FS(), srcDir, func(cur string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		rel := strings.TrimPrefix(strings.TrimPrefix(cur, srcDir), "/")
-		target := dstDir
-		if rel != "" {
-			target = path.Join(dstDir, rel)
-		}
-		switch {
-		case d.IsDir():
-			info, err := d.Info()
-			if err != nil {
-				return err
-			}
-			if err := dst.Mkdir(target, 0o700); err != nil {
-				return err
-			}
-			dirs = append(dirs, dirAttr{name: target, info: info})
-			return nil
-		case d.Type().IsRegular():
-			return copyFileBetweenRoots(src, cur, dst, target)
-		default:
-			// Symlinks, sockets, FIFOs and devices are not restored.
-			return nil
-		}
-	})
+	// Read through the root directly: io/fs paths have to be UTF-8.
+	dir, err := src.OpenFile(srcDir, os.O_RDONLY|syscall.O_DIRECTORY, 0)
 	if err != nil {
 		return err
 	}
-	for i := len(dirs) - 1; i >= 0; i-- {
-		perm := dirs[i].info.Mode().Perm()
-		if perm&0o700 == 0 {
-			perm |= 0o700
+	info, err := dir.Stat()
+	if err != nil {
+		_ = dir.Close()
+		return err
+	}
+	entries, err := dir.ReadDir(-1)
+	_ = dir.Close()
+	if err != nil {
+		return err
+	}
+	if err := dst.Mkdir(dstDir, 0o700); err != nil {
+		return err
+	}
+	for _, d := range entries {
+		from, to := path.Join(srcDir, d.Name()), path.Join(dstDir, d.Name())
+		switch {
+		case d.IsDir():
+			err = copyTreeBetweenRoots(src, from, dst, to)
+		case d.Type().IsRegular():
+			err = copyFileBetweenRoots(src, from, dst, to)
+		default:
+			continue
 		}
-		if err := setDirAttrs(dst, dirs[i].name, perm, dirs[i].info, true); err != nil {
+		if err != nil {
 			return err
 		}
 	}
-	return nil
+	perm := info.Mode().Perm()
+	if perm&0o700 == 0 {
+		perm |= 0o700
+	}
+	return setDirAttrs(dst, dstDir, perm, info, true)
 }
 
 // --- Filesystem vs. Share Permission Conflict Warnings ---

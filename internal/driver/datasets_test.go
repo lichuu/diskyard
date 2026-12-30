@@ -381,10 +381,21 @@ func TestListAndRestoreSnapshotFilesAndEscapeProtection(t *testing.T) {
 		t.Fatalf("live file was modified! got %q err=%v", string(gotLive), err)
 	}
 
+	// Linux file and folder names need not be UTF-8.
+	odd := "old-\xff/plan-\xfe"
+	if err := os.Mkdir(filepath.Join(zfsSnap, "docs", filepath.Dir(odd)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(zfsSnap, "docs", odd), []byte("old plan"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	// Restore directory side-by-side: regular nested files copied, escaping symlink skipped.
 	restoredDir, err := h.RestoreSnapshotFile(ctx, roots, zfsShare, "daily-20261211", "docs", zfsShare)
 	if err != nil {
 		t.Fatalf("RestoreSnapshotFile(dir): %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(restoredDir, odd)); err != nil || string(b) != "old plan" {
+		t.Fatalf("restored file with original name: %q, %v", b, err)
 	}
 	gotPlan, err := os.ReadFile(filepath.Join(restoredDir, "nested", "plan.md"))
 	if err != nil || string(gotPlan) != "plan-v1" {
