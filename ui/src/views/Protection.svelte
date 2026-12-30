@@ -3,7 +3,7 @@
   import HostKeys from '../components/HostKeys.svelte';
   import { tick, untrack } from 'svelte';
   import { isReadOnlySession, type SessionLike } from '../lib/access';
-  import { api, apiErr, fmtBytes } from '../lib/client';
+  import { api, apiErr, requestError, fmtBytes } from '../lib/client';
   import {
     buildJobSpec,
     extractResticRepos,
@@ -53,7 +53,7 @@
   import { shareGroups, type ShareGroupId } from '../lib/overview';
   import { refreshNotices } from '../lib/notices.svelte';
   import { setNoBackup } from '../lib/noBackup.svelte';
-  import { confirmAction, toast, uiState } from '../lib/ui.svelte';
+  import { confirmAction, submitOnce, toast, uiState } from '../lib/ui.svelte';
   import { clearDirty, confirmDiscard, trackDirty } from '../lib/dirty.svelte';
   import { GROWTH_RANGE, costWords, fmtDecimal, growthReadings, usageFacts, withUsage } from '../lib/backupSize';
   import { usagePoints, usageWords } from '../lib/usage';
@@ -204,7 +204,7 @@
     const timer = setTimeout(async () => {
       const res = await api.GET('/api/v1/backups/credentials', {
         params: { query: { tool: 'restic', repo, shareId, exclude: exclude.length ? exclude : undefined } },
-      });
+      }).catch(requestError);
       if (stale) return;
       jSavedRepo = res.data?.passwordSet ? repo : '';
       const { shareBytes, shareMonthlyCost: cost } = res.data ?? {};
@@ -407,8 +407,9 @@
     return undefined;
   }
 
+  let starting = $state<Record<string, boolean>>({});
   function isJobRunning(job: Job): boolean {
-    return Boolean(activeRunForJob(job));
+    return starting[job.id] || Boolean(activeRunForJob(job));
   }
 
   function pickKind(kind: string) {
@@ -465,13 +466,13 @@
     if (!silent) err = '';
     const report = loadReadiness();
     const [jRes, sRes, cRes, stRes, sessRes, fRes, pRes] = await Promise.all([
-      api.GET('/api/v1/jobs'),
-      api.GET('/api/v1/shares'),
-      api.GET('/api/v1/cloud/remotes'),
-      api.GET('/api/v1/storage'),
-      session && silent ? Promise.resolve(null) : api.GET('/api/v1/session'),
-      api.GET('/api/v1/storage/folders'),
-      Object.keys(providerFields).length > 0 ? Promise.resolve(null) : api.GET('/api/v1/cloud/providers'),
+      api.GET('/api/v1/jobs').catch(requestError),
+      api.GET('/api/v1/shares').catch(requestError),
+      api.GET('/api/v1/cloud/remotes').catch(requestError),
+      api.GET('/api/v1/storage').catch(requestError),
+      session && silent ? Promise.resolve(null) : api.GET('/api/v1/session').catch(requestError),
+      api.GET('/api/v1/storage/folders').catch(requestError),
+      Object.keys(providerFields).length > 0 ? Promise.resolve(null) : api.GET('/api/v1/cloud/providers').catch(requestError),
     ]);
     if (pRes?.data) providerFields = pRes.data.providers ?? {};
     if (fRes.data) folderRules = fRes.data.rules ?? [];
@@ -748,7 +749,7 @@
         spec: built.spec,
         secret,
       },
-    });
+    }).catch(requestError);
     if (res.error) {
       jobFormErr = apiErr(res.error);
       toast.err(jobFormErr);
@@ -795,9 +796,12 @@
     if (isReadOnly) return;
     err = '';
     const waiting = list.filter((j) => !isJobRunning(j));
+    if (!waiting.length) return;
+    for (const j of waiting) starting[j.id] = true;
     const started = await Promise.all(
-      waiting.map((j) => api.POST('/api/v1/jobs/{id}/trigger', { params: { path: { id: j.id } } })),
+      waiting.map((j) => api.POST('/api/v1/jobs/{id}/trigger', { params: { path: { id: j.id } } }).catch(requestError)),
     );
+    for (const j of waiting) delete starting[j.id];
     started.forEach((res, i) => {
       if (res.error) {
         err = apiErr(res.error);
@@ -854,9 +858,11 @@
   }
 
   async function trigger(job: Job) {
-    if (isReadOnly) return;
+    if (isReadOnly || starting[job.id]) return;
+    starting[job.id] = true;
     err = '';
-    const res = await api.POST('/api/v1/jobs/{id}/trigger', { params: { path: { id: job.id } } });
+    const res = await api.POST('/api/v1/jobs/{id}/trigger', { params: { path: { id: job.id } } }).catch(requestError);
+    delete starting[job.id];
     if (res.error) {
       err = apiErr(res.error);
       toast.err(err);
@@ -871,7 +877,7 @@
     if (isReadOnly || togglingJobId) return;
     err = '';
     togglingJobId = job.id;
-    const res = await api.POST('/api/v1/jobs/{id}/pause', { params: { path: { id: job.id } } });
+    const res = await api.POST('/api/v1/jobs/{id}/pause', { params: { path: { id: job.id } } }).catch(requestError);
     togglingJobId = '';
     if (res.error) {
       err = apiErr(res.error);
@@ -886,7 +892,7 @@
     if (isReadOnly || togglingJobId) return;
     err = '';
     togglingJobId = job.id;
-    const res = await api.POST('/api/v1/jobs/{id}/resume', { params: { path: { id: job.id } } });
+    const res = await api.POST('/api/v1/jobs/{id}/resume', { params: { path: { id: job.id } } }).catch(requestError);
     togglingJobId = '';
     if (res.error) {
       err = apiErr(res.error);
@@ -925,7 +931,7 @@
     });
     if (!ok) return;
     err = '';
-    const res = await api.POST('/api/v1/jobs/{id}/cancel', { params: { path: { id: job.id } } });
+    const res = await api.POST('/api/v1/jobs/{id}/cancel', { params: { path: { id: job.id } } }).catch(requestError);
     if (res.error) {
       err = apiErr(res.error);
       toast.err(err);
@@ -950,7 +956,7 @@
     });
     if (!ok) return;
     err = '';
-    const res = await api.DELETE('/api/v1/jobs/{id}', { params: { path: { id: job.id } } });
+    const res = await api.DELETE('/api/v1/jobs/{id}', { params: { path: { id: job.id } } }).catch(requestError);
     if (res.error) {
       err = apiErr(res.error);
       toast.err(err);
@@ -1018,7 +1024,7 @@
   let repoUsage = $state<Record<string, RepoUsage | undefined>>({});
 
   async function loadUsage(id: string) {
-    const res = await api.GET('/api/v1/jobs/{id}/usage', { params: { path: { id } } });
+    const res = await api.GET('/api/v1/jobs/{id}/usage', { params: { path: { id } } }).catch(requestError);
     if (res.data) repoUsage[id] = res.data;
   }
 
@@ -1028,7 +1034,7 @@
 
   async function measureRepo(job: Job) {
     openJobs[job.id] = true;
-    const res = await api.POST('/api/v1/jobs/{id}/usage/measure', { params: { path: { id: job.id } } });
+    const res = await api.POST('/api/v1/jobs/{id}/usage/measure', { params: { path: { id: job.id } } }).catch(requestError);
     if (res.error) toast.err(apiErr(res.error));
     else repoUsage[job.id] = res.data;
   }
@@ -1063,7 +1069,7 @@
     const res = await api.POST('/api/v1/shares/{name}/snapshots', {
       params: { path: { name: snapShare } },
       body: { snapName: newSnapName.trim() },
-    });
+    }).catch(requestError);
     if (res.error) {
       err = apiErr(res.error);
       toast.err(err);
@@ -1092,7 +1098,7 @@
     if (!ok) return;
     const res = await api.DELETE('/api/v1/shares/{name}/snapshots/{snap}', {
       params: { path: { name: share, snap } },
-    });
+    }).catch(requestError);
     if (res.error) {
       err = apiErr(res.error);
       toast.err(err);
@@ -1113,7 +1119,7 @@
         remote: { name, provider: crProvider, options: typed(false), hasSecret: false },
         secrets: typed(true),
       },
-    });
+    }).catch(requestError);
     if (res.error) {
       err = apiErr(res.error);
       toast.err(err);
@@ -1133,7 +1139,7 @@
       danger: true,
     });
     if (!ok) return;
-    const res = await api.DELETE('/api/v1/cloud/remotes/{name}', { params: { path: { name } } });
+    const res = await api.DELETE('/api/v1/cloud/remotes/{name}', { params: { path: { name } } }).catch(requestError);
     if (res.error) {
       err = apiErr(res.error);
       toast.err(err);
@@ -1253,7 +1259,7 @@
         onkeydown={(e) => { if (e.key === 'Escape' && !uiState.confirm) { e.stopPropagation(); void closeJobForm(); } }}
       >
       <div class="modal-card flow panel" role="dialog" aria-modal="true" aria-label="New job" tabindex="-1" bind:this={jobCard}>
-      <form class="stack" onsubmit={createJob} {@attach trackDirty({ id: 'job-create', label: 'the new job', onDiscard: () => { jobFormOpen = false; jKind = ''; jGoal = ''; } })}>
+      <form class="stack" onsubmit={submitOnce(createJob)} {@attach trackDirty({ id: 'job-create', label: 'the new job', onDiscard: () => { jobFormOpen = false; jKind = ''; jGoal = ''; } })}>
         <div class="flow-bar">
           {#if jStep > 1}
             <button class="flow-back" type="button" onclick={() => (jStep === 3 ? backToChoices() : (jGoal = ''))}>
@@ -1728,7 +1734,7 @@
                     <button
                       class={['btn sm', { primary: urgent }]}
                       type="button"
-                      disabled={(main === 'resume' && togglingJobId === j.id)}
+                      disabled={starting[j.id] || (main === 'resume' && togglingJobId === j.id)}
                       onclick={() => doJobAction(main, j, displayRun)}
                     >
                       {main === 'resume' && togglingJobId === j.id ? 'Resuming…' : MAIN_LABEL[main]}
@@ -1840,7 +1846,7 @@
 {:else if subtab === 'snapshots'}
   <div class="stack">
     {#if snapFormOpen && !isReadOnly}
-      <form class="card stack panel" onsubmit={takeSnap} {@attach trackDirty({ id: 'snapshot-create', label: 'the new snapshot', onDiscard: () => { snapFormOpen = false; } })}>
+      <form class="card stack panel" onsubmit={submitOnce(takeSnap)} {@attach trackDirty({ id: 'snapshot-create', label: 'the new snapshot', onDiscard: () => { snapFormOpen = false; } })}>
         <div class="between">
           <h2>Take a snapshot</h2>
           <button class="btn sm" type="button" onclick={closeSnapForm}>Close</button>
@@ -2045,7 +2051,7 @@
     {/if}
 
     {#if !isReadOnly}
-      <form class="card stack" onsubmit={saveRemote} {@attach trackDirty({ id: 'cloud-remote', label: 'the new cloud remote' })}>
+      <form class="card stack" onsubmit={submitOnce(saveRemote)} {@attach trackDirty({ id: 'cloud-remote', label: 'the new cloud remote' })}>
         <h2>Add cloud storage</h2>
         <div>
           <span class="field-title">Provider</span>

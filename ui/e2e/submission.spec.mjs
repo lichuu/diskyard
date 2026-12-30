@@ -70,3 +70,32 @@ for (const link of [false, true]) {
     await submitTwice(page, page.getByText(link ? 'Save email' : 'Save password'), link ? 'users/bob/link' : 'users/bob/password');
   });
 }
+
+test('Take snapshot sends once and allows retry', async ({ page }) => {
+  await page.goto('/#/protection/snapshots');
+  await page.getByText('Take snapshot', { exact: true }).click();
+  await submitTwice(page, page.locator('form').getByText('Take snapshot', { exact: true }), 'shares/*/snapshots');
+});
+
+test('Create job sends once and allows retry', async ({ page }) => {
+  await page.goto('/#/protection');
+  await page.getByRole('button', { name: 'New job' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'Snapshots', exact: true }).click();
+  await dialog.getByRole('button', { name: /^Snapshot a share/ }).click();
+  await submitTwice(page, dialog.getByText('Create job'), 'jobs');
+});
+
+test('Run now sends once and allows retry', async ({ page }) => {
+  await page.goto('/#/protection');
+  const card = page.locator('[data-job="job-backup-docs"]');
+  await submitTwice(page, card.getByRole('button', { name: 'Run now' }), 'jobs/job-backup-docs/trigger');
+});
+
+test('Save cloud storage sends once and allows retry', async ({ page }) => {
+  await page.goto('/#/protection/cloud');
+  await page.getByLabel('Name', { exact: true }).fill('copy');
+  await page.getByLabel('Application key ID (keyID)').fill('my-id');
+  await page.getByLabel('Application key', { exact: true }).fill('my-key');
+  await submitTwice(page, page.getByText('Save', { exact: true }), 'cloud/remotes');
+});
