@@ -82,10 +82,7 @@ func TestGateTouchesTheFolderWhenACrashedWindowIsPutBack(t *testing.T) {
 	if _, err := g.acquire(context.Background(), gateTarget(), gateApproval()); err != nil {
 		t.Fatal(err)
 	}
-	placementGateMu.Lock()
-	delete(placementGateLive, g.stateDir)
-	placementGateMu.Unlock()
-	placementBulk.closeWindow()
+	crashed(g)
 
 	restarted := &placementGate{stateDir: g.stateDir, host: host, access: &fakeAccess{reports: []*AccessReport{clearReport()}}, now: time.Now}
 	placementGateMu.Lock()
@@ -103,10 +100,7 @@ func TestGateTouchesTheFolderWhenACrashedWindowIsPutBack(t *testing.T) {
 	if _, err := g2.acquire(context.Background(), gateTarget(), gateApproval()); err != nil {
 		t.Fatal(err)
 	}
-	placementGateMu.Lock()
-	delete(placementGateLive, g2.stateDir)
-	placementGateMu.Unlock()
-	placementBulk.closeWindow()
+	crashed(g2)
 	host2.raw = gateOrigRaw // the view came up from fstab
 	host2.current, host2.files = nil, map[string]string{}
 	tg := gateTarget()

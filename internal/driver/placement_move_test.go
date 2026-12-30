@@ -775,7 +775,7 @@ func TestPlacementMoveDestinationFull(t *testing.T) {
 	if err := unix.Statfs(f.secondary, &sfs); err != nil {
 		t.Fatal(err)
 	}
-	f.rule.Secondary.ReserveBytes = int64(sfs.Bavail)*sfs.Bsize - 100<<10
+	f.rule.Secondary.ReserveBytes = int64(sfs.Bavail)*sfs.Bsize + 1<<30 // others may free some meanwhile
 	rep, err, _ := f.run(nil)
 	if err != nil {
 		t.Fatal(err)

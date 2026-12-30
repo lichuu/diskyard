@@ -82,7 +82,7 @@ func TestRealPlacementGatePool(t *testing.T) {
 	for _, d := range disks {
 		gtSh(t, "mkdir -p "+d+"/other && chmod 0777 "+d+"/other "+d+"/"+rel)
 	}
-	gtSh(t, fmt.Sprintf("mkdir -p %s %s %s && mergerfs -o allow_other,noforget,inodecalc=path-hash,category.create=ff,fsname=dygate-pool %s %s",
+	gtSh(t, fmt.Sprintf("mkdir -p %s %s %s && mergerfs -o allow_other,noforget,inodecalc=path-hash,category.create=ff,minfreespace=16M,fsname=dygate-pool %s %s",
 		gtPool, gtPoolNFS, gtPoolCIFS, strings.Join(disks, ":"), gtPool))
 	if _, err := e.h.ApplyShares(ctx, e.cfg, e.target.Shares); err != nil {
 		t.Fatal(err)

@@ -712,6 +712,36 @@ func TestRealPlacementGate(t *testing.T) {
 		e.asBefore(t, string(smbBefore), string(nfsBefore))
 	})
 
+	t.Run("another share loses its folder during the window: access comes back, and that share can be removed", func(t *testing.T) {
+		other := "/srv/dygate-dead"
+		gtSh(t, "mkdir "+other)
+		defer func() { _ = os.Remove(other) }()
+		target := e.target
+		target.Shares = append(slices.Clone(target.Shares), domain.Share{ID: "sh_dygatedead", Name: "dygatedead", Path: other,
+			SMB: domain.SMBConfig{Enabled: true, Access: domain.AccessPublic},
+			NFS: domain.NFSConfig{Enabled: true, FSID: 4713, Clients: []domain.NFSClient{{Host: "127.0.0.1", Squash: domain.SquashNone}}}})
+		if _, err := e.h.ApplyShares(ctx, e.cfg, target.Shares); err != nil {
+			t.Fatal(err)
+		}
+		held, err := e.gate.acquire(ctx, target, e.approval(true))
+		if err != nil {
+			t.Fatal(err)
+		}
+		gtSh(t, "rmdir "+other)
+		if ok, _ := gtTry("exportfs -ra"); ok {
+			t.Error("exportfs took a missing folder: this test shows nothing")
+		}
+		if err := held.release(); err != nil {
+			t.Fatal(err)
+		}
+		tryAll(t, true)
+		gtSh(t, "rm -f "+gtClient+"/new-*")
+		if _, err := e.h.ApplyShares(ctx, e.cfg, e.target.Shares); err != nil {
+			t.Fatal(err)
+		}
+		e.asBefore(t, string(smbBefore), string(nfsBefore))
+	})
+
 	t.Run("agent killed while holding: the next start puts access back", func(t *testing.T) {
 		cmd := exec.Command(os.Args[0], "-test.run", "^TestGateHelperCrash$", "-test.v")
 		cmd.Env = append(os.Environ(), "DYGATE_CRASH=1")

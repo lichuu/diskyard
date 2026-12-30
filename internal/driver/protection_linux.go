@@ -1050,7 +1050,7 @@ func (h *LinuxHost) RunCloudMirror(ctx context.Context, req domain.CloudMirrorRe
 		args = append(args, "--dry-run")
 	}
 	args = append(args, srcPath, remoteName+":"+strings.TrimPrefix(destPath, "/"))
-	done, err := placementBulk.read(ctx, logOut, "mirror")
+	done, err := h.bulkRead(ctx, logOut, "mirror")
 	if err != nil {
 		return "", err
 	}
@@ -1616,7 +1616,7 @@ func (h *LinuxHost) RunReplication(ctx context.Context, jobID, sharePath, target
 	if logOut == nil {
 		logOut = io.Discard
 	}
-	done, err := placementBulk.read(ctx, logOut, "replication")
+	done, err := h.bulkRead(ctx, logOut, "replication")
 	if err != nil {
 		return "", err
 	}

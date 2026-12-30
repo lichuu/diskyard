@@ -7,7 +7,9 @@ package driver
 // mode would delete it from the copy. So in diskyardd the two exclude each
 // other: a window is not opened while such a run goes on (it is refused as
 // busy, so a scheduled move is skipped and tries again next time), and such
-// a run waits while a window is held.
+// a run waits while a window is held. When a folder could not be opened again
+// the run fails and says so, after one more try to open it: nothing says when
+// the wait would end.
 //
 // It works in this process only. Tools outside Diskyard (a backup or
 // snapraid from cron) are not seen and see the folder empty meanwhile.
@@ -24,6 +26,9 @@ type bulkReadGate struct {
 	mu      sync.Mutex
 	readers int
 	windows int
+	// left says, by state directory, why the folder of a window that ended
+	// is still closed.
+	left map[string]error
 	// changed is closed, and forgotten, when a window ends.
 	changed chan struct{}
 }
@@ -41,23 +46,59 @@ func (b *bulkReadGate) openWindow() bool {
 	return true
 }
 
-// closeWindow ends a window. One left by a crash of an earlier process was
-// never counted here, so the count does not go below zero.
-func (b *bulkReadGate) closeWindow() {
+// closeWindow ends a window openWindow counted. err is why its folder, closed
+// for the agent whose state directory is dir, could not be opened again.
+func (b *bulkReadGate) closeWindow(dir string, err error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.windows = max(0, b.windows-1)
-	if b.windows == 0 && b.changed != nil {
+	b.windows--
+	if err != nil {
+		b.leave(dir, err)
+	}
+	if b.changed != nil {
 		close(b.changed)
 		b.changed = nil
 	}
 }
 
+// setLeft says whether the window whose record is in dir, which no process
+// holds, could be put back; nil also when there is none.
+func (b *bulkReadGate) setLeft(dir string, err error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.leave(dir, err)
+}
+
+func (b *bulkReadGate) leave(dir string, err error) {
+	if err == nil {
+		delete(b.left, dir)
+		return
+	}
+	if b.left == nil {
+		b.left = map[string]error{}
+	}
+	b.left[dir] = err
+}
+
+// stillClosed is why a folder is closed that no window holds, or nil.
+func (b *bulkReadGate) stillClosed() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, err := range b.left {
+		return err
+	}
+	return nil
+}
+
 // read waits while a window is held, saying so in log once, then counts a
-// reader until done is called. Cancelling ctx stops the wait.
+// reader until done is called. Cancelling ctx stops the wait. It fails when a
+// folder stayed closed.
 func (b *bulkReadGate) read(ctx context.Context, log io.Writer, what string) (done func(), err error) {
 	said := false
 	for {
+		if err := b.stillClosed(); err != nil {
+			return nil, fmt.Errorf("a placement folder is still closed, and the %s would find it empty: %w", what, err)
+		}
 		b.mu.Lock()
 		if b.windows == 0 {
 			b.readers++

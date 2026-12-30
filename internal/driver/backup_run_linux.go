@@ -41,7 +41,7 @@ func (h *LinuxHost) RunBackup(ctx context.Context, req domain.BackupRequest, log
 		logOut = io.Discard
 	}
 	logOut = &maskingWriter{w: logOut, mask: r.Mask}
-	done, err := placementBulk.read(ctx, logOut, "backup")
+	done, err := h.bulkRead(ctx, logOut, "backup")
 	if err != nil {
 		return fail(err)
 	}

@@ -48,7 +48,7 @@ func (h *LinuxHost) operations() *storageOperations {
 				if step.Program == "snapraid" && len(step.Args) > 0 && slices.Contains([]string{"sync", "scrub", "fix"}, step.Args[0]) {
 					// Parity read while a folder is closed would take it
 					// for deleted.
-					done, err := placementBulk.read(ctx, log, "SnapRAID "+step.Args[0])
+					done, err := h.bulkRead(ctx, log, "SnapRAID "+step.Args[0])
 					if err != nil {
 						return err
 					}

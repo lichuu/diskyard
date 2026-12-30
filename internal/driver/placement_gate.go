@@ -32,9 +32,11 @@ package driver
 //  4. Drain, bounded: CheckExclusiveAccess on the branches until every
 //     category is clear. A handle that stays open past the limit refuses the
 //     window; nothing is ever killed.
-//  5. Withdraw the rule's shares and exports through the share layer (the
-//     agent's ApplyShares, so the files are rendered as always), check they
-//     are gone, close the shares' SMB sessions.
+//  5. Withdraw the rule's shares and exports (the files are rendered as the
+//     share layer does), check they are gone, close the shares' SMB sessions.
+//     The other shares are not checked again, here or when the shares are
+//     put back: one that lost its folder or a user must not keep this folder
+//     closed.
 //  6. Durability barrier: syncfs on every branch filesystem, so everything
 //     Samba and nfsd acknowledged (including through async exports) is on
 //     disk before the mover reads it.
@@ -174,6 +176,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -390,13 +394,7 @@ func (h *heldPlacementGate) release() error {
 	h.once.Do(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		h.err = h.g.restore(ctx, h.rec, false)
-		h.g.forget()
-		if h.err == nil {
-			// A folder that stayed closed keeps backups waiting until the
-			// window is put back.
-			placementBulk.closeWindow()
-		}
+		h.err = h.g.end(ctx, h.rec)
 		h.g.audit("released", h.rec, h.err)
 	})
 	return h.err
@@ -423,13 +421,19 @@ func (w placementWindow) recallIdle(ctx context.Context, files []placementBranch
 	return w.gate.recallIdle(ctx, w.target, files)
 }
 
-// forget says no process here holds the window any more: a record still on
-// disk after this was left by a failed restore, and the next share change or
-// start puts it back.
-func (g *placementGate) forget() {
-	placementGateMu.Lock()
-	delete(placementGateLive, g.stateDir)
-	placementGateMu.Unlock()
+// end puts a window this process holds back. When that fails no process holds
+// it any more: its record stays, and the next share change, backup or start
+// tries again. When it worked, the mark went with the record, and one there now
+// is that of a later window.
+func (g *placementGate) end(ctx context.Context, rec placementGateRecord) error {
+	err := g.restore(ctx, rec, false)
+	placementBulk.closeWindow(g.stateDir, err)
+	if err != nil {
+		placementGateMu.Lock()
+		delete(placementGateLive, g.stateDir)
+		placementGateMu.Unlock()
+	}
+	return err
 }
 
 func (g *placementGate) recordPath() string { return filepath.Join(g.stateDir, placementGateFile) }
@@ -483,7 +487,7 @@ func (g *placementGate) acquire(ctx context.Context, t PlacementGateTarget, a Pl
 	}
 	placementGateMu.Unlock()
 	if err != nil {
-		placementBulk.closeWindow()
+		placementBulk.closeWindow(g.stateDir, nil)
 		g.audit("refused", rec, err)
 		return nil, err
 	}
@@ -502,11 +506,7 @@ func (g *placementGate) acquire(ctx context.Context, t PlacementGateTarget, a Pl
 	r.RecordPath = g.recordPath()
 	restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 	defer cancel()
-	r.RestoreErr = g.restore(restoreCtx, rec, false)
-	g.forget()
-	if r.RestoreErr == nil {
-		placementBulk.closeWindow()
-	}
+	r.RestoreErr = g.end(restoreCtx, rec)
 	g.audit("refused", rec, r)
 	return nil, r
 }
@@ -995,15 +995,17 @@ func (g *placementGate) restoreShares(ctx context.Context, rec placementGateReco
 	if err := g.host.applyShares(ctx, rec.Config, rec.Shares); err != nil {
 		return fmt.Errorf("cannot publish the shares again: %w", err)
 	}
+	// Rendered here and not taken from the record, which an earlier version
+	// of diskyardd may have written before it was replaced.
 	for _, f := range []struct {
 		path, text string
 		found      bool
-	}{{rec.Config.SambaInclude, rec.SambaText, rec.SambaFound}, {rec.Config.NFSExports, rec.NFSText, rec.NFSFound}} {
+	}{{rec.Config.SambaInclude, render.Samba(rec.Shares), rec.SambaFound}, {rec.Config.NFSExports, render.Exports(rec.Shares), rec.NFSFound}} {
 		text, found, err := g.host.shareFile(f.path)
 		if err != nil {
 			return fmt.Errorf("cannot read %s back: %w", f.path, err)
 		}
-		if found != f.found || text != f.text {
+		if found != f.found || found && text != f.text {
 			return fmt.Errorf("%s is not what it was before the window", f.path)
 		}
 	}
@@ -1032,11 +1034,18 @@ func (g *placementGate) restoreShares(ctx context.Context, rec placementGateReco
 }
 
 // reconcile puts back a window whose record no process here holds: one left
-// by a crash. The caller holds placementGateMu.
+// by a crash. Backups may start only once that worked. The caller holds
+// placementGateMu.
 func (g *placementGate) reconcile(ctx context.Context) error {
 	if g.stateDir == "" || placementGateLive[g.stateDir] {
 		return nil
 	}
+	err := g.putBackLeft(ctx)
+	placementBulk.setLeft(g.stateDir, err)
+	return err
+}
+
+func (g *placementGate) putBackLeft(ctx context.Context) error {
 	data, err := os.ReadFile(g.recordPath())
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -1049,9 +1058,6 @@ func (g *placementGate) reconcile(ctx context.Context) error {
 		return fmt.Errorf("the maintenance window record %s cannot be read (%v): put the view and shares back by hand, then remove it", g.recordPath(), err)
 	}
 	err = g.restore(ctx, rec, true)
-	if err == nil {
-		placementBulk.closeWindow()
-	}
 	g.audit("restored after a crash", rec, err)
 	if err != nil {
 		return fmt.Errorf("a maintenance window of %s left by a stopped diskyardd could not be put back: %w", rec.ClientPath, err)
@@ -1182,10 +1188,35 @@ func (linuxGateHost) verifyView(clientPath, fsname string, want []string) error 
 	return verifyPlacementView(domain.StorageStep{File: clientPath, Text: fsname, NewText: strings.Join(want, ":")})
 }
 
+// applyShares writes the share files without the checks a share change gets:
+// every share in them was served before the window. exportfs also fails when
+// any one folder is missing, although it takes over all the others, so what the
+// tools say is only logged. The caller looks at what is served.
 func (l linuxGateHost) applyShares(ctx context.Context, cfg domain.SystemConfig, shares []domain.Share) error {
 	l.h.exported = nil // a window never takes the exports for granted
-	_, err := l.h.applyShares(ctx, cfg, shares)
-	return err
+	for _, f := range []struct {
+		path, text string
+		any        bool
+	}{{cfg.NFSExports, render.Exports(shares), hasNFS(shares)}, {cfg.SambaInclude, render.Samba(shares), hasSMB(shares)}} {
+		if !f.any && !fileExists(f.path) {
+			continue
+		}
+		if err := refuseNixManaged(f.path); err != nil {
+			return err
+		}
+		if err := writeAtomic(f.path, []byte(f.text), 0o644); err != nil {
+			return err
+		}
+	}
+	for _, c := range [][]string{{"exportfs", "-ra"}, {"smbcontrol", "all", "reload-config"}} {
+		if findTool(c[0]) == "" {
+			continue
+		}
+		if _, stderr, code, err := runTool(ctx, c[0], c[1:], ""); err != nil || code != 0 {
+			log.Printf("placement maintenance window: %s: %s", c[0], toolFailure(stderr, code, err))
+		}
+	}
+	return nil
 }
 
 func (l linuxGateHost) disconnectShare(ctx context.Context, name string) error {
@@ -1297,9 +1328,21 @@ func (h *LinuxHost) shareChangeAllowed(ctx context.Context) (func(), error) {
 	return placementGateMu.Unlock, nil
 }
 
-// reconcilePlacementGate runs at start, before diskyardd serves anything.
+// reconcilePlacementGate runs at start, before diskyardd serves anything, and
+// before a bulk read when a folder stayed closed.
 func (h *LinuxHost) reconcilePlacementGate(ctx context.Context) error {
 	placementGateMu.Lock()
 	defer placementGateMu.Unlock()
 	return h.placementGate().reconcile(ctx)
+}
+
+// bulkRead is placementBulk.read, after another try to open a folder that
+// stayed closed.
+func (h *LinuxHost) bulkRead(ctx context.Context, logOut io.Writer, what string) (done func(), err error) {
+	if placementBulk.stillClosed() != nil {
+		again, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+		_ = h.reconcilePlacementGate(again) // read says why
+		cancel()
+	}
+	return placementBulk.read(ctx, logOut, what)
 }
