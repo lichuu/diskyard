@@ -12,8 +12,8 @@ import (
 	"diskyard/internal/domain"
 )
 
-// The preview ends with the command that imports, so it has to be one that
-// exists.
+// The preview ends with the command that imports. "diskyard import" exists
+// too, but imports something else.
 func TestImportPreviewNamesTheCommand(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"importable": []domain.ImportableShare{
@@ -29,12 +29,7 @@ func TestImportPreviewNamesTheCommand(t *testing.T) {
 		t.Fatalf("preview: %v (%s)", err, out)
 	}
 	_, hint, _ := strings.Cut(out, "To import: ")
-	name, _, ok := strings.Cut(hint, " NAME...")
-	if !ok {
-		t.Fatalf("no command in the preview:\n%s", out)
-	}
-	args := strings.Fields(name)
-	if cmd, rest, err := root.Find(args[1:]); err != nil || len(rest) != 0 || cmd.CommandPath() != name {
-		t.Errorf("the preview names %q, which is no command (%v)", name, err)
+	if !strings.HasPrefix(hint, "diskyard share import NAME... ") {
+		t.Errorf("the preview does not name the command that imports:\n%s", out)
 	}
 }
