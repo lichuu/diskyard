@@ -470,13 +470,16 @@
     }
   }
 
+  let historyRequest = 0;
   async function openHistory(shareName: string) {
+    const request = ++historyRequest;
     historyShare = shareName;
     historyLoading = true;
     historyErr = '';
     const res = await api.GET('/api/v1/shares/{name}/history', {
       params: { path: { name: shareName } },
     });
+    if (request !== historyRequest) return;
     historyLoading = false;
     if (res.error) {
       historyErr = apiErr(res.error);
@@ -489,28 +492,30 @@
 
   async function rollbackEntry(entry: ShareHistoryEntry) {
     if (isReadOnly || !historyShare || rollingBackId !== null) return;
+    const name = historyShare;
+    const request = historyRequest;
     const ok = await confirmAction({
-      title: `Put "${historyShare}" back to version ${entry.revision}?`,
+      title: `Put "${name}" back to version ${entry.revision}?`,
       message: `The share goes back to how ${entry.actor || 'admin'} left it on ${entry.createdAt.slice(0, 16).replace('T', ' ')}.`,
       confirmLabel: 'Restore',
       danger: false,
     });
-    if (!ok) return;
+    if (!ok || request !== historyRequest) return;
     rollingBackId = entry.id;
     historyErr = '';
     try {
       const res = await api.POST('/api/v1/shares/{name}/history/{id}/rollback', {
-        params: { path: { name: historyShare, id: entry.id } },
+        params: { path: { name, id: entry.id } },
       });
       if (res.error) {
-        historyErr = apiErr(res.error);
-        toast.err(historyErr);
+        if (request === historyRequest) historyErr = apiErr(res.error);
+        toast.err(apiErr(res.error));
       } else {
-        msg = `Rolled back share "${historyShare}" to revision ${entry.revision}.`;
+        msg = `Rolled back share "${name}" to revision ${entry.revision}.`;
         warnings = res.data.warnings ?? [];
         toast.ok(msg);
         await loadAll();
-        await openHistory(historyShare);
+        if (request === historyRequest) await openHistory(name);
       }
     } finally {
       rollingBackId = null;
@@ -990,6 +995,7 @@
   }
 
   function closeHistory() {
+    historyRequest++;
     historyShare = '';
     historyEntries = [];
     historyErr = '';

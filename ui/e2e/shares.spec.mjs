@@ -290,3 +290,18 @@ test('folder permissions never apply unfinished access entries to another folder
   await media.getByRole('button', { name: 'Apply' }).click();
   expect((await sent).postDataJSON()).toMatchObject({ path: '/srv/media', acl: [], defaultAcl: [] });
 });
+
+test('a late history cannot offer another share’s versions for restore', async ({ page }) => {
+  await signIn(page);
+  await page.goto('/#/shares');
+  const history = (actor) => ({ entries: [{ actor, createdAt: '2026-12-01', id: 7, revision: 1 }] });
+  const first = await holdResponse(page, '**/shares/media/history', history('first-user'));
+  await page.route('**/shares/documents/history', (route) => route.fulfill({ json: history('second-user') }));
+  await pick(page, 'Actions for media', 'History');
+  await first.started;
+  await pick(page, 'Actions for documents', 'History');
+  const panel = page.getByRole('region', { name: 'History of documents' });
+  await expect(panel).toContainText('second-user');
+  await first.finish();
+  await expect(panel).toContainText('second-user');
+});
