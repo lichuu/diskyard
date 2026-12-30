@@ -61,9 +61,13 @@ func Open(dbPath, masterKeyPath string) (*Store, error) {
 	} else {
 		// Fail closed on incomplete or corrupted database files instead of risking silent data loss.
 		var check string
-		if err := db.QueryRow(`PRAGMA quick_check(1)`).Scan(&check); err != nil || check != "ok" {
+		err := db.QueryRow(`PRAGMA quick_check(1)`).Scan(&check)
+		if err == nil && check != "ok" {
+			err = errors.New(check)
+		}
+		if err != nil {
 			_ = db.Close()
-			return nil, fmt.Errorf("database integrity check failed (%s): %v", check, err)
+			return nil, fmt.Errorf("database integrity check failed: %w", err)
 		}
 	}
 
