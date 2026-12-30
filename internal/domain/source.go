@@ -54,3 +54,15 @@ const (
 	DefaultReplicationKeepOnCopy = 14
 	MaxReplicationKeepOnCopy     = 1000
 )
+
+// IsFilesystemsOwnName reports whether an entry does not make a folder hold
+// something: Btrfs snapshots and the recycle bin are Diskyard's own,
+// lost+found is in every new ext4 filesystem, and .zfs is ZFS's snapshot
+// directory.
+func IsFilesystemsOwnName(name string) bool {
+	switch name {
+	case ".snapshots", ".recycle", "lost+found", ".zfs":
+		return true
+	}
+	return false
+}

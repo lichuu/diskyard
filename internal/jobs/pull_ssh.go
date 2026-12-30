@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
 
@@ -164,7 +165,10 @@ func (d *pullSSHDriver) parseAndValidate(ctx context.Context, spec json.RawMessa
 	if err := domain.ValidateAbsPath(s.DestPath); err != nil {
 		return PullSSHSpec{}, fmt.Errorf("destPath %w", err)
 	}
-	roots := d.shareRoots(ctx)
+	roots, err := d.shareRoots(ctx)
+	if err != nil {
+		return PullSSHSpec{}, err
+	}
 	if !isStrictlyInsideRoots(roots, s.DestPath) {
 		return PullSSHSpec{}, fmt.Errorf("destPath %q is outside allowed share roots", s.DestPath)
 	}
@@ -190,13 +194,17 @@ func (d *pullSSHDriver) parseAndValidate(ctx context.Context, spec json.RawMessa
 	return s, nil
 }
 
-func (d *pullSSHDriver) shareRoots(ctx context.Context) []string {
-	if d.store != nil {
-		if cfg, err := d.store.GetConfig(ctx); err == nil && len(cfg.ShareRoots) > 0 {
-			return cfg.ShareRoots
-		}
+// shareRoots are the folders a pull may write below. Settings that cannot be
+// read are an error: the default roots may allow what the saved ones do not.
+func (d *pullSSHDriver) shareRoots(ctx context.Context) ([]string, error) {
+	if d.store == nil {
+		return domain.DefaultConfig().ShareRoots, nil
 	}
-	return domain.DefaultConfig().ShareRoots
+	cfg, err := d.store.GetConfig(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("cannot read the share roots: %w", err)
+	}
+	return cfg.ShareRoots, nil
 }
 
 func (d *pullSSHDriver) Run(ctx context.Context, jobID string, spec json.RawMessage, logOut io.Writer) (string, error) {
@@ -204,10 +212,18 @@ func (d *pullSSHDriver) Run(ctx context.Context, jobID string, spec json.RawMess
 	if err != nil {
 		return "", err
 	}
-	roots := d.shareRoots(ctx)
+	roots, err := d.shareRoots(ctx)
+	if err != nil {
+		return "", err
+	}
 	resolvedDest, err := ensureDestInsideRoots(roots, s.DestPath)
 	if err != nil {
 		return "", err
+	}
+	// The agent gets the path as JSON, which cannot carry such a name: it would
+	// look at another folder than the one rsync fills.
+	if !utf8.ValidString(resolvedDest) {
+		return "", fmt.Errorf("destPath %q resolves to %q, a name that is not UTF-8. Nothing was pulled", s.DestPath, resolvedDest)
 	}
 	// The destination must be on the disk it was on before: an unmounted
 	// disk leaves an empty folder on the root filesystem, which rsync would
@@ -282,15 +298,15 @@ func (d *pullSSHDriver) Run(ctx context.Context, jobID string, spec json.RawMess
 	if runner == nil {
 		runner = execPullTool
 	}
-	// With delete on, an empty remote folder (its disk not mounted over
-	// there) would remove every file pulled so far.
+	// With delete on, a remote folder with nothing to pull (its disk not
+	// mounted over there, or a new one) would remove every file pulled so far.
 	if s.Delete && destHoldsData {
-		empty, err := remoteFolderEmpty(ctx, runner, sshOpts, remoteSrc, keyFile)
+		empty, err := remoteFolderEmpty(ctx, runner, sshOpts, remoteSrc, keyFile, s)
 		if err != nil {
 			return "", err
 		}
 		if empty {
-			return "", fmt.Errorf("the remote folder %s is empty, and pulling it with delete on would remove everything in %s. If its disk is not mounted over there, mount it. Nothing was pulled", remoteSrc, resolvedDest)
+			return "", fmt.Errorf("the remote folder %s holds nothing to pull, and with delete on that would remove everything in %s. If its disk is not mounted over there, mount it. Nothing was pulled", remoteSrc, resolvedDest)
 		}
 	}
 
@@ -331,9 +347,24 @@ func (d *pullSSHDriver) Run(ctx context.Context, jobID string, spec json.RawMess
 }
 
 // remoteFolderEmpty lists the remote folder, one level, with rsync over the
-// job's own ssh transport.
-func remoteFolderEmpty(ctx context.Context, runner pullCmdFunc, sshOpts, remoteSrc, keyFile string) (bool, error) {
-	stdout, stderr, err := runner(ctx, "rsync", []string{"--list-only", "-e", sshOpts, "--", strings.TrimSuffix(remoteSrc, "/") + "/"})
+// job's own ssh transport. What the job excludes, and what every new
+// filesystem has, does not count.
+func remoteFolderEmpty(ctx context.Context, runner pullCmdFunc, sshOpts, remoteSrc, keyFile string, s PullSSHSpec) (bool, error) {
+	args := []string{"--list-only", "-e", sshOpts}
+	for _, ex := range s.Excludes {
+		// Without a slash at the end of the remote path, the pull's patterns
+		// start above the folder; the listing always starts in it.
+		if strings.HasPrefix(ex, "/") && !strings.HasSuffix(s.RemotePath, "/") {
+			below, ok := strings.CutPrefix(ex, "/"+path.Base(s.RemotePath)+"/")
+			if !ok || below == "" {
+				continue
+			}
+			ex = "/" + below
+		}
+		args = append(args, "--exclude="+ex)
+	}
+	args = append(args, "--", strings.TrimSuffix(remoteSrc, "/")+"/")
+	stdout, stderr, err := runner(ctx, "rsync", args)
 	if err != nil {
 		detail := strings.TrimSpace(string(stderr))
 		if keyFile != "" {
@@ -346,7 +377,10 @@ func remoteFolderEmpty(ctx context.Context, runner pullCmdFunc, sshOpts, remoteS
 	}
 	for _, line := range strings.Split(string(stdout), "\n") {
 		f := strings.Fields(line)
-		if len(f) >= 5 && strings.Join(f[4:], " ") != "." {
+		if len(f) < 5 {
+			continue
+		}
+		if name := strings.Join(f[4:], " "); name != "." && !domain.IsFilesystemsOwnName(name) {
 			return false, nil
 		}
 	}

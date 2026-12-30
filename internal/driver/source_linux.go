@@ -29,11 +29,6 @@ var (
 	sourceAnswerWait = 30 * time.Second
 )
 
-// sourceIgnoredNames do not make a folder hold something: Btrfs snapshots
-// and the recycle bin are Diskyard's own, lost+found is in every new ext4
-// filesystem, and .zfs is ZFS's snapshot directory.
-var sourceIgnoredNames = map[string]bool{".snapshots": true, ".recycle": true, "lost+found": true, ".zfs": true}
-
 type folderLook struct {
 	exists, isDir, empty bool
 	resolved             string
@@ -103,7 +98,7 @@ func (h *LinuxHost) InspectSource(ctx context.Context, path string) (domain.Sour
 }
 
 // lookAtFolder says whether path exists, is a directory and holds anything
-// besides sourceIgnoredNames, and where it is once symbolic links are
+// besides domain.IsFilesystemsOwnName, and where it is once symbolic links are
 // followed.
 func lookAtFolder(path string) (folderLook, error) {
 	var l folderLook
@@ -130,7 +125,7 @@ func lookAtFolder(path string) (folderLook, error) {
 	for {
 		names, err := f.Readdirnames(64)
 		for _, n := range names {
-			if !sourceIgnoredNames[n] {
+			if !domain.IsFilesystemsOwnName(n) {
 				l.empty = false
 				return l, nil
 			}

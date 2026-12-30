@@ -775,6 +775,91 @@ func TestPullSSHRefusesAMissingDestinationDiskOrAnEmptyRemote(t *testing.T) {
 	if rsyncRuns != runs {
 		t.Fatal("rsync --delete ran from an empty remote folder")
 	}
+
+	// A new disk mounted over there holds nothing but lost+found.
+	remoteListing += "drwx------         16,384 2026/12/12 10:00:00 lost+found\ndrwx------             40 2026/12/12 10:00:00 .recycle\n"
+	if _, err := d.Run(ctx, "j1", spec, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "holds nothing to pull") {
+		t.Fatalf("a pull with delete from a new, empty disk must be refused, got %v", err)
+	}
+	if rsyncRuns != runs {
+		t.Fatal("rsync --delete ran from a new, empty disk")
+	}
+	remoteListing += "-rw-r--r--             12 2026/12/12 10:00:00 lost+found.txt\n"
+	if _, err := d.Run(ctx, "j1", spec, &bytes.Buffer{}); err != nil {
+		t.Fatalf("a pull of one file: %v", err)
+	}
+}
+
+// What the job excludes is not pulled, so a remote folder that holds nothing
+// else counts as empty: the listing gets the same patterns.
+func TestPullSSHListsTheRemoteFolderWithTheExcludes(t *testing.T) {
+	root := t.TempDir()
+	st := openPullTestStore(t, []string{root})
+	dest := filepath.Join(root, "nas")
+	host := driver.NewMock()
+	host.SetSourceState(dest, domain.SourceState{Exists: true, IsDir: true, MountPoint: root, FSType: "ext4"})
+	var listed []string
+	d := &pullSSHDriver{store: st, host: host, mkdirAll: os.MkdirAll, runCmd: func(_ context.Context, _ string, args []string) ([]byte, []byte, error) {
+		if slices.Contains(args, "--list-only") {
+			listed = slices.DeleteFunc(slices.Clone(args), func(a string) bool { return !strings.HasPrefix(a, "--exclude=") })
+			return []byte("-rw-r--r--             12 2026/12/12 10:00:00 a.txt\n"), nil, nil
+		}
+		return nil, nil, nil
+	}}
+	excludes := []string{"*.tmp", "/cache", "/data/cache", "/data/", "/database/x"}
+	for _, tc := range []struct {
+		remote string
+		want   []string
+	}{
+		{"/srv/data/", []string{"--exclude=*.tmp", "--exclude=/cache", "--exclude=/data/cache", "--exclude=/data/", "--exclude=/database/x"}},
+		// Here the pull's patterns start at "data" itself.
+		{"/srv/data", []string{"--exclude=*.tmp", "--exclude=/cache"}},
+	} {
+		spec := mustSpecJSON(t, PullSSHSpec{SSHHost: "nas.local", RemotePath: tc.remote, DestPath: dest, Delete: true, Excludes: excludes})
+		if _, err := d.Run(t.Context(), "j1", spec, nil); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(listed, tc.want) {
+			t.Errorf("%s: listed with %q, want %q", tc.remote, listed, tc.want)
+		}
+	}
+}
+
+// The agent is asked in JSON, which cannot carry a name that is not UTF-8.
+func TestPullSSHRefusesADestinationThatIsNotUTF8(t *testing.T) {
+	root := t.TempDir()
+	st := openPullTestStore(t, []string{root})
+	if err := os.Mkdir(filepath.Join(root, "caf\xe9"), 0o755); err != nil {
+		t.Skip("this filesystem takes only UTF-8 names")
+	}
+	link := filepath.Join(root, "latin")
+	if err := os.Symlink("caf\xe9", link); err != nil {
+		t.Fatal(err)
+	}
+	d := &pullSSHDriver{store: st, host: driver.NewMock(), mkdirAll: os.MkdirAll, runCmd: func(context.Context, string, []string) ([]byte, []byte, error) {
+		t.Error("rsync ran")
+		return nil, nil, nil
+	}}
+	spec := mustSpecJSON(t, PullSSHSpec{SSHHost: "nas.local", RemotePath: "/srv/data", DestPath: link, Delete: true})
+	if _, err := d.Run(t.Context(), "j1", spec, nil); err == nil || !strings.Contains(err.Error(), "not UTF-8") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// The default share roots may allow what the saved ones do not.
+func TestPullSSHNeedsTheSavedShareRoots(t *testing.T) {
+	st := openPullTestStore(t, []string{t.TempDir()})
+	d := NewPullSSHDriver(st, driver.NewMock())
+	spec := mustSpecJSON(t, PullSSHSpec{SSHHost: "nas.local", RemotePath: "/srv/data", DestPath: "/srv/pulled"})
+	if err := d.Validate(spec); err == nil || !strings.Contains(err.Error(), "outside allowed share roots") {
+		t.Fatalf("got %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Validate(spec); err == nil || !strings.Contains(err.Error(), "cannot read the share roots") {
+		t.Fatalf("with an unreadable database: %v", err)
+	}
 }
 
 func TestPullRemembersNewDestinationMountAfterFirstSuccess(t *testing.T) {
