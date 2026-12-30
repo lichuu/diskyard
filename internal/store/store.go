@@ -865,6 +865,9 @@ func (s *Store) DeleteJob(ctx context.Context, id string) error {
 	if err := checkDeclarative(ctx, tx, DeclJob, id); err != nil {
 		return err
 	}
+	if err := forgetJobSecrets(ctx, tx, id); err != nil {
+		return err
+	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM jobs WHERE id = ?`, id)
 	if err != nil {
 		return err
@@ -872,8 +875,10 @@ func (s *Store) DeleteJob(ctx context.Context, id string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM config WHERE key = ?`, metaKeyPrefix+jobContentFlag(id)); err != nil {
-		return err
+	for _, prefix := range jobFlags {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM config WHERE key = ?`, metaKeyPrefix+prefix+id); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM backup_added WHERE job_id = ?`, id); err != nil {
 		return err
@@ -881,7 +886,68 @@ func (s *Store) DeleteJob(ctx context.Context, id string) error {
 	return tx.Commit()
 }
 
-func jobContentFlag(id string) string { return "job_content:" + id }
+// What runs remember about their job, each a metadata flag named after the
+// job's id. DeleteJob removes them all.
+const (
+	jobContentPrefix    = "job_content:"
+	JobFlagSourceGuard  = "source-guard:"
+	JobFlagPruned       = "restic-pruned:"
+	JobFlagPruneChecked = "rustic-prune-ok:"
+	JobFlagWatchResult  = "backup-watch:"
+)
+
+var jobFlags = []string{jobContentPrefix, JobFlagSourceGuard, JobFlagPruned, JobFlagPruneChecked, JobFlagWatchResult}
+
+func jobContentFlag(id string) string { return jobContentPrefix + id }
+
+// forgetJobSecrets removes the passwords and keys kept for the job id, but
+// not one that another job names, nor the only copy of the password of a
+// repository: its backups are still there without the job.
+func forgetJobSecrets(ctx context.Context, tx *sql.Tx, id string) error {
+	own := "job:" + id + ":secret"
+	forget := map[string]bool{"job:" + id: true, own: true, "job:" + id + ":report": true}
+	rows, err := tx.QueryContext(ctx, `SELECT id, kind, spec_json FROM jobs`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	repo := ""
+	for rows.Next() {
+		var other, kind, spec string
+		if err := rows.Scan(&other, &kind, &spec); err != nil {
+			return err
+		}
+		var names struct {
+			SecretName string `json:"secretName"`
+			Repo       string `json:"repo"`
+		}
+		// A spec that cannot be read names nothing: its job cannot run.
+		_ = json.Unmarshal([]byte(spec), &names)
+		if other != id {
+			delete(forget, names.SecretName)
+		} else if kind == "backup.restic" {
+			repo = strings.TrimSpace(names.Repo)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if repo != "" {
+		var n int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM secrets WHERE name = ?`, "restic:"+repo).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			delete(forget, own)
+		}
+	}
+	for name := range forget {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM secrets WHERE name = ?`, name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // JobWrite keeps a job, its credentials and its content timestamp atomic.
 // Use the transaction's secret methods inside the callback, never the store's.

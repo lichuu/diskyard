@@ -45,7 +45,7 @@ import (
 // What the folder looked like at the last successful run is kept per job in
 // the store's metadata, keyed by the folder's path.
 
-const sourceGuardKeyPrefix = "source-guard:"
+const sourceGuardKeyPrefix = store.JobFlagSourceGuard
 
 type sourceRecord struct {
 	MountPoint    string `json:"mountPoint"`

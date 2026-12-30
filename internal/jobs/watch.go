@@ -587,7 +587,7 @@ type WatchResult struct {
 	Folders   map[string]time.Time `json:"folders"`
 }
 
-const watchResultKeyPrefix = "backup-watch:"
+const watchResultKeyPrefix = store.JobFlagWatchResult
 
 // SaveWatchResult records what a watch run with paths found.
 func SaveWatchResult(ctx context.Context, st *store.Store, jobID string, r WatchResult) error {

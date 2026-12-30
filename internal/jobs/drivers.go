@@ -206,7 +206,7 @@ func (d *backupDriver) Validate(spec json.RawMessage) error {
 
 // prunedKeyPrefix keeps when a job last removed the data of forgotten
 // snapshots.
-const prunedKeyPrefix = "restic-pruned:"
+const prunedKeyPrefix = store.JobFlagPruned
 
 // pruneDue reports whether this run removes the data of forgotten snapshots.
 // Half a day of slack keeps a weekly cleanup on its weekday when one run

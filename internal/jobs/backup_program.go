@@ -167,7 +167,7 @@ func RepoBackupEngine(ctx context.Context, st *store.Store, repo string) string 
 // pruneCheckedKeyPrefix keeps, by job, the repository that has been checked
 // before a prune of the job: the backup engine reports it
 // (driver.RunBackup) and the job mirrors it.
-const pruneCheckedKeyPrefix = "rustic-prune-ok:"
+const pruneCheckedKeyPrefix = store.JobFlagPruneChecked
 
 // pruneCheckedValue is what the flag holds for repo: its RepositoryKey, so
 // that any way of writing the address matches and another repository does
