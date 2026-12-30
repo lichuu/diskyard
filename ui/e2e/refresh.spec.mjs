@@ -52,3 +52,21 @@ test('a slow settings refresh cannot undo the latest one', async ({ page }) => {
   await old.finish();
   await expect(host).toHaveValue('new.example.com');
 });
+
+test('discarding single sign-on settings clears the typed secret too', async ({ page }) => {
+  await page.goto('/#/system');
+  const details = page.locator('summary').filter({ hasText: 'Single sign-on' });
+  const enable = page.getByLabel('Single sign-on (OIDC)');
+  const secret = page.getByLabel('Client secret');
+  await details.click();
+  await enable.check();
+  await secret.fill('discard-me');
+  await page.getByRole('button', { name: 'Accounts', exact: true }).click();
+  const reload = page.waitForResponse('**/api/v1/config');
+  await page.getByRole('button', { name: 'Discard Changes' }).click();
+  await reload;
+  await page.locator('.subtab').filter({ hasText: 'Settings' }).click();
+  await details.click();
+  await enable.check();
+  await expect(secret).toHaveValue('');
+});

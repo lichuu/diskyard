@@ -556,6 +556,7 @@
   // Discarding unsaved server settings reloads them from the server.
   $effect(() => {
     setDirty('system-config', configDirty, 'the server settings', () => {
+      oidcSecret = '';
       configDirty = false;
       void load();
     });
