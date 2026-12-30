@@ -223,7 +223,7 @@ func restoreTree(t *testing.T, r engineRepo, snap, p string, verify bool) (fileT
 	mustOK(t, err)
 	defer os.RemoveAll(dir)
 	var log bytes.Buffer
-	if err := r.Restore(context.Background(), snap, p, dir, verify, &log); err != nil {
+	if err := r.Restore(context.Background(), snap, p, heldForTest(t, dir), verify, &log); err != nil {
 		return nil, fmt.Errorf("%w\n%s", err, log.String())
 	}
 	all := readTree(t, dir)

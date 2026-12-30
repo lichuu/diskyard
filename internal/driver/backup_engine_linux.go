@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path"
 	"path/filepath"
 	"strings"
@@ -106,9 +107,10 @@ type engineRepo interface {
 	Walk(ctx context.Context, snapshot string, visit func(snapshotEntry) bool) error
 	// Restore writes item p of the snapshot, or all of it when p is "",
 	// into the folder target under its full path: /srv/docs/a.txt lands
-	// in target/srv/docs/a.txt. With verify, the engine reads what it
-	// wrote back and compares it with the snapshot.
-	Restore(ctx context.Context, snapshot, p, target string, verify bool, logOut io.Writer) error
+	// in target/srv/docs/a.txt. target is held open, so the result lands in
+	// it wherever its path leads by then. With verify, the engine reads what
+	// it wrote back and compares it with the snapshot.
+	Restore(ctx context.Context, snapshot, p string, target *os.File, verify bool, logOut io.Writer) error
 	// Check checks the repository's structure and, when subset is set,
 	// reads that part of its data: "n/t" (group n of t), "x%" or a size
 	// such as "500M" (see validVerifySubset).

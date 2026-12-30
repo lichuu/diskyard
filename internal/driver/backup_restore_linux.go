@@ -1,6 +1,7 @@
 package driver
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -21,8 +23,9 @@ import (
 // Every restore, beside the original or over it, first restores into a
 // fresh folder Diskyard creates itself (root-owned, mode 0700) in the
 // destination, so the backup engine never writes through a folder a share user could
-// have swapped for a symlink. The result is then moved into place with
-// rename, which never follows a symlink either:
+// have swapped for a symlink. Both folders are held open from the check to the
+// end, because the folders above them can be swapped too. The result is then
+// moved into place with rename, which never follows a symlink either:
 //
 //   - beside the original: <dest>/diskyard-restore-<time>-<rand>/<name>
 //   - over the original: the current <name> is renamed to
@@ -111,14 +114,93 @@ func checkRestoreDest(dir string) (os.FileInfo, error) {
 	return fi, nil
 }
 
+// holdRestoreDest opens the destination. The folders above it are resolved
+// here once and checked as the agent has done, for the folder that is opened.
+func (h *LinuxHost) holdRestoreDest(dir string) (*os.File, os.FileInfo, error) {
+	if _, err := checkRestoreDest(dir); err != nil {
+		return nil, nil, err
+	}
+	parent, err := filepath.EvalSymlinks(filepath.Dir(dir))
+	if err != nil {
+		return nil, nil, err
+	}
+	real := filepath.Join(parent, filepath.Base(dir))
+	if err := h.checkShareRoots(dir, real); err != nil {
+		return nil, nil, err
+	}
+	beforeHold(real)
+	dest, err := holdDir(real, dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	info, err := dest.Stat()
+	if err != nil {
+		_ = dest.Close()
+		return nil, nil, err
+	}
+	return dest, info, nil
+}
+
+// makeRestoreFolder makes and opens the fresh folder in dest. Whoever may
+// write to dest can put another one in its place before it is opened; that
+// one is refused, because its owner could swap what is restored into it.
+func makeRestoreFolder(dest *os.File, prefix string) (*os.File, error) {
+	made, err := os.MkdirTemp(heldPath(dest), prefix)
+	if err != nil {
+		return nil, heldErr(dest, err)
+	}
+	name := filepath.Base(made)
+	beforeHold(filepath.Join(dest.Name(), name))
+	work, err := holdSubdir(dest, name)
+	if err != nil {
+		return nil, err
+	}
+	var before, after unix.Stat_t
+	fd, root := int(work.Fd()), os.Geteuid()
+	err = unix.Fstat(fd, &before)
+	if err == nil && int(before.Uid) != root {
+		// A disk without owners, or a server that maps root to another
+		// account, shows every folder like this and does not change it.
+		_ = unix.Fchown(fd, root, -1)
+		if err = unix.Fstat(fd, &after); err == nil && int(after.Uid) == root {
+			err = errRestoreFolderSwapped
+		}
+	}
+	if err == nil {
+		if _, rerr := work.Readdirnames(1); !errors.Is(rerr, io.EOF) {
+			err = cmp.Or(rerr, errRestoreFolderSwapped)
+		}
+	}
+	if err != nil {
+		_ = work.Close()
+		return nil, fmt.Errorf("%s: %w", work.Name(), err)
+	}
+	return work, nil
+}
+
+var errRestoreFolderSwapped = errors.New("somebody put another folder in the place of the new restore folder; nothing was restored")
+
+// removeRestoreFolder removes work and all in it from dest.
+func removeRestoreFolder(dest, work *os.File) {
+	if root, err := openHeldRoot(work); err == nil {
+		entries, _ := os.ReadDir(heldPath(work))
+		for _, e := range entries {
+			_ = root.RemoveAll(e.Name())
+		}
+		_ = root.Close()
+	}
+	_ = unix.Unlinkat(int(dest.Fd()), filepath.Base(work.Name()), unix.AT_REMOVEDIR)
+}
+
 func (h *LinuxHost) RestoreBackup(ctx context.Context, req domain.BackupRestoreRequest, creds domain.RepoCredentials, logOut io.Writer) (summary string, err error) {
 	if err := req.Validate(); err != nil {
 		return "", err
 	}
-	destInfo, err := checkRestoreDest(req.TargetDir)
+	dest, destInfo, err := h.holdRestoreDest(req.TargetDir)
 	if err != nil {
 		return "", err
 	}
+	defer dest.Close()
 	r, engine, instead, err := openToRead(req.Engine, req.Repo, creds)
 	if err != nil {
 		return "", err
@@ -146,9 +228,10 @@ func (h *LinuxHost) RestoreBackup(ctx context.Context, req domain.BackupRestoreR
 			return "", fmt.Errorf("%s is not in snapshot %s", req.Path, req.SnapshotID)
 		}
 	}
+	name := filepath.Base(req.Path)
 	if req.InPlace {
 		// rename cannot move a mount point; its contents can be restored one by one.
-		if cur, err := os.Lstat(req.Path); err == nil && cur.IsDir() && !sameDevice(cur, destInfo) {
+		if cur, err := os.Lstat(filepath.Join(heldPath(dest), name)); err == nil && cur.IsDir() && !sameDevice(cur, destInfo) {
 			return "", fmt.Errorf("%s is a separate filesystem (a mount point), so it cannot be swapped as a whole; restore the folders and files inside it instead, or restore it into a new folder", req.Path)
 		}
 	}
@@ -158,15 +241,16 @@ func (h *LinuxHost) RestoreBackup(ctx context.Context, req domain.BackupRestoreR
 	if req.InPlace {
 		prefix = ".diskyard-restore-" + stamp + "-"
 	}
-	work, err := os.MkdirTemp(req.TargetDir, prefix)
+	work, err := makeRestoreFolder(dest, prefix)
 	if err != nil {
 		return "", err
 	}
+	defer work.Close()
 	done := false
 	defer func() {
 		if !done {
-			_ = os.RemoveAll(work)
-			_, _ = fmt.Fprintf(logOut, "Removed the unfinished restore folder %s\n", work)
+			removeRestoreFolder(dest, work)
+			_, _ = fmt.Fprintf(logOut, "Removed the unfinished restore folder %s\n", work.Name())
 		}
 	}()
 
@@ -177,7 +261,7 @@ func (h *LinuxHost) RestoreBackup(ctx context.Context, req domain.BackupRestoreR
 		}
 		return "", err
 	}
-	if err := fillFolders(ctx, r, req, work, logOut); err != nil {
+	if err := fillFolders(ctx, r, req, dest, work, logOut); err != nil {
 		return "", err
 	}
 	if ctx.Err() != nil {
@@ -185,48 +269,51 @@ func (h *LinuxHost) RestoreBackup(ctx context.Context, req domain.BackupRestoreR
 	}
 
 	if req.Path == "" {
-		if err := matchFolder(work, destInfo); err != nil {
-			return "", err
+		if err := matchFolder(heldPath(work), destInfo); err != nil {
+			return "", heldErr(work, err)
 		}
 		done = true
-		return fmt.Sprintf("Restored snapshot %s into %s", req.SnapshotID, work), nil
+		return fmt.Sprintf("Restored snapshot %s into %s", req.SnapshotID, work.Name()), nil
 	}
-	restored := filepath.Join(work, req.Path)
-	if _, err := os.Lstat(restored); err != nil {
+	// The folder in work that the engine put the item in.
+	from, err := holdBelow(work, filepath.Dir(req.Path), unix.O_PATH, 0)
+	if err == nil {
+		defer from.Close()
+		_, err = os.Lstat(filepath.Join(heldPath(from), name))
+	}
+	if err != nil {
 		return "", fmt.Errorf("%s restored nothing for %s", engine.Program(), req.Path)
 	}
-	name := filepath.Base(req.Path)
 
 	if !req.InPlace {
-		final := filepath.Join(work, name)
-		if err := hoist(work, restored, final); err != nil {
+		if err := hoist(work, from, req.Path); err != nil {
 			return "", err
 		}
-		if err := matchFolder(work, destInfo); err != nil {
-			return "", err
+		if err := matchFolder(heldPath(work), destInfo); err != nil {
+			return "", heldErr(work, err)
 		}
 		done = true
-		return fmt.Sprintf("Restored %s from snapshot %s into %s", req.Path, req.SnapshotID, final), nil
+		return fmt.Sprintf("Restored %s from snapshot %s into %s", req.Path, req.SnapshotID, filepath.Join(work.Name(), name)), nil
 	}
 
 	// Over the original: keep the current version beside it, then swap.
-	kept, err := keepBeforeRestore(req.Path, stamp)
+	kept, err := keepBeforeRestore(dest, name, stamp)
 	if err != nil {
 		return "", fmt.Errorf("could not move the current %s aside: %w", req.Path, err)
 	}
 	if kept != "" {
 		_, _ = fmt.Fprintf(logOut, "Moved the current %s to %s\n", req.Path, kept)
 	}
-	if err := renameRestoreExclusive(restored, req.Path); err != nil {
+	if err := renameRestoreExclusive(from, name, dest, name); err != nil {
 		if kept != "" {
-			if rollbackErr := renameRestoreExclusive(kept, req.Path); rollbackErr != nil {
+			if rollbackErr := renameRestoreExclusive(dest, filepath.Base(kept), dest, name); rollbackErr != nil {
 				return "", fmt.Errorf("could not put the restored copy in place: %w. Could not undo the move to %s: %w", err, kept, rollbackErr)
 			}
 		}
 		return "", fmt.Errorf("could not put the restored copy in place: %w", err)
 	}
 	done = true
-	_ = os.RemoveAll(work) // only the empty folders the engine made on the way remain
+	removeRestoreFolder(dest, work) // only the empty folders the engine made on the way remain
 	if kept != "" {
 		return fmt.Sprintf("Restored %s from snapshot %s over the original; the previous version is kept as %s", req.Path, req.SnapshotID, kept), nil
 	}
@@ -239,8 +326,11 @@ func (h *LinuxHost) RestoreBackup(ctx context.Context, req domain.BackupRestoreR
 // mode 0755: restored like that, a private share would be open to every
 // account of the machine. A folder that is not there now stays closed to
 // all but root. The snapshot of a backup by restic has nothing to fill.
-func fillFolders(ctx context.Context, r engineRepo, req domain.BackupRestoreRequest, work string, logOut io.Writer) error {
+func fillFolders(ctx context.Context, r engineRepo, req domain.BackupRestoreRequest, dest, work *os.File, logOut io.Writer) error {
 	filler := &folderFiller{logOut: logOut}
+	if req.Path != "" && filepath.Dir(req.Path) == dest.Name() {
+		filler.dest = dest
+	}
 	var fill func(dir string) error
 	fill = func(dir string) error {
 		var below []string
@@ -264,7 +354,12 @@ func fillFolders(ctx context.Context, r engineRepo, req domain.BackupRestoreRequ
 			return nil
 		}
 		if dir != "/" {
-			if err := filler.likeCurrentFolder(filepath.Join(work, dir), dir); err != nil {
+			restored, err := holdBelow(work, dir, unix.O_PATH, 0)
+			if err == nil {
+				err = heldErr(restored, filler.likeCurrentFolder(heldPath(restored), dir))
+				_ = restored.Close()
+			}
+			if err != nil {
 				return fmt.Errorf("setting the owner and mode of the restored %s: %w", dir, err)
 			}
 		}
@@ -283,13 +378,14 @@ func fillFolders(ctx context.Context, r engineRepo, req domain.BackupRestoreRequ
 }
 
 // restoreXattr are the calls likeCurrentFolder makes to read and set ACLs
-// and to close a folder to root; tests replace them.
+// and to close a folder to root; tests replace them. They follow a link,
+// which is what the heldPath of a folder is.
 var restoreXattr = struct {
 	remove func(path, attr string) error
 	get    func(path, attr string, dest []byte) (int, error)
 	set    func(path, attr string, data []byte, flags int) error
 	lchown func(path string, uid, gid int) error
-}{unix.Lremovexattr, unix.Lgetxattr, unix.Lsetxattr, os.Lchown}
+}{unix.Removexattr, unix.Getxattr, unix.Setxattr, os.Chown}
 
 // noACLs recognizes a file system that holds no ACLs, or does not show
 // them: ENOTSUP (EOPNOTSUPP) where it cannot hold one, and ENOSYS from a
@@ -303,6 +399,19 @@ func noACLs(err error) bool {
 type folderFiller struct {
 	logOut     io.Writer
 	aclLeftOut bool
+	dest       *os.File // the folder the current ones are in, when that is the destination
+}
+
+// holdCurrent opens the current folder p, for its owner, mode and ACL.
+func (f *folderFiller) holdCurrent(p string) (*os.File, error) {
+	if f.dest != nil {
+		return holdBelow(f.dest, strings.TrimPrefix(p, f.dest.Name()), unix.O_PATH, 0)
+	}
+	fd, err := unix.Open(p, unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), p), nil
 }
 
 // likeCurrentFolder gives the restored folder dir the owner, mode and ACL
@@ -316,8 +425,13 @@ func (f *folderFiller) likeCurrentFolder(dir, current string) error {
 			return err
 		}
 	}
-	fi, err := os.Lstat(current)
-	if err != nil || !fi.IsDir() {
+	cur, err := f.holdCurrent(current)
+	var fi os.FileInfo
+	if err == nil {
+		defer cur.Close()
+		fi, err = cur.Stat()
+	}
+	if err != nil {
 		_, _ = fmt.Fprintf(f.logOut, "The backup does not hold the owner and permissions of %s; only root can open the restored folder until you set them\n", current)
 		return os.Chmod(dir, 0o700)
 	}
@@ -326,7 +440,7 @@ func (f *folderFiller) likeCurrentFolder(dir, current string) error {
 	}
 	for _, attr := range []string{xattrACLAccess, xattrACLDefault} {
 		buf := make([]byte, 64<<10)
-		n, err := restoreXattr.get(current, attr, buf)
+		n, err := restoreXattr.get(heldPath(cur), attr, buf)
 		if errors.Is(err, unix.ENODATA) || noACLs(err) {
 			continue
 		}
@@ -400,29 +514,43 @@ func orWhole(p string) string {
 	return p
 }
 
-// hoist moves restored (work/<full path>) to final (work/<name>) and removes
-// the empty folders the engine created on the way.
-func hoist(work, restored, final string) error {
-	if restored == final {
+// hoist moves the restored item p from the folder from (work/<path of p's
+// folder>) up to work/<name> and removes the empty folders the engine created
+// on the way.
+func hoist(work, from *os.File, p string) error {
+	if filepath.Dir(p) == "/" {
 		return nil
 	}
-	tmp := filepath.Join(work, ".diskyard-move")
-	if err := os.Rename(restored, tmp); err != nil {
+	const tmp = ".diskyard-move"
+	rename := func(dir *os.File, old, name string) error {
+		if err := unix.Renameat(int(dir.Fd()), old, int(work.Fd()), name); err != nil {
+			return &os.LinkError{Op: "rename", Old: filepath.Join(dir.Name(), old), New: filepath.Join(work.Name(), name), Err: err}
+		}
+		return nil
+	}
+	if err := rename(from, filepath.Base(p), tmp); err != nil {
 		return err
 	}
-	for d := filepath.Dir(restored); d != work && len(d) > len(work); d = filepath.Dir(d) {
-		if err := os.Remove(d); err != nil {
+	root, err := openHeldRoot(work)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	for d := filepath.Dir(p); d != "/"; d = filepath.Dir(d) {
+		if err := root.Remove(d[1:]); err != nil {
+			err = &os.PathError{Op: "remove", Path: filepath.Join(work.Name(), d), Err: errors.Unwrap(err)}
 			return fmt.Errorf("tidying the restore folder: %w", err)
 		}
 	}
-	return os.Rename(tmp, final)
+	return rename(work, tmp, filepath.Base(p))
 }
 
 // matchFolder gives the new restore folder the owner, group and mode of the
 // folder it sits in, so whoever can open that folder can open the restore.
+// dir is the heldPath of a folder or a path without links.
 func matchFolder(dir string, like os.FileInfo) error {
 	if st, ok := like.Sys().(*syscall.Stat_t); ok {
-		if err := os.Lchown(dir, int(st.Uid), int(st.Gid)); err != nil {
+		if err := os.Chown(dir, int(st.Uid), int(st.Gid)); err != nil {
 			return err
 		}
 	}
@@ -437,26 +565,28 @@ func sameDevice(a, b os.FileInfo) bool {
 
 // Clients can save files between any two steps of an in-place restore,
 // including during rollback. Never replace a name that has appeared.
-func renameRestoreExclusive(from, to string) error {
-	return unix.Renameat2(unix.AT_FDCWD, from, unix.AT_FDCWD, to, unix.RENAME_NOREPLACE)
+func renameRestoreExclusive(from *os.File, old string, to *os.File, name string) error {
+	return unix.Renameat2(int(from.Fd()), old, int(to.Fd()), name, unix.RENAME_NOREPLACE)
 }
 
-func keepBeforeRestore(current, stamp string) (string, error) {
-	p := current + ".before-restore-" + stamp
+// keepBeforeRestore moves name in dest aside and returns its new path, "" when
+// there is no such name.
+func keepBeforeRestore(dest *os.File, name, stamp string) (string, error) {
+	p := name + ".before-restore-" + stamp
 	for i := 1; i < 100; i++ {
 		c := p
 		if i > 1 {
 			c = fmt.Sprintf("%s-%d", p, i)
 		}
-		err := renameRestoreExclusive(current, c)
+		err := renameRestoreExclusive(dest, name, dest, c)
 		switch {
 		case err == nil:
-			return c, nil
+			return filepath.Join(dest.Name(), c), nil
 		case errors.Is(err, os.ErrNotExist):
 			return "", nil
 		case !errors.Is(err, os.ErrExist):
 			return "", err
 		}
 	}
-	return "", fmt.Errorf("no free name next to %s", p)
+	return "", fmt.Errorf("no free name next to %s", filepath.Join(dest.Name(), p))
 }

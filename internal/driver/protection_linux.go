@@ -1443,7 +1443,7 @@ func (h *LinuxHost) holdBtrfsTarget(dir string) (*os.File, error) {
 	if err := h.checkShareRoots(dir, real); err != nil {
 		return nil, err
 	}
-	fd, err := walkDirNoFollow(real, true)
+	fd, err := walkDirNoFollow(real, unix.O_RDONLY, 0o755)
 	if err != nil {
 		return nil, &os.PathError{Op: "mkdir", Path: dir, Err: err}
 	}

@@ -38,6 +38,20 @@ func holdSubdir(dir *os.File, name string) (*os.File, error) {
 	return os.NewFile(uintptr(fd), full), nil
 }
 
+// holdBelow opens the folder at rel below dir as walkDirAt does.
+func holdBelow(dir *os.File, rel string, last int, mkdir uint32) (*os.File, error) {
+	full := filepath.Join(dir.Name(), rel)
+	fd, err := walkDirAt(int(dir.Fd()), rel, last, mkdir)
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: full, Err: err}
+	}
+	return os.NewFile(uintptr(fd), full), nil
+}
+
+// beforeHold is called with a path that has been checked and is opened next.
+// A variable so tests can swap the folder at that moment.
+var beforeHold = func(string) {}
+
 // heldPath reaches a held folder by a path in this process, whatever its own
 // path leads to by now.
 func heldPath(dir *os.File) string { return fmt.Sprintf("/proc/self/fd/%d", dir.Fd()) }
@@ -45,11 +59,16 @@ func heldPath(dir *os.File) string { return fmt.Sprintf("/proc/self/fd/%d", dir.
 // openHeldRoot opens a held folder as an os.Root.
 func openHeldRoot(dir *os.File) (*os.Root, error) {
 	root, err := os.OpenRoot(heldPath(dir))
+	return root, heldErr(dir, err)
+}
+
+// heldErr puts dir's own path into an error about its heldPath.
+func heldErr(dir *os.File, err error) error {
 	var pe *os.PathError
 	if errors.As(err, &pe) {
-		pe.Path = dir.Name()
+		pe.Path = strings.Replace(pe.Path, heldPath(dir), dir.Name(), 1)
 	}
-	return root, err
+	return err
 }
 
 // heldArg is the path at which a command finds the i-th folder of its

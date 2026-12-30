@@ -112,10 +112,15 @@ func (h *LinuxHost) VerifyBackup(ctx context.Context, repo string, creds domain.
 		return "", fmt.Errorf("create verify temp dir: %w", err)
 	}
 	defer os.RemoveAll(tmpDir)
+	tmp, err := os.Open(tmpDir)
+	if err != nil {
+		return "", fmt.Errorf("open verify temp dir: %w", err)
+	}
+	defer tmp.Close()
 
 	_, _ = fmt.Fprintf(logOut, "Test-restoring sample file %s (%d bytes) from latest snapshot\n", mask(picked.path), picked.size)
 	// verify makes the engine re-read the restored file against the snapshot.
-	if err := r.Restore(ctx, latestSnapshot, picked.path, tmpDir, true, logOut); err != nil {
+	if err := r.Restore(ctx, latestSnapshot, picked.path, tmp, true, logOut); err != nil {
 		return "", err
 	}
 

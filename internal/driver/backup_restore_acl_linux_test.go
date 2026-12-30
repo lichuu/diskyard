@@ -186,3 +186,37 @@ func TestRestoreToAPoolWithoutXattrs(t *testing.T) {
 		t.Errorf("restored folder %v %v, want mode 0750", fi.Mode(), err)
 	}
 }
+
+// A real ACL, on a file system that holds them, comes along.
+func TestRestoreOverTheOriginalKeepsTheACL(t *testing.T) {
+	none := ^uint32(0)
+	acl := aclBytes(t, aclEntry{aclTagUserObj, 7, none}, aclEntry{aclTagUser, 5, 1234}, aclEntry{aclTagGroupObj, 0, none},
+		aclEntry{aclTagMask, 5, none}, aclEntry{aclTagOther, 0, none})
+	repo, share := fakeResticRepo(t), t.TempDir()
+	priv := share + "/private"
+	put(t, priv+"/now.txt", "now")
+	put(t, repo+priv+"/a.txt", "a")
+	put(t, repo+priv+"/.unrecorded", "")
+	for _, attr := range []string{xattrACLAccess, xattrACLDefault} {
+		if err := unix.Setxattr(priv, attr, acl, 0); noACLs(err) {
+			t.Skip("no ACLs here")
+		} else if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := NewLinux().RestoreBackup(context.Background(), domain.BackupRestoreRequest{
+		Repo: repo, SnapshotID: "a1b2c3d4", Path: priv, TargetDir: share, InPlace: true,
+	}, testCreds, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(priv + "/a.txt"); err != nil {
+		t.Fatal(err)
+	}
+	for _, attr := range []string{xattrACLAccess, xattrACLDefault} {
+		buf := make([]byte, 1024)
+		n, err := unix.Getxattr(priv, attr, buf)
+		if err != nil || !bytes.Equal(buf[:n], acl) {
+			t.Errorf("%s is %x, %v; want %x", attr, buf[:max(n, 0)], err, acl)
+		}
+	}
+}

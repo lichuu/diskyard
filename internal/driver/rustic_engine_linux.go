@@ -907,15 +907,20 @@ func (r *rusticRepo) resolve(ctx context.Context, snapshot string) (string, erro
 }
 
 // runLogged streams both channels through a single writer. On SIGINT
-// Rustic can exit with status zero even during a check or restore.
-func (r *rusticRepo) runLogged(ctx context.Context, logOut io.Writer, args ...string) error {
+// Rustic can exit with status zero even during a check or restore. held are
+// the folders args names with heldArg.
+func (r *rusticRepo) runLogged(ctx context.Context, logOut io.Writer, held []*os.File, args ...string) error {
 	cmd, err := r.command(ctx, args...)
 	if err != nil {
 		return err
 	}
 	log := newRusticLog(&maskingWriter{w: logOut, mask: r.sess.mask})
-	cmd.Stdout, cmd.Stderr = log, log
-	err = log.finish(args[0], cmd.Run())
+	names := &heldNamesWriter{w: log, names: heldNames(held)}
+	cmd.ExtraFiles = held
+	cmd.Stdout, cmd.Stderr = names, names
+	err = cmd.Run()
+	names.flush()
+	err = log.finish(args[0], err)
 	if ctx.Err() != nil {
 		return fmt.Errorf("rustic %s: %w", args[0], ctx.Err())
 	}
@@ -939,7 +944,7 @@ func (r *rusticRepo) runLogged(ctx context.Context, logOut io.Writer, args ...st
 // Rustic has no check after a restore. With verify, every file restored
 // is compared, byte for byte, with what `rustic dump` reads of it from
 // the repository.
-func (r *rusticRepo) Restore(ctx context.Context, snapshot, p, target string, verify bool, logOut io.Writer) error {
+func (r *rusticRepo) Restore(ctx context.Context, snapshot, p string, target *os.File, verify bool, logOut io.Writer) error {
 	snapshot, err := r.resolve(ctx, snapshot)
 	if err != nil {
 		return err
@@ -960,35 +965,35 @@ func (r *rusticRepo) Restore(ctx context.Context, snapshot, p, target string, ve
 		if !ok {
 			return fmt.Errorf("%s is not in snapshot %s", p, snapshot)
 		}
-		if self.Type == "dir" {
-			dest = filepath.Join(target, p)
-		} else {
-			dest = filepath.Join(target, filepath.Dir(p))
+		into := p
+		if self.Type != "dir" {
+			into = filepath.Dir(p)
 		}
-		if err := os.MkdirAll(dest, 0o700); err != nil {
+		if dest, err = holdBelow(target, into, unix.O_RDONLY, 0o700); err != nil {
 			return err
 		}
+		defer dest.Close()
 	}
-	if err := r.runLogged(ctx, logOut, "restore", "--numeric-id", "--", arg, dest); err != nil {
+	if err := r.runLogged(ctx, logOut, []*os.File{dest}, "restore", "--numeric-id", "--", arg, heldArg(0)); err != nil {
 		return err
 	}
 	if p != "" && self.Type == "dir" {
-		if err := applyRusticMeta(dest, self); err != nil {
-			return fmt.Errorf("setting the owner and mode of the restored %s: %w", p, err)
+		if err := applyRusticMeta(heldPath(dest), self); err != nil {
+			return fmt.Errorf("setting the owner and mode of the restored %s: %w", p, heldErr(dest, err))
 		}
 	}
 	if !verify {
 		return nil
 	}
-	return r.verifyRestored(ctx, snapshot, p, self, target, logOut)
+	return r.verifyRestored(ctx, snapshot, p, self, heldPath(target), logOut)
 }
 
-// applyRusticMeta gives folder dir the owner, mode and times n has in the
-// snapshot. The mode in Rustic's listing is Go's os.FileMode, as restic
+// applyRusticMeta gives folder dir, the heldPath of one or a path without
+// links, the owner, mode and times n has in the snapshot. The mode in Rustic's listing is Go's os.FileMode, as restic
 // stores it.
 func applyRusticMeta(dir string, n rusticNode) error {
 	if n.UID != nil && n.GID != nil {
-		if err := os.Lchown(dir, *n.UID, *n.GID); err != nil {
+		if err := os.Chown(dir, *n.UID, *n.GID); err != nil {
 			return err
 		}
 	}
@@ -1060,7 +1065,7 @@ func (r *rusticRepo) compareRestored(ctx context.Context, snapshot, p, local str
 	if err != nil {
 		return fmt.Errorf("the restored %s cannot be read: %w", p, err)
 	}
-	f := os.NewFile(uintptr(fd), local)
+	f := os.NewFile(uintptr(fd), p)
 	defer f.Close()
 	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
 		return fmt.Errorf("the restored %s is not a regular file", p)
@@ -1180,7 +1185,7 @@ func (r *rusticRepo) Check(ctx context.Context, subset string, logOut io.Writer)
 			args = append(args, fmt.Sprintf("--read-data-subset=%d/%d", plan.n, plan.m))
 		}
 	}
-	if err := r.runLogged(ctx, logOut, args...); err != nil {
+	if err := r.runLogged(ctx, logOut, nil, args...); err != nil {
 		return err
 	}
 	_, _ = fmt.Fprintln(logOut, "rustic check found no errors")

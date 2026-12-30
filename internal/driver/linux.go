@@ -782,36 +782,53 @@ func (h *LinuxHost) PruneRecycleBin(_ context.Context, roots []string, sharePath
 
 // --- Helpers ---
 
-func openDirNoFollow(path string) (int, error) { return walkDirNoFollow(path, false) }
+func openDirNoFollow(path string) (int, error) { return walkDirNoFollow(path, unix.O_RDONLY, 0) }
 
 // walkDirNoFollow opens the folder at path one component at a time, none of
-// which may be a link. With create it makes the missing ones.
-func walkDirNoFollow(path string, create bool) (int, error) {
+// which may be a link. See walkDirAt.
+func walkDirNoFollow(path string, last int, mkdir uint32) (int, error) {
 	clean := filepath.Clean(path)
 	if !filepath.IsAbs(clean) {
 		return -1, fmt.Errorf("not absolute: %s", path)
 	}
-	fd, err := unix.Open("/", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	fd, err := unix.Open("/", unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return -1, err
 	}
-	for _, seg := range strings.Split(strings.TrimPrefix(clean, "/"), "/") {
-		if seg == "" {
-			continue
+	defer unix.Close(fd)
+	return walkDirAt(fd, clean, last, mkdir)
+}
+
+// walkDirAt opens the folder at rel below the open folder dir the same way,
+// with the flags last. With a mode in mkdir it makes the missing ones. The
+// folders on the way need no more than to be passable, as for any path.
+func walkDirAt(dir int, rel string, last int, mkdir uint32) (int, error) {
+	segs := strings.Split(strings.TrimPrefix(filepath.Clean("/"+rel), "/"), "/")
+	at := dir
+	for i, seg := range segs {
+		flags := unix.O_PATH
+		if i == len(segs)-1 {
+			flags = last
 		}
-		next, err := unix.Openat(fd, seg, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-		if create && errors.Is(err, unix.ENOENT) {
-			if err = unix.Mkdirat(fd, seg, 0o755); err == nil || errors.Is(err, unix.EEXIST) {
-				next, err = unix.Openat(fd, seg, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if seg == "" {
+			seg = "." // only of "/": dir itself
+		}
+		flags |= unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
+		next, err := unix.Openat(at, seg, flags, 0)
+		if mkdir != 0 && errors.Is(err, unix.ENOENT) {
+			if err = unix.Mkdirat(at, seg, mkdir); err == nil || errors.Is(err, unix.EEXIST) {
+				next, err = unix.Openat(at, seg, flags, 0)
 			}
 		}
-		_ = unix.Close(fd)
+		if at != dir {
+			_ = unix.Close(at)
+		}
 		if err != nil {
 			return -1, err
 		}
-		fd = next
+		at = next
 	}
-	return fd, nil
+	return at, nil
 }
 
 // ensureInsideRoots wants path, with every link in it followed, strictly

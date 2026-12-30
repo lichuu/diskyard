@@ -58,7 +58,7 @@ ls)
   esac ;;
 restore)
   printf 'hello world\n' > "$last/a[1]*.txt"
-  echo "$last" > "@DIR@/target"
+  (cd "$last" && pwd -P) > "@DIR@/target"
   ;;
 dump) printf 'hello world\n' ;;
 *) echo "error: unexpected $1" >&2; exit 2 ;;
@@ -179,7 +179,7 @@ func TestRusticVerifyChecksRestoresAndCompares(t *testing.T) {
 		"ls --json --long --recursive -- latest",
 		"snapshots --json",
 		"ls --json --long -- " + rusticTestID + ":/srv",
-		"restore --numeric-id -- " + rusticTestID + ":/srv/a[1]*.txt " + target,
+		"restore --numeric-id -- " + rusticTestID + ":/srv/a[1]*.txt /proc/self/fd/3",
 		"dump -- " + rusticTestID + ":/srv/a[1]*.txt",
 	}
 	if !slices.Equal(cmds, wantCmds) {
@@ -603,7 +603,7 @@ func TestRusticValuesNeverBecomeOptions(t *testing.T) {
 		if err := r.List(ctx, snap, "/srv", func(snapshotEntry) bool { return true }); err == nil {
 			t.Errorf("snapshot %q was accepted", snap)
 		}
-		if err := r.Restore(ctx, snap, "/srv", t.TempDir(), false, &bytes.Buffer{}); err == nil {
+		if err := r.Restore(ctx, snap, "/srv", heldForTest(t, t.TempDir()), false, &bytes.Buffer{}); err == nil {
 			t.Errorf("snapshot %q was restored", snap)
 		}
 	}
