@@ -93,7 +93,10 @@
       browseFor = '';
     }
   }
+  // Counts the forms opened, so a late save does not close a newer one.
+  let formNumber = 0;
   function openForm(record: RuleRecord | null) {
+    formNumber++;
     editing = record;
     form = record ? ruleToForm(record.rule) : emptyRuleForm();
     newPrimary = '';
@@ -126,28 +129,33 @@
     formErrors = errors;
     if (!body) return;
     saving = true;
+    const number = formNumber;
+    const target = editing;
+    const path = form.clientPath;
     try {
-      if (editing) {
+      if (target) {
         const res = await api.PUT('/api/v1/storage/folders/{id}', {
-          params: { path: { id: editing.id } },
-          body: { ...(body as object), revision: editing.revision } as SaveBody,
+          params: { path: { id: target.id } },
+          body: { ...(body as object), revision: target.revision } as SaveBody,
         }).catch(requestError);
         if (res.error) {
           err = apiErr(res.error);
           return;
         }
-        toast.ok(`Folder rule for ${editing.rule.clientPath} updated.`);
+        toast.ok(`Folder rule for ${target.rule.clientPath} updated.`);
       } else {
         const res = await api.POST('/api/v1/storage/folders', { body: body as SaveBody }).catch(requestError);
         if (res.error) {
           err = apiErr(res.error);
           return;
         }
-        toast.ok(`Draft saved for ${form.clientPath}. Nothing has changed on disk.`);
+        toast.ok(`Draft saved for ${path}. Nothing has changed on disk.`);
       }
-      clearDirty('storage-folder-rule');
-      formOpen = false;
-      editing = null;
+      if (number === formNumber) {
+        clearDirty('storage-folder-rule');
+        formOpen = false;
+        editing = null;
+      }
       await load();
     } finally {
       saving = false;

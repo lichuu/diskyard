@@ -147,3 +147,35 @@ test('a late stop of a folder move does not reach the next plan', async ({ page 
   await held.finish();
   await expect(dialog.getByRole('button', { name: 'Go ahead' })).toBeVisible();
 });
+
+test('a folder rule saved late leaves the next new rule open', async ({ page }) => {
+  const release = Promise.withResolvers();
+  const sent = Promise.withResolvers();
+  await page.route('**/api/v1/storage/folders', async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    sent.resolve(route.request());
+    await release.promise;
+    await route.fulfill({ json: { id: 'pl_x' } });
+  });
+  await page.goto('/#/storage/folders');
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const open = page.getByRole('button', { name: 'New folder rule' });
+  await open.click();
+  const folder = page.getByLabel('Folder', { exact: true });
+  await folder.fill('/srv/one');
+  await page.getByLabel('Fast folder', { exact: true }).fill('/mnt/fast/one');
+  await page.getByRole('button', { name: 'Save draft' }).click();
+  const request = await sent.promise;
+  await page.locator('form').getByText('Cancel', { exact: true }).click();
+  await discard(page);
+  await open.click();
+  await expect(folder).toBeVisible();
+  const done = page.waitForResponse((r) => r.request() === request);
+  release.resolve();
+  await done;
+  await expect(page.getByText('Draft saved for /srv/one')).toBeVisible();
+  await expect(folder).toBeEnabled();
+  await expect(folder).toHaveValue('');
+  expect(errors).toEqual([]);
+});
