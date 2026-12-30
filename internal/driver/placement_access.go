@@ -793,10 +793,22 @@ func (o AccessObserver) scanSamba(ctx context.Context, r *AccessReport, targets 
 		c.note("smbstatus JSON unparsable, cannot tell who is connected: %v", err)
 		return
 	}
-	sessions := decodeSmbMap(top["sessions"])
-	tcons := decodeSmbMap(top["tcons"])
-	files := decodeSmbMap(top["open_files"])
-	locks := decodeSmbMap(top["locks"])
+	// Sessions and connections are always there, empty with nobody connected.
+	// Open files are left out until the first client ever connects.
+	lists := map[string]map[string]map[string]any{}
+	for _, key := range []string{"sessions", "tcons", "open_files", "locks"} {
+		raw, ok := top[key]
+		if !ok && (key == "open_files" || key == "locks") {
+			continue
+		}
+		var list map[string]map[string]any
+		if err := json.Unmarshal(raw, &list); err != nil || list == nil {
+			c.note("smbstatus JSON has no readable list of %s, cannot tell who is connected", key)
+			return
+		}
+		lists[key] = list
+	}
+	sessions, tcons, files, locks := lists["sessions"], lists["tcons"], lists["open_files"], lists["locks"]
 	client := func(tcon map[string]any) string {
 		if m := str(tcon, "machine"); m != "" {
 			return m
@@ -866,14 +878,6 @@ func parseTestparmShares(out string) []smbShare {
 	return shares
 }
 
-func decodeSmbMap(raw json.RawMessage) map[string]map[string]any {
-	m := map[string]map[string]any{}
-	if len(raw) > 0 {
-		_ = json.Unmarshal(raw, &m)
-	}
-	return m
-}
-
 func str(m map[string]any, keys ...string) string {
 	for _, k := range keys {
 		if s, ok := m[k].(string); ok && s != "" {
@@ -898,6 +902,7 @@ func (o AccessObserver) scanNFS(ctx context.Context, r *AccessReport, targets []
 	c := &r.NFS
 	var exports []accessExport
 	informed := false
+	nfsd := false // the kernel's nfsd tables are there
 	if o.Run == nil {
 		c.note("no command runner configured")
 	} else if out, err := o.Run(ctx, "exportfs", "-s"); err != nil {
@@ -915,7 +920,7 @@ func (o AccessObserver) scanNFS(ctx context.Context, r *AccessReport, targets []
 	data, err := os.ReadFile(o.proc("fs", "nfsd", "exports"))
 	switch {
 	case err == nil:
-		informed = true
+		informed, nfsd = true, true
 		for _, line := range strings.Split(string(data), "\n") {
 			if strings.HasPrefix(line, "#") {
 				continue
@@ -965,7 +970,10 @@ func (o AccessObserver) scanNFS(ctx context.Context, r *AccessReport, targets []
 	// any more: `exportfs -u` withdraws an export without dropping the
 	// state clients already hold, so the answer stays not clear until
 	// that state is gone.
-	clients, _ := os.ReadDir(o.proc("fs", "nfsd", "clients"))
+	clients, err := os.ReadDir(o.proc("fs", "nfsd", "clients"))
+	if err != nil && (nfsd || !os.IsNotExist(err)) {
+		c.note("cannot list the NFS clients: %v", err)
+	}
 	for _, cl := range clients {
 		info, err := os.ReadFile(o.proc("fs", "nfsd", "clients", cl.Name(), "info"))
 		if err != nil {

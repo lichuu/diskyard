@@ -255,10 +255,28 @@ func (s *storagePlans) takeStored(env storageEnv, req domain.ExecutePlanRequest)
 		return storedPlan{}, fmt.Errorf("storage plan no longer safe to run: %w", err)
 	}
 	if !reflect.DeepEqual(again.Steps, sp.plan.Steps) || !reflect.DeepEqual(again.Disks, sp.plan.Disks) ||
-		!reflect.DeepEqual(again.Undo, sp.plan.Undo) {
+		!reflect.DeepEqual(again.Undo, sp.plan.Undo) ||
+		!sameApprovedStorage(sp.plan.ApprovedAssignments, again.ApprovedAssignments) {
 		return storedPlan{}, errors.New("the disks or pools changed since this plan was made: plan it again")
 	}
 	return sp, nil
+}
+
+// sameApprovedStorage says whether the storage read under each branch is still
+// what the plan showed. The steps name folders only, so another disk mounted
+// at the same place leaves them unchanged. Storage that cannot be told apart
+// by id is let through: a plan accepts it too.
+func sameApprovedStorage(shown, now []domain.ApprovedAssignment) bool {
+	if len(shown) != len(now) {
+		return false
+	}
+	for i, a := range shown {
+		v := domain.CompareAssignment(a, domain.ObservedAssignment{ApprovedAssignment: now[i], Found: true, OwnMount: true})
+		if v.Kind != domain.VerdictSame && v.Kind != domain.VerdictAmbiguous {
+			return false
+		}
+	}
+	return true
 }
 
 // buildStoragePlan turns a validated request into the exact steps that carry

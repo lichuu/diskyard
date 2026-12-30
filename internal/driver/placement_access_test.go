@@ -431,6 +431,36 @@ func TestAccessSambaUnparsable(t *testing.T) {
 	}
 }
 
+// Samba always lists sessions and connections, also when they are empty. A
+// reply without them, or with something else in their place, was not
+// understood. Shapes "never connected" and "nobody" are real replies of Samba
+// 4.17 and 4.22.
+func TestAccessSambaReplyNotUnderstood(t *testing.T) {
+	proc, sys := newAccessFixture(t)
+	target := t.TempDir()
+	for name, c := range map[string]struct {
+		reply string
+		want  AccessStatus
+	}{
+		"never connected":        {`{"version": "4.22.11", "sessions": {}, "tcons": {}}`, AccessClear},
+		"nobody":                 {`{"version": "4.22.11", "sessions": {}, "tcons": {}, "open_files": {}}`, AccessClear},
+		"null":                   {`null`, AccessUnknown},
+		"empty":                  {`{}`, AccessUnknown},
+		"no connections":         {`{"sessions": {}}`, AccessUnknown},
+		"no sessions":            {`{"tcons": {}}`, AccessUnknown},
+		"connections as a list":  {`{"sessions": {}, "tcons": [{"service": "media"}]}`, AccessUnknown},
+		"connections are null":   {`{"sessions": {}, "tcons": null}`, AccessUnknown},
+		"open files as a list":   {`{"sessions": {}, "tcons": {}, "open_files": []}`, AccessUnknown},
+		"open file is no object": {`{"sessions": {}, "tcons": {}, "open_files": {"/x": 1}}`, AccessUnknown},
+		"locks as a list":        {`{"sessions": {}, "tcons": {}, "locks": []}`, AccessUnknown},
+	} {
+		run := stubRun(map[string]string{"testparm": "[media]\npath = " + target + "\n", "smbstatus": c.reply, "exportfs": ""})
+		if r := testObserver(proc, sys, run).Check(t, target); r.Samba.Status != c.want {
+			t.Errorf("%s: %+v, want %s", name, r.Samba, c.want)
+		}
+	}
+}
+
 // exportfs and the kernel table shapes are taken from a live Samba/NFS
 // server; the paths and addresses are invented.
 const exportfsFixture = `exportfs: No host name given with /srv/pool/far (ro,async), suggest *(ro,async) to avoid warning
@@ -529,6 +559,40 @@ func TestAccessNFSNoExports(t *testing.T) {
 	}
 }
 
+// The kernel's list of NFS clients is the only place that shows who holds a
+// file open over NFSv4. A list that cannot be read is no proof of nobody.
+func TestAccessNFSClientListUnreadable(t *testing.T) {
+	proc, sys, target, _ := nfsFixture(t)
+	if err := os.MkdirAll(proc+"/fs/nfsd", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	table := strings.ReplaceAll(kernelExportsFixture, "%s", "/srv/pool/unrelated")
+	if err := os.WriteFile(proc+"/fs/nfsd/exports", []byte(table), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run := stubRun(map[string]string{"testparm": "[global]\n", "exportfs": ""})
+	clients := proc + "/fs/nfsd/clients"
+	for name, breakList := range map[string]func() error{
+		"missing":      func() error { return nil },
+		"not a folder": func() error { return os.WriteFile(clients, nil, 0o644) },
+	} {
+		if err := breakList(); err != nil {
+			t.Fatal(err)
+		}
+		r := testObserver(proc, sys, run).Check(t, target)
+		if r.NFS.Status != AccessUnknown || !strings.Contains(r.NFS.Reason, "NFS clients") {
+			t.Errorf("%s: want cannot tell, got %+v", name, r.NFS)
+		}
+		_ = os.Remove(clients)
+	}
+	if err := os.Mkdir(clients, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if r := testObserver(proc, sys, run).Check(t, target); r.NFS.Status != AccessClear {
+		t.Errorf("an empty list means nobody: %+v", r.NFS)
+	}
+}
+
 // Withdrawing an export does not drop the state a client already holds:
 // open files survive `exportfs -u`. So the directories are not proven
 // quiet until that state is gone, even when no export covers them any
@@ -570,7 +634,7 @@ func TestAccessNFSStateOutlivesExport(t *testing.T) {
 func TestAccessNFSIgnoresV4PseudoRoots(t *testing.T) {
 	proc, sys, target, _ := nfsFixture(t)
 	other := t.TempDir()
-	if err := os.MkdirAll(proc+"/fs/nfsd", 0o755); err != nil {
+	if err := os.MkdirAll(proc+"/fs/nfsd/clients", 0o755); err != nil {
 		t.Fatal(err)
 	}
 	table := "# Version 1.1\n# Path Client(Flags) # IPs\n" +

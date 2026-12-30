@@ -352,6 +352,66 @@ func TestPlacementActivateRevalidatesBeforeRun(t *testing.T) {
 	}
 }
 
+// The steps of an activation name folders only. Another disk mounted at the
+// same folder between plan and run must stop it, or the console would record
+// a disk as approved that is no longer there.
+func TestPlacementActivateNoticesASwappedDisk(t *testing.T) {
+	const dir = "/mnt/array/imports"
+	for name, c := range map[string]struct {
+		change func(*domain.ObservedAssignment)
+		same   bool
+	}{
+		"another disk": {func(o *domain.ObservedAssignment) {
+			o.FSUUID = "bbbb1111-2222-4333-8444-000000000001"
+			o.Members[0].ByID, o.Members[0].Serial = "/dev/disk/by-id/ata-OTHER", "OTHER"
+		}, false},
+		"the filesystem copied to another disk": {func(o *domain.ObservedAssignment) {
+			o.Members[0].ByID, o.Members[0].Serial = "/dev/disk/by-id/ata-OTHER", "OTHER"
+		}, false},
+		"another folder in its place": {func(o *domain.ObservedAssignment) { o.DirInode++ }, false},
+		"mounted again, under another kernel name": {func(o *domain.ObservedAssignment) {
+			o.DirDevice += 40
+			o.MountSource, o.Members[0].KernelName, o.Members[0].DevicePath = "/dev/sdq1", "sdq1", "/dev/sdq1"
+		}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := activationEnv()
+			sp := newStoragePlans()
+			p, err := sp.make(env, activateReq())
+			if err != nil {
+				t.Fatalf("make: %v", err)
+			}
+			o := activationObs(dir, "/mnt/array", "/dev/sda1", 8)
+			c.change(&o)
+			env.observed[dir] = o
+			_, err = sp.take(env, domain.ExecutePlanRequest{PlanID: p.PlanID, ConfirmPhrase: p.ConfirmPhrase})
+			if c.same && err != nil {
+				t.Errorf("the same disk was refused: %v", err)
+			}
+			if !c.same && (err == nil || !strings.Contains(err.Error(), "changed since this plan was made")) {
+				t.Errorf("take = %v, want a refusal", err)
+			}
+		})
+	}
+}
+
+// A disk that reports no serial number can be activated, so its plan must run.
+func TestPlacementActivateRunsWithADiskThatReportsNoSerial(t *testing.T) {
+	const dir = "/mnt/array/imports"
+	env := activationEnv()
+	o := activationObs(dir, "/mnt/array", "/dev/sda1", 8)
+	o.Members[0].ByID, o.Members[0].Serial = "", ""
+	env.observed[dir] = o
+	sp := newStoragePlans()
+	p, err := sp.make(env, activateReq())
+	if err != nil {
+		t.Fatalf("make: %v", err)
+	}
+	if _, err := sp.take(env, domain.ExecutePlanRequest{PlanID: p.PlanID, ConfirmPhrase: p.ConfirmPhrase}); err != nil {
+		t.Fatalf("take: %v", err)
+	}
+}
+
 // --- the verification step ---
 
 const activationMountinfo = `22 1 8:1 / /mnt/fast rw,relatime shared:5 - ext4 /dev/nvme0n1 rw,relatime
