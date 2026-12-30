@@ -71,6 +71,19 @@ func TestMoreToolsAreListedWithTheirHTTPScopes(t *testing.T) {
 	}
 }
 
+// A call reaches only the first tool of a name.
+func TestToolNamesAreUnique(t *testing.T) {
+	srv, _, _ := newAPIBackedMCP(t)
+	seen := map[string]bool{}
+	for _, e := range srv.ToolNames() {
+		name, _, _ := strings.Cut(e, " (")
+		if seen[name] {
+			t.Errorf("tool %s is listed twice", name)
+		}
+		seen[name] = true
+	}
+}
+
 func TestMoreToolsWrapTheAPI(t *testing.T) {
 	srv, st, _ := newAPIBackedMCP(t)
 	ctx := context.Background()
@@ -123,7 +136,7 @@ func TestMoreToolsWrapTheAPI(t *testing.T) {
 	if out := mustTool(t, srv, adminKey, "restore_from_snapshot", map[string]string{"share": "media", "snapshot": "manual_20260101-000000", "path": "Films/a.mkv"}); !strings.Contains(out, "restoredPath") {
 		t.Fatalf("restore_from_snapshot: %s", out)
 	}
-	if out := mustTool(t, srv, adminKey, "preview_schedule", map[string]any{"schedule": "30 2 * * 1,4", "count": 3}); strings.Count(out, "T02:30:00") != 3 {
+	if out := mustTool(t, srv, adminKey, "preview_schedule", map[string]any{"schedule": "30 2 * * 1,4"}); strings.Count(out, "T02:30:00") != 3 {
 		t.Fatalf("preview_schedule: %s", out)
 	}
 	if r := callToolHTTP(t, srv, adminKey, "preview_schedule", map[string]any{"schedule": "not cron"}); !r.Result.IsError {

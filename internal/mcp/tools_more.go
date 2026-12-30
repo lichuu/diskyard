@@ -12,10 +12,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"diskyard/internal/auth"
-	"diskyard/internal/cronspec"
 	"diskyard/internal/domain"
 )
 
@@ -347,20 +345,6 @@ func (s *Server) moreTools() []toolDef {
 			},
 		},
 		{
-			Name: "preview_schedule", Description: "List the next run times of a cron schedule (minute hour day-of-month month day-of-week, or @daily etc.).", Scope: "read",
-			InputSchema: obj([]string{"schedule"}, map[string]any{"schedule": str, "count": intg}),
-			Call: func(_ context.Context, args json.RawMessage) (any, error) {
-				p, err := decode[struct {
-					Schedule string `json:"schedule"`
-					Count    int    `json:"count"`
-				}](args)
-				if err != nil {
-					return nil, err
-				}
-				return previewSchedule(p.Schedule, p.Count, time.Now())
-			},
-		},
-		{
 			Name: "get_pool_history", Description: "List the latest scrub, check and sync runs of a pool, newest first.", Scope: "read",
 			InputSchema: obj([]string{"pool"}, map[string]any{"pool": str, "limit": intg}),
 			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
@@ -413,30 +397,4 @@ func (s *Server) moreTools() []toolDef {
 		},
 	}
 	return tools
-}
-
-// previewSchedule lists the next count (default 5, at most 50) run times of
-// a standard cron expression, as the job engine parses it.
-func previewSchedule(expr string, count int, from time.Time) (map[string]any, error) {
-	expr = strings.TrimSpace(expr)
-	sched, err := cronspec.Parse(expr)
-	if err != nil {
-		return nil, fmt.Errorf("invalid schedule %q: %w", expr, err)
-	}
-	if count <= 0 {
-		count = 5
-	}
-	if count > 50 {
-		count = 50
-	}
-	runs := make([]string, 0, count)
-	t := from
-	for range count {
-		t = sched.Next(t)
-		if t.IsZero() {
-			break
-		}
-		runs = append(runs, t.Format(time.RFC3339))
-	}
-	return map[string]any{"schedule": expr, "next": runs}, nil
 }
