@@ -152,6 +152,7 @@ async function requestJson<T>(url: string, init: RequestInit = {}): Promise<ApiR
       try {
         parsed = JSON.parse(text);
       } catch {
+        if (res.ok) return { status: res.status, error: 'The server returned invalid JSON.' };
         parsed = text;
       }
     }
