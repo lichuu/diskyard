@@ -288,7 +288,10 @@ test('folder permissions never apply unfinished access entries to another folder
   await page.route('**/api/v1/folders/perms', (route) => route.abort());
   const sent = page.waitForRequest('**/api/v1/folders/perms');
   await media.getByRole('button', { name: 'Apply' }).click();
-  expect((await sent).postDataJSON()).toMatchObject({ path: '/srv/media', acl: [], defaultAcl: [] });
+  // Lists that were empty and stay empty are left out.
+  const body = (await sent).postDataJSON();
+  expect(body.path).toBe('/srv/media');
+  expect([body.acl, body.defaultAcl]).toEqual([undefined, undefined]);
 });
 
 test('a late history cannot offer another share’s versions for restore', async ({ page }) => {
