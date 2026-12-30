@@ -35,14 +35,14 @@ func TestRealBtrfsSnapshotTimes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		gotOldest := listLocalBtrfsSnapshots(ctx, snapDir)
+		gotOldest := listLocalBtrfsSnapshots(ctx, heldForTest(t, snapDir))
 
 		saved := readBtrfsCreationTime
 		readBtrfsCreationTime = func(string) (time.Time, bool) { return time.Time{}, false }
 		start = time.Now()
 		want, err := h.ListSnapshots(ctx, "photos", share)
 		tookCommand := time.Since(start)
-		wantOldest := listLocalBtrfsSnapshots(ctx, snapDir)
+		wantOldest := listLocalBtrfsSnapshots(ctx, heldForTest(t, snapDir))
 		readBtrfsCreationTime = saved
 		if err != nil {
 			t.Fatal(err)

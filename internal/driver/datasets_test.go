@@ -491,7 +491,7 @@ func TestBtrfsReplicationHelpersAndCommandConstruction(t *testing.T) {
 
 	t.Run("buildBtrfsReceiveCommand local vs ssh", func(t *testing.T) {
 		prog, args, err := buildBtrfsReceiveCommand("/usr/bin/btrfs", "/usr/bin/ssh", "/mnt/backup/docs", "")
-		if err != nil || prog != "/usr/bin/btrfs" || !slices.Equal(args, []string{"receive", "/mnt/backup/docs"}) {
+		if err != nil || prog != "/usr/bin/btrfs" || !slices.Equal(args, []string{"receive", "--chroot", "/mnt/backup/docs"}) {
 			t.Fatalf("local receive = (%q, %v, %v)", prog, args, err)
 		}
 
@@ -554,7 +554,7 @@ send)
   ;;
 receive)
   read -r snap parent
-  mkdir -p "$2/$snap"
+  mkdir -p "$3/$snap"
   exit 0
   ;;
 esac
@@ -567,6 +567,7 @@ exit 1
 	saved := toolDirs
 	toolDirs = []string{binDir}
 	t.Cleanup(func() { toolDirs = saved })
+	standInKernel(t)
 
 	h := NewLinux()
 	var buf bytes.Buffer
@@ -653,7 +654,7 @@ send)
   ;;
 receive)
   read -r snap parent
-  mkdir -p "$2/$snap"
+  mkdir -p "$3/$snap"
   if [ -e "` + failFile + `" ]; then echo "ERROR: short stream" >&2; exit 1; fi
   exit 0
   ;;
@@ -667,6 +668,7 @@ exit 1
 	saved := toolDirs
 	toolDirs = []string{binDir}
 	t.Cleanup(func() { toolDirs = saved })
+	standInKernel(t)
 	return logFile
 }
 

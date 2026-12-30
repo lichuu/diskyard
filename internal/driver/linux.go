@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -89,6 +90,11 @@ type LinuxHost struct {
 	// DeclarativeUsers: the machine's configuration makes the accounts, so
 	// none is created or deleted here (agent.json's declarativeUsers).
 	DeclarativeUsers bool
+	// ShareRoots are where the folders of snapshots and replications must
+	// be (agent.json's shareRoots). The agent checks the path of a request;
+	// this is checked again for the folder that is then opened. Empty: only
+	// the caller checks.
+	ShareRoots []string
 	// exported is the last exportfs run that had nothing to complain about,
 	// or nil. placementGateMu guards it, as it does every share change.
 	exported *exportsState
@@ -112,6 +118,12 @@ func findTool(name string) string {
 }
 
 func runTool(ctx context.Context, tool string, args []string, stdin string) (string, string, int, error) {
+	return runToolHeld(ctx, tool, args, stdin)
+}
+
+// runToolHeld is runTool for a tool that works in held folders, which it finds
+// at heldArg(0), heldArg(1) and so on.
+func runToolHeld(ctx context.Context, tool string, args []string, stdin string, held ...*os.File) (string, string, int, error) {
 	p := findTool(tool)
 	if p == "" {
 		return "", "", -1, fmt.Errorf("%s is not installed", tool)
@@ -123,6 +135,7 @@ func runTool(ctx context.Context, tool string, args []string, stdin string) (str
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}
+	cmd.ExtraFiles = held
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	err := cmd.Run()
@@ -132,7 +145,8 @@ func runTool(ctx context.Context, tool string, args []string, stdin string) (str
 		code = exitErr.ExitCode()
 		err = nil
 	}
-	return out.String(), errb.String(), code, err
+	names := heldNames(held)
+	return names.Replace(out.String()), names.Replace(errb.String()), code, err
 }
 
 // runLongTool runs an allowlisted system tool without a hardcoded 30s timeout
@@ -740,7 +754,10 @@ func (h *LinuxHost) PruneRecycleBin(_ context.Context, roots []string, sharePath
 	if err := ensureInsideRoots(roots, sharePath); err != nil {
 		return 0, err
 	}
-	if olderThanDays <= 0 {
+	// No file is older than a time.Duration can say, 292 years; more days
+	// would wrap round to a time in the future.
+	const longest = int(math.MaxInt64 / (24 * time.Hour))
+	if olderThanDays <= 0 || olderThanDays > longest {
 		return 0, nil
 	}
 	return pruneRecycleBin(roots, sharePath, time.Now().Add(-time.Duration(olderThanDays)*24*time.Hour))
@@ -748,7 +765,11 @@ func (h *LinuxHost) PruneRecycleBin(_ context.Context, roots []string, sharePath
 
 // --- Helpers ---
 
-func openDirNoFollow(path string) (int, error) {
+func openDirNoFollow(path string) (int, error) { return walkDirNoFollow(path, false) }
+
+// walkDirNoFollow opens the folder at path one component at a time, none of
+// which may be a link. With create it makes the missing ones.
+func walkDirNoFollow(path string, create bool) (int, error) {
 	clean := filepath.Clean(path)
 	if !filepath.IsAbs(clean) {
 		return -1, fmt.Errorf("not absolute: %s", path)
@@ -762,6 +783,11 @@ func openDirNoFollow(path string) (int, error) {
 			continue
 		}
 		next, err := unix.Openat(fd, seg, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if create && errors.Is(err, unix.ENOENT) {
+			if err = unix.Mkdirat(fd, seg, 0o755); err == nil || errors.Is(err, unix.EEXIST) {
+				next, err = unix.Openat(fd, seg, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+			}
+		}
 		_ = unix.Close(fd)
 		if err != nil {
 			return -1, err

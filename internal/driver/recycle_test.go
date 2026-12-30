@@ -2,6 +2,7 @@ package driver
 
 import (
 	"context"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -86,5 +87,26 @@ func TestRecycleBinKeepsAnOldFileThatWasDeletedToday(t *testing.T) {
 	}
 	if _, err := os.Stat(binned); !os.IsNotExist(err) || n != 1 {
 		t.Fatalf("a file deleted 15 days ago is still in a bin that keeps files for 14 days (removed %d, stat: %v)", n, err)
+	}
+}
+
+// An age too large for the clock to count back removes nothing; it used to
+// wrap round and empty the bin.
+func TestRecycleBinKeepsEverythingForAVeryLargeAge(t *testing.T) {
+	root := t.TempDir()
+	share := filepath.Join(root, "docs")
+	fresh, old := filepath.Join(share, ".recycle", "fresh.txt"), filepath.Join(share, ".recycle", "old.txt")
+	oldFile(t, fresh, 0)
+	oldFile(t, old, 3650)
+	for _, days := range []int{106751, 106752, 200000, 999999, math.MaxInt} {
+		n, err := NewLinux().PruneRecycleBin(context.Background(), []string{root}, share, days)
+		if err != nil || n != 0 {
+			t.Errorf("%d days: removed %d, %v", days, n, err)
+		}
+	}
+	for _, p := range []string{fresh, old} {
+		if _, err := os.Stat(p); err != nil {
+			t.Error(err)
+		}
 	}
 }
