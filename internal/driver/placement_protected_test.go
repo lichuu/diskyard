@@ -4,6 +4,8 @@ package driver
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -68,6 +70,119 @@ func TestPlacementMoveSkipsProtectedFiles(t *testing.T) {
 				}
 			}
 			f.settled(t)
+		})
+	}
+}
+
+// A folder with chattr +i on the destination stopped the run at its first
+// file, and every later run at the same one.
+func TestPlacementMoveSkipsAProtectedDestination(t *testing.T) {
+	const photo = "done/2026/photos/a.raw" // the oldest file, so the first to move
+	for name, tc := range map[string]struct {
+		have, path string // the folders that are there, and the one with the flag
+		attr       uint64
+		kept       []string
+	}{
+		"its folder":                  {"done/2026/photos", "done/2026/photos", unix.STATX_ATTR_IMMUTABLE, []string{photo}},
+		"the nearest that is there":   {"done/2026", "done/2026", unix.STATX_ATTR_IMMUTABLE, []string{photo}},
+		"the branch":                  {"", "", unix.STATX_ATTR_IMMUTABLE, []string{photo, "done/disk.img", "done/report.pdf"}},
+		"further up than its folder":  {"done/2026/photos", "done/2026", unix.STATX_ATTR_IMMUTABLE, nil},
+		"chattr +a on its folder":     {"done/2026/photos", "done/2026/photos", unix.STATX_ATTR_APPEND, nil},
+		"chattr +a, folder not there": {"done/2026", "done/2026", unix.STATX_ATTR_APPEND, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newMoveFixture(t)
+			mkdirsLike(t, f, tc.have)
+			flags := fakeChattr(t)
+			flags[filepath.Join(f.secondary, tc.path)] = tc.attr
+			for i, moved := range []int{len(f.want) - len(tc.kept), 0} {
+				rep, err, _ := f.run(func(p string) {
+					if i > 0 && p == "before copy" {
+						t.Error("a file that has to stay is copied")
+					}
+				})
+				if err != nil || rep.MovedFiles != moved || rep.PendingFiles != len(tc.kept) {
+					t.Fatalf("run %d: %+v %v", i+1, rep, err)
+				}
+				for _, rel := range tc.kept {
+					if !hasFinding(rep.Skipped, "write_protected", rel) {
+						t.Errorf("run %d: %s is not named: %+v", i+1, rel, rep.Skipped)
+					}
+				}
+				if got := f.settled(t); len(got) != len(f.want)-len(tc.kept) {
+					t.Errorf("run %d: moved %v", i+1, got)
+				}
+			}
+			clear(flags)
+			rep, err, _ := f.run(nil)
+			if err != nil || rep.MovedFiles != len(tc.kept) || len(f.settled(t)) != len(f.want) {
+				t.Fatalf("the flag is off: %+v %v", rep, err)
+			}
+		})
+	}
+}
+
+// mkdirsLike makes the folders of rel on the destination as they are on the
+// source.
+func mkdirsLike(t *testing.T, f *moveFixture, rel string) {
+	t.Helper()
+	at := ""
+	for _, name := range strings.Split(rel, "/") {
+		at = filepath.Join(at, name)
+		if at == "" {
+			return
+		}
+		p := filepath.Join(f.secondary, at)
+		mustOK(t, os.Mkdir(p, 0o750))
+		mustOK(t, os.Chmod(p, 0o750))
+		if w := f.dirs[at]; w.xattr != "" {
+			mustOK(t, unix.Setxattr(p, testXattr, []byte(w.xattr), 0))
+		}
+	}
+}
+
+// The destination folder gets the flag during the copy. The kernel's refusal
+// is made up here, as only root can set the flag.
+func TestPlacementMoveDestinationProtectedDuringTheCopy(t *testing.T) {
+	const rel = "done/2026/photos/a.raw"
+	refusal := fmt.Errorf("cannot publish: %w", unix.EPERM)
+	for name, tc := range map[string]struct {
+		have, path string
+		cause      error
+		skip       string
+	}{
+		"before publish":          {"done/2026/photos", "done/2026/photos", refusal, "write_protected"},
+		"before its folders":      {"done", "done", refusal, "write_protected"},
+		"refused without a flag":  {"done", "", refusal, ""},
+		"flag further up":         {"done/2026/photos", "done", refusal, ""},
+		"failed in some way else": {"done", "done", unix.EIO, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newMoveFixture(t)
+			mkdirsLike(t, f, tc.have)
+			flags := fakeChattr(t)
+			if _, _, crashed := f.run(crashAt("after journal copied", 1)); crashed == nil {
+				t.Fatal("the move did not stop")
+			}
+			j, err := OpenHandoffJournal(f.journal)
+			mustOK(t, err)
+			recs := j.Unfinished()
+			if len(recs) != 1 || recs[0].RelPath != rel || len(privateFiles(t, f.secondary, placementStagingName)) != 1 {
+				t.Fatalf("want one staged copy: %+v", recs)
+			}
+			dst, err := openPlacementSide(f.secondary, "secondary", 1, 0, true)
+			mustOK(t, err)
+			defer dst.close()
+			if tc.path != "" {
+				flags[filepath.Join(f.secondary, tc.path)] = unix.STATX_ATTR_IMMUTABLE
+			}
+			res, err := (&placementMover{journal: j}).abortBeforePublish(recs[0], dst, tc.cause)
+			if res.skip != tc.skip || (tc.skip == "") != errors.Is(err, tc.cause) {
+				t.Fatalf("%+v %v", res, err)
+			}
+			if moved := f.settled(t); len(moved) != 0 {
+				t.Errorf("moved %v", moved)
+			}
 		})
 	}
 }

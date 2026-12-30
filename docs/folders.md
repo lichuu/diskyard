@@ -41,7 +41,7 @@ sudo -u _diskyard diskyard storage folder schedule RULE_ID "0 4 * * *" --min-age
 sudo -u _diskyard diskyard storage folder history RULE_ID
 ```
 
-A file with `chattr +i` or `+a`, on itself or on its folder, stays where it is: the system lets nobody take it away. The preview lists it as "write protected".
+A file with `chattr +i` or `+a`, on itself or on its folder, stays where it is: the system lets nobody take it away. The preview lists it as "write protected". A file also stays when its folder on the other storage has `chattr +i`.
 
 ## On SnapRAID disks
 

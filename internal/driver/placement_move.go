@@ -495,6 +495,12 @@ func (m *placementMover) moveOne(ctx context.Context, src, dst *placementSide, c
 		res.skip = "write_protected"
 		return res, nil
 	}
+	if refused, err := dst.refusesNewNames(c.rel); err != nil {
+		return res, fmt.Errorf("cannot check the folder of %s on %s: %w", c.rel, dst.dir, err)
+	} else if refused {
+		res.skip = "write_protected"
+		return res, nil
+	}
 	m.at("before journal planned")
 	if err := m.journal.Begin(rec); err != nil {
 		return res, persistErr(c.rel, "is about to be copied", err)
@@ -601,6 +607,12 @@ func (m *placementMover) abortBeforePublish(rec HandoffRecord, dst *placementSid
 		res.skip = "destination_exists"
 	case errors.Is(cause, unix.ENOSPC), errors.Is(cause, unix.EDQUOT):
 		res.skip = "destination_full"
+	case errors.Is(cause, unix.EPERM):
+		// The destination folder can have got chattr +i during the copy.
+		if refused, err := dst.refusesNewNames(rec.RelPath); err != nil || !refused {
+			return res, cause
+		}
+		res.skip = "write_protected"
 	default:
 		return res, cause
 	}

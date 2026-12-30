@@ -136,6 +136,37 @@ func nameProtected(dirfd int, name string) (bool, error) {
 	return chattrProtected(&file) || chattrProtected(&dir), nil
 }
 
+// refusesNewNames reports whether chattr +i keeps new names out of the folder
+// that has to take one for rel: the nearest one on the way to it that is
+// already on this branch. With chattr +a a folder still takes new names.
+func (s *placementSide) refusesNewNames(rel string) (bool, error) {
+	dirs, _, err := splitPlacementPath(rel)
+	if err != nil {
+		return false, err
+	}
+	cur, err := dupFolder(s.fd)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = unix.Close(cur) }()
+	for _, d := range dirs {
+		next, err := s.openChildDir(cur, d)
+		if isGone(err) {
+			break
+		}
+		if err != nil {
+			return false, err
+		}
+		_ = unix.Close(cur)
+		cur = next
+	}
+	var st unix.Statx_t
+	if err := unix.Statx(cur, "", unix.AT_EMPTY_PATH, unix.STATX_BASIC_STATS, &st); err != nil {
+		return false, err
+	}
+	return placementAttrs(&st)&unix.STATX_ATTR_IMMUTABLE != 0, nil
+}
+
 type placementEntry struct {
 	mode        uint16
 	permissions permState
