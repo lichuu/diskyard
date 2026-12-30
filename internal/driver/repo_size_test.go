@@ -252,6 +252,8 @@ func TestB2VersionsAreAddedUp(t *testing.T) {
 			case req["prefix"] == "denied/":
 				w.WriteHeader(http.StatusUnauthorized)
 				_, _ = fmt.Fprintf(w, `{"code":"unauthorized","message":"key %s temporary-token repo-pass"}`, sizeSecret)
+			case req["prefix"] == "overflow/":
+				_, _ = io.WriteString(w, `{"files":[{"fileName":"overflow/config","action":"upload","contentLength":9223372036854775807},{"fileName":"overflow/config","action":"upload","contentLength":1}]}`)
 			case req["prefix"] == "null/":
 				_, _ = io.WriteString(w, "{}")
 			case req["startFileName"] == nil:
@@ -277,7 +279,7 @@ func TestB2VersionsAreAddedUp(t *testing.T) {
 	if len(asked) != 2 || asked[0]["prefix"] != "r/" || asked[0]["bucketId"] != "b1" || asked[1]["startFileName"] != "r/data/00/c" || asked[1]["startFileId"] != "id9" {
 		t.Fatalf("asked %v", asked)
 	}
-	for _, repo := range []string{"b2:nas-backups:denied", "b2:nas-backups:null"} {
+	for _, repo := range []string{"b2:nas-backups:denied", "b2:nas-backups:null", "b2:nas-backups:overflow"} {
 		if _, err := measure(t, repo, creds); err == nil {
 			t.Errorf("%s was measured", repo)
 		}
@@ -376,5 +378,24 @@ func TestOwnFilesystem(t *testing.T) {
 		if got := ownFilesystem(mounts, path); got != want {
 			t.Errorf("%s: %v", path, got)
 		}
+	}
+}
+
+func TestRepositorySizeRejectsImpossibleTotals(t *testing.T) {
+	for _, reply := range []string{
+		`<ListVersionsResult><Version><Key>config</Key><Size>9223372036854775807</Size></Version><Version><Key>data/a</Key><Size>1</Size></Version></ListVersionsResult>`,
+		`<ListBucketResult><Contents><Key>config</Key><Size>-1</Size></Contents></ListBucketResult>`,
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, reply)
+		}))
+		size, err := measure(t, "s3:"+srv.URL+"/bucket", s3Creds())
+		srv.Close()
+		if err == nil {
+			t.Errorf("accepted %s for %s", size, reply)
+		}
+	}
+	if size, err := parseRusticRepoSize([]byte(`{"files":{"repo":[{"size":9223372036854775807},{"size":1}]}}`)); err == nil {
+		t.Errorf("accepted %s from Rustic", size)
 	}
 }

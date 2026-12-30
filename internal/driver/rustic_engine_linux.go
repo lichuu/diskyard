@@ -435,7 +435,9 @@ func parseRusticRepoSize(out []byte) (domain.RepoSize, error) {
 	}
 	size := domain.RepoSize{Method: domain.RepoMeasuredRustic}
 	for _, f := range info.Files.Repo {
-		size.CurrentBytes += f.Size
+		if err := addRepoBytes(&size, f.Size, true); err != nil {
+			return domain.RepoSize{}, err
+		}
 	}
 	return size, nil
 }

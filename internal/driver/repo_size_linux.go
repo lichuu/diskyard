@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -112,6 +113,22 @@ func oneLine(s string) string {
 	return s
 }
 
+func addRepoBytes(size *domain.RepoSize, n int64, current bool) error {
+	left := math.MaxInt64 - size.CurrentBytes
+	if size.OldBytes != nil {
+		left -= *size.OldBytes
+	}
+	if n < 0 || n > left {
+		return errors.New("the repository listing gives an invalid size")
+	}
+	if current {
+		size.CurrentBytes += n
+	} else {
+		*size.OldBytes += n
+	}
+	return nil
+}
+
 func localRepoSize(ctx context.Context, root string) (domain.RepoSize, error) {
 	var none domain.RepoSize
 	root, err := filepath.EvalSymlinks(root)
@@ -142,8 +159,7 @@ func localRepoSize(ctx context.Context, root string) (domain.RepoSize, error) {
 			if err != nil {
 				return err
 			}
-			size.CurrentBytes += fi.Size()
-			return nil
+			return addRepoBytes(&size, fi.Size(), true)
 		})
 		if err != nil {
 			return none, fmt.Errorf("measuring %s: %w", root, err)
@@ -271,12 +287,11 @@ func (l *s3Listing) versions(ctx context.Context) (domain.RepoSize, error) {
 		}
 		for _, v := range out.Version {
 			name, ok := strings.CutPrefix(v.Key, l.prefix)
-			switch {
-			case !ok || !inRepository(name):
-			case v.IsLatest:
-				size.CurrentBytes += v.Size
-			default:
-				old += v.Size
+			if !ok || !inRepository(name) {
+				continue
+			}
+			if err := addRepoBytes(&size, v.Size, v.IsLatest); err != nil {
+				return none, err
 			}
 		}
 		if !out.IsTruncated {
@@ -326,7 +341,9 @@ func (l *s3Listing) objects(ctx context.Context) (domain.RepoSize, error) {
 		last := after
 		for _, o := range out.Contents {
 			if name, ok := strings.CutPrefix(o.Key, l.prefix); ok && inRepository(name) {
-				size.CurrentBytes += o.Size
+				if err := addRepoBytes(&size, o.Size, true); err != nil {
+					return none, err
+				}
 			}
 			last = o.Key
 		}
@@ -401,12 +418,11 @@ func b2RepoSize(ctx context.Context, repo string, env map[string]string) (domain
 			newest := f.FileName != seen
 			seen = f.FileName
 			name, ok := strings.CutPrefix(f.FileName, prefix)
-			switch {
-			case f.Action == "hide" || !ok || !inRepository(name):
-			case newest:
-				size.CurrentBytes += f.ContentLength
-			default:
-				old += f.ContentLength
+			if f.Action == "hide" || !ok || !inRepository(name) {
+				continue
+			}
+			if err := addRepoBytes(&size, f.ContentLength, newest); err != nil {
+				return none, err
 			}
 		}
 		if out.NextFileName == "" {
