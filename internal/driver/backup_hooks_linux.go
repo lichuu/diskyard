@@ -197,9 +197,34 @@ func (h *LinuxHost) MountLVMSnapshots(ctx context.Context, jobID string, srcs []
 // folder down to it, that nothing is mounted on it and that it is empty, so
 // the snapshot hides nothing.
 func prepareLVMMountDir(dir string) error {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("couldn't create the mount folder %s: %w", dir, err)
+	// What is there already is checked first, so that nothing is created behind
+	// a link or in a folder somebody else can change.
+	if err := checkLVMMountDir(dir); errors.Is(err, os.ErrNotExist) {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return fmt.Errorf("couldn't create the mount folder %s: %w", dir, err)
+		}
+	} else if err != nil {
+		return err
 	}
+	if err := checkLVMMountDir(dir); err != nil {
+		return err
+	}
+	if m, _ := mountedAt(dir); m != nil {
+		return fmt.Errorf("%s is already mounted on %s", m.source, dir)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return fmt.Errorf("mount folder %s: %w", dir, err)
+	}
+	if len(entries) > 0 {
+		return fmt.Errorf("the mount folder %s is not empty; the snapshot would hide its files", dir)
+	}
+	return nil
+}
+
+// checkLVMMountDir refuses a path with a part that is no plain folder or that
+// somebody other than root can change.
+func checkLVMMountDir(dir string) error {
 	p := "/"
 	for _, part := range append([]string{""}, strings.Split(strings.TrimPrefix(dir, "/"), "/")...) {
 		p = filepath.Join(p, part)
@@ -214,16 +239,6 @@ func prepareLVMMountDir(dir string) error {
 		if st.Uid != 0 && int(st.Uid) != lvmMountOwner || fi.Mode().Perm()&0o022 != 0 {
 			return fmt.Errorf("the mount folder %s is not safe for root to mount on: %s can be changed by a user other than root", dir, p)
 		}
-	}
-	if m, _ := mountedAt(dir); m != nil {
-		return fmt.Errorf("%s is already mounted on %s", m.source, dir)
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return fmt.Errorf("mount folder %s: %w", dir, err)
-	}
-	if len(entries) > 0 {
-		return fmt.Errorf("the mount folder %s is not empty; the snapshot would hide its files", dir)
 	}
 	return nil
 }

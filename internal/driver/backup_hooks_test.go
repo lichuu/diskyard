@@ -159,6 +159,9 @@ func TestPrepareLVMMountDirRefusesUnsafeFolders(t *testing.T) {
 	if err := prepareLVMMountDir(filepath.Join(link, "x")); err == nil || !strings.Contains(err.Error(), link+" is not a folder") {
 		t.Fatalf("a path through a symlink must be refused: %v", err)
 	}
+	if _, err := os.Lstat(filepath.Join(good, "x")); !os.IsNotExist(err) {
+		t.Errorf("a refused mount folder was created behind the link: %v", err)
+	}
 }
 
 func TestReleaseLeavesAForeignMountAlone(t *testing.T) {
