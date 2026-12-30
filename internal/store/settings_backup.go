@@ -69,18 +69,30 @@ func (s *Store) SnapshotSettings(ctx context.Context) (string, error) {
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return "", err
 	}
-	tmp := filepath.Join(dir, "diskyard.db.new")
+	tmp, tmpKey := filepath.Join(dir, "diskyard.db.new"), filepath.Join(dir, "master.key.new")
+	leftovers := func() {
+		for _, p := range []string{tmp, tmp + "-journal", tmpKey} {
+			_ = os.Remove(p)
+		}
+	}
+	leftovers()
+	defer leftovers()
 	if err := s.BackupTo(ctx, tmp); err != nil {
 		return "", err
 	}
 	if err := disownRuns(ctx, tmp); err != nil {
 		return "", err
 	}
+	if key != nil {
+		if err := os.WriteFile(tmpKey, key, 0o600); err != nil {
+			return "", err
+		}
+	}
 	if err := os.Rename(tmp, filepath.Join(dir, "diskyard.db")); err != nil {
 		return "", err
 	}
 	if key != nil {
-		if err := os.WriteFile(filepath.Join(dir, "master.key"), key, 0o600); err != nil {
+		if err := os.Rename(tmpKey, filepath.Join(dir, "master.key")); err != nil {
 			return "", err
 		}
 	}

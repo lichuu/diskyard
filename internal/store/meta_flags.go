@@ -185,6 +185,9 @@ func (s *Store) BackupTo(ctx context.Context, dstPath string) error {
 	}
 	_ = os.Remove(dstPath)
 	if _, err := s.db.ExecContext(ctx, `VACUUM INTO ?`, dstPath); err != nil {
+		// Half a copy, as on a full disk, must not pass for a whole one.
+		_ = os.Remove(dstPath)
+		_ = os.Remove(dstPath + "-journal")
 		return fmt.Errorf("sqlite backup: %w", err)
 	}
 	return os.Chmod(dstPath, 0o600)

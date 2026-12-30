@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 )
@@ -96,6 +97,63 @@ func TestMissingOrReplacedKeyCannotSplitAnExistingStore(t *testing.T) {
 	if got, err := cp.GetSecret(ctx, "test"); err != nil || string(got) != "fixture" {
 		t.Fatal("prior settings backup is unreadable")
 	}
+}
+
+func TestASettingsCopyThatFailsLeavesTheOneBeforeAndNothingElse(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(filepath.Join(dir, "diskyard.db"), filepath.Join(dir, "master.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	backup, err := st.SnapshotSettings(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A link at the key's place is replaced, not written through.
+	other := filepath.Join(dir, "other")
+	if err := os.WriteFile(other, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(backup, "master.key")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, filepath.Join(backup, "master.key")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SnapshotSettings(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(other); err != nil || string(b) != "keep" {
+		t.Errorf("the target of the link: %q (%v)", b, err)
+	}
+	want := func(names ...string) {
+		t.Helper()
+		files, err := os.ReadDir(backup)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, f := range files {
+			info, err := f.Info()
+			if err != nil || info.Mode() != 0o600 {
+				t.Errorf("%s: %v (%v)", f.Name(), info.Mode(), err)
+			}
+			got = append(got, f.Name())
+		}
+		if !slices.Equal(got, names) {
+			t.Errorf("files in the copy: %v", got)
+		}
+	}
+	want("diskyard.db", "master.key")
+	// The copy is written, but cannot be finished.
+	if _, err := st.db.Exec("ALTER TABLE job_runs RENAME TO gone"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SnapshotSettings(t.Context()); err == nil {
+		t.Error("a copy without the runs is no copy")
+	}
+	want("diskyard.db", "master.key")
 }
 
 func TestUnreadableSecretReturnsError(t *testing.T) {
