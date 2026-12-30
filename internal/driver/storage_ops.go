@@ -44,6 +44,9 @@ type opHooks struct {
 	run func(ctx context.Context, op opRef, step domain.StorageStep, log io.Writer) error
 	// stop undoes what a cancelled step set going (step.Cancel).
 	stop func(op opRef, step domain.StorageStep, log io.Writer)
+	// settle runs after the last step, and after the steps that undo a
+	// failed plan. It returns what the result has to add, usually nothing.
+	settle func(op opRef, log io.Writer) string
 	// progress reads how far a running step has got; log is its output so far.
 	progress func(ctx context.Context, op opRef, step domain.StorageStep, log string) *domain.Progress
 	// resumable reports whether a step that was running when diskyardd
@@ -236,9 +239,17 @@ func (s *storageOperations) launch(o *opState, from int) {
 		defer close(o.done)
 		defer cancel()
 		err := s.runSteps(ctx, o, from)
-		var undoNote string
+		var note string
 		if err != nil && len(o.plan.Undo) > 0 {
-			undoNote = s.undoPlan(o)
+			note = s.undoPlan(o)
+		}
+		if s.hooks.settle != nil {
+			if more := s.hooks.settle(o.ref(), &o.log); more != "" {
+				if note != "" {
+					note += "; "
+				}
+				note += more
+			}
 		}
 		s.mu.Lock()
 		o.op.FinishedAt = s.stamp()
@@ -257,8 +268,8 @@ func (s *storageOperations) launch(o *opState, from int) {
 			o.op.Result = err.Error()
 			o.busy = from == 0 && o.op.StepIndex == 1 && errors.Is(err, domain.ErrStorageBusy)
 		}
-		if undoNote != "" {
-			o.op.Result += "; " + undoNote
+		if note != "" {
+			o.op.Result += "; " + note
 		}
 		o.op.Result = boundResult(o.op.Result)
 		_, _ = fmt.Fprintf(&o.log, "[%s] %s: %s\n", o.op.FinishedAt, o.op.Status, o.op.Result)

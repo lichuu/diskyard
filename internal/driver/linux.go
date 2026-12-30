@@ -85,6 +85,8 @@ type LinuxHost struct {
 	opsFile  string
 	opsOnce  sync.Once
 	ops      *storageOperations
+	// nfsStopped is what running plans stopped the NFS server with.
+	nfsStopped stoppedNFS
 	// placement is what moving files for a placement rule needs.
 	placement placementHostState
 	// DeclarativeUsers: the machine's configuration makes the accounts, so

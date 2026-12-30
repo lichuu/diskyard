@@ -41,7 +41,7 @@ func (h *LinuxHost) UseStateDir(dir string) {
 func (h *LinuxHost) operations() *storageOperations {
 	h.opsOnce.Do(func() {
 		h.ops = newStorageOperations(opHooks{
-			run: func(ctx context.Context, _ opRef, step domain.StorageStep, log io.Writer) error {
+			run: func(ctx context.Context, op opRef, step domain.StorageStep, log io.Writer) error {
 				if step.Op == placementMoveOp {
 					return h.runPlacementMoveStep(ctx, step, log)
 				}
@@ -54,7 +54,11 @@ func (h *LinuxHost) operations() *storageOperations {
 					}
 					defer done()
 				}
+				h.nfsStopped.beforeStep(ctx, op.ID, step)
 				err := runStorageStep(ctx, step, log)
+				if err == nil {
+					h.nfsStopped.afterStep(op.ID, step, log)
+				}
 				if err == nil && step.Program == "snapraid" && len(step.Args) > 0 && step.Args[0] == "sync" {
 					h.releaseCoveredMoves(ctx, "", log)
 				}
@@ -65,6 +69,9 @@ func (h *LinuxHost) operations() *storageOperations {
 				defer cancel()
 				_, stderr, code, err := runTool(stopCtx, step.Cancel[0], step.Cancel[1:], "")
 				_, _ = fmt.Fprintf(log, "Stopped: $ %s (exit %d) %s\n", strings.Join(step.Cancel, " "), code, toolFailure(stderr, code, err))
+			},
+			settle: func(op opRef, log io.Writer) string {
+				return h.nfsStopped.settle(op.ID, log)
 			},
 			progress:  linuxStepProgress,
 			resumable: func(step domain.StorageStep) bool { return step.Op == "await" },
