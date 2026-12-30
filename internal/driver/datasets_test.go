@@ -3,6 +3,8 @@ package driver
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -17,41 +19,111 @@ import (
 
 func TestResolveZFSDatasetForPath(t *testing.T) {
 	t.Parallel()
-
 	mounts := strings.Join([]string{
-		"tank\t/mnt/tank",
-		"tank/media\t/mnt/tank/media",
-		"tank/legacy\tlegacy",
-		"tank/none\tnone",
-		"fast\t/srv/fast",
+		"tank\t/mnt/tank\tyes",
+		"tank/media\t/mnt/tank/media\tyes",
+		"tank/legacy\tlegacy\tyes",
+		"tank/none\tnone\tno",
+		"tank/elsewhere\t/srv/elsewhere\tyes",
+		"tank/vol\t-\t-",
+		"tank/off\t/mnt/tank/off\tno",
+		"old/root\t/mnt/tank/two\tno",
+		"tank/two\t/mnt/tank/two\tyes",
+		"fast\t/srv/fast\tyes",
+		"hdd\t/srv/hdd\tno", // canmount=off, there for its children to inherit from
 	}, "\n")
-
-	t.Run("exact match reports exists=true", func(t *testing.T) {
-		ds, exists, err := resolveZFSDatasetForPath(mounts, "/mnt/tank/media")
-		if err != nil || !exists || ds != "tank/media" {
-			t.Fatalf("got (%q, %v, %v), want (tank/media, true, nil)", ds, exists, err)
+	for _, tc := range []struct{ path, dataset, over, err string }{
+		{path: "/mnt/tank/media", dataset: "tank/media"},
+		{path: "/mnt/tank/two", dataset: "tank/two"},
+		{path: "/mnt/tank/media/photos", dataset: "tank/media/photos", over: "/mnt/tank/media/photos"},
+		{path: "/srv/fast/backups", dataset: "fast/backups", over: "/srv/fast/backups"},
+		{path: "/srv/fast/a/b/c", dataset: "fast/a/b/c", over: "/srv/fast/a /srv/fast/a/b /srv/fast/a/b/c"},
+		{path: "/srv/hdd/films", dataset: "hdd/films", over: "/srv/hdd/films"},
+		{path: "/var/data/other", err: "no parent ZFS dataset mounted above /var/data/other"},
+		{path: "/mnt/tank/off", err: "the ZFS dataset tank/off belongs at /mnt/tank/off but is not mounted; mount it first"},
+		{path: "/mnt/tank/legacy", err: "the ZFS dataset tank/legacy already exists, but its mountpoint is legacy and not /mnt/tank/legacy"},
+		{path: "/mnt/tank/none/x", err: "the ZFS dataset tank/none already exists, but its mountpoint is none and not /mnt/tank/none"},
+		{path: "/mnt/tank/elsewhere", err: "the ZFS dataset tank/elsewhere already exists, but its mountpoint is /srv/elsewhere and not /mnt/tank/elsewhere"},
+		{path: "/mnt/tank/vol", err: "the ZFS dataset tank/vol already exists, but its mountpoint is - and not /mnt/tank/vol"},
+	} {
+		ds, over, err := resolveZFSDatasetForPath(mounts, tc.path)
+		if got := fmt.Sprint(err); ds != tc.dataset || strings.Join(over, " ") != tc.over || (err != nil || tc.err != "") && got != tc.err {
+			t.Errorf("%s: got %q over %q, %v", tc.path, ds, over, err)
 		}
-	})
-
-	t.Run("longest ancestor match derives child dataset", func(t *testing.T) {
-		ds, exists, err := resolveZFSDatasetForPath(mounts, "/mnt/tank/media/photos")
-		if err != nil || exists || ds != "tank/media/photos" {
-			t.Fatalf("got (%q, %v, %v), want (tank/media/photos, false, nil)", ds, exists, err)
+		if errors.Is(err, errNoZFSParent) != strings.HasPrefix(tc.err, "no parent") {
+			t.Errorf("%s: taken for a path without ZFS: %v", tc.path, err)
 		}
-	})
+	}
+}
 
-	t.Run("direct child of pool root", func(t *testing.T) {
-		ds, exists, err := resolveZFSDatasetForPath(mounts, "/srv/fast/backups")
-		if err != nil || exists || ds != "fast/backups" {
-			t.Fatalf("got (%q, %v, %v), want (fast/backups, false, nil)", ds, exists, err)
+// What zfs create -p makes on the way, or finds there, is not taken for the
+// share's own dataset.
+func TestEnsureShareDatasetLeavesOtherFoldersAndDatasetsAlone(t *testing.T) {
+	root, bin := t.TempDir(), t.TempDir()
+	write := func(name, text string, mode os.FileMode) {
+		t.Helper()
+		if err := errors.Join(os.MkdirAll(filepath.Dir(name), 0o755), os.WriteFile(name, []byte(text), mode)); err != nil {
+			t.Fatal(err)
 		}
-	})
-
-	t.Run("unmounted path fails cleanly", func(t *testing.T) {
-		if _, _, err := resolveZFSDatasetForPath(mounts, "/var/data/other"); err == nil {
-			t.Fatal("expected error when no parent ZFS dataset matches")
+	}
+	list, calls := filepath.Join(bin, "list"), filepath.Join(bin, "calls")
+	write(filepath.Join(bin, "zfs"), `#!/bin/sh
+echo "$*" >>`+calls+`
+case "$1" in
+list) cat `+list+` ;;
+create)
+	mounted=yes
+	[ -e `+bin+`/nomount ] && mounted=no
+	printf '%s\t%s\t%s\n' "$3" "`+root+`/${3#tank/}" $mounted >>`+list+`
+	;;
+esac
+`, 0o755)
+	saved := toolDirs
+	toolDirs = []string{bin}
+	t.Cleanup(func() { toolDirs = saved })
+	for _, dir := range []string{"plain/share", "way/share", "legacy", "fresh"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatal(err)
 		}
-	})
+	}
+	write(filepath.Join(root, "plain/keep.txt"), "data", 0o644)
+	for _, tc := range []struct {
+		path, err string
+		nomount   bool
+		calls     string
+	}{
+		{path: "plain/share", err: "plain already contains files"},
+		{path: "legacy", err: "already exists, but its mountpoint is legacy"},
+		{path: "way/share", calls: "create -p tank/way/share\nset quota=5G tank/way/share\n"},
+		{path: "fresh", nomount: true, err: "is not mounted", calls: "create -p tank/fresh\n"},
+	} {
+		write(list, "tank\t"+root+"\tyes\ntank/legacy\tlegacy\tno\n", 0o644)
+		_ = os.Remove(filepath.Join(bin, "nomount"))
+		if tc.nomount {
+			write(filepath.Join(bin, "nomount"), "", 0o644)
+		}
+		for _, backend := range []string{"zfs", ""} {
+			write(calls, "", 0o644)
+			err := NewLinux().EnsureShareDataset(t.Context(), []string{root}, filepath.Join(root, tc.path), backend, 5)
+			if (err != nil || tc.err != "") && (err == nil || tc.err == "" || !strings.Contains(err.Error(), tc.err)) {
+				t.Errorf("%s with backend %q: %v", tc.path, backend, err)
+			}
+			raw, _ := os.ReadFile(calls)
+			var changes strings.Builder
+			for line := range strings.Lines(string(raw)) {
+				if !strings.HasPrefix(line, "list") {
+					changes.WriteString(line)
+				}
+			}
+			want := tc.calls
+			if backend == "" { // the second time
+				want = strings.TrimPrefix(want, "create -p tank/"+tc.path+"\n")
+			}
+			if changes.String() != want {
+				t.Errorf("%s with backend %q ran:\n%s", tc.path, backend, changes.String())
+			}
+		}
+	}
 }
 
 func TestEnsureShareDatasetZFSAndBtrfs(t *testing.T) {
@@ -76,7 +148,7 @@ func TestEnsureShareDatasetZFSAndBtrfs(t *testing.T) {
 		binDir := t.TempDir()
 		logFile := filepath.Join(binDir, "calls.log")
 		mountsFile := filepath.Join(binDir, "mounts.txt")
-		if err := os.WriteFile(mountsFile, []byte("tank\t"+root+"\n"), 0o644); err != nil {
+		if err := os.WriteFile(mountsFile, []byte("tank\t"+root+"\tyes\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		script := `#!/bin/sh
@@ -90,7 +162,7 @@ create)
   ds=""
   for a; do ds="$a"; done
   rel="${ds#tank/}"
-  echo "$ds	` + root + `/$rel" >> "` + mountsFile + `"
+  echo "$ds	` + root + `/$rel	yes" >> "` + mountsFile + `"
   ;;
 set)
   ;;

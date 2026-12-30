@@ -70,7 +70,7 @@ func TestRefuseNonEmptyDirDoesNotWaitForAPipe(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
-	go func() { done <- refuseNonEmptyDir(pipe) }()
+	go func() { done <- refuseNonEmptyDir(pipe, "") }()
 	select {
 	case err := <-done:
 		if err == nil {

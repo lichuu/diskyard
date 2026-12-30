@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,33 +26,50 @@ import (
 
 // --- Share Datasets & Per-Share Quotas (ZFS & Btrfs) ---
 
-// resolveZFSDatasetForPath inspects `zfs list -Ho name,mountpoint` output to
-// determine either the exact ZFS dataset mounted at targetPath (exists=true)
-// or the child dataset name to create under the nearest ancestor dataset
-// mountpoint (exists=false).
-func resolveZFSDatasetForPath(zfsListOut, targetPath string) (dataset string, exists bool, err error) {
+// zfsListForPath is the list resolveZFSDatasetForPath reads.
+var zfsListForPath = []string{"list", "-Ho", "name,mountpoint,mounted"}
+
+var errNoZFSParent = errors.New("no parent ZFS dataset mounted above")
+
+// resolveZFSDatasetForPath inspects the output of zfsListForPath to determine
+// either the ZFS dataset mounted at targetPath (over is empty) or the child
+// dataset name to create under the nearest ancestor dataset mountpoint. over
+// then lists the folders new datasets come to lie over, targetPath last: more
+// than one when folders on the way are not datasets either, since
+// `zfs create -p` makes one for each. It fails when a dataset of one of those
+// names exists: zfs create -p would take it as it is, wherever it is mounted.
+func resolveZFSDatasetForPath(zfsListOut, targetPath string) (dataset string, over []string, err error) {
 	clean := filepath.Clean(targetPath)
-	var bestDS, bestMP string
+	var bestDS, bestMP, unmounted string
+	mountpoints := map[string]string{}
 	for _, rawLine := range strings.Split(strings.TrimSpace(zfsListOut), "\n") {
 		line := strings.TrimSpace(rawLine)
 		if line == "" {
 			continue
 		}
 		f := strings.Split(line, "\t")
-		if len(f) < 2 {
+		if len(f) < 3 {
 			continue
 		}
 		ds := strings.TrimSpace(f[0])
 		mp := strings.TrimSpace(f[1])
-		if ds == "" || mp == "" || mp == "none" || mp == "legacy" || mp == "-" || !filepath.IsAbs(mp) {
+		if ds == "" || mp == "" {
+			continue
+		}
+		mountpoints[ds] = mp
+		if mp == "none" || mp == "legacy" || mp == "-" || !filepath.IsAbs(mp) {
 			continue
 		}
 		mpClean := filepath.Clean(mp)
 		if mpClean == clean {
-			if err := ValidateZFSDataset(ds); err != nil {
-				return "", false, err
+			if strings.TrimSpace(f[2]) != "yes" {
+				unmounted = ds
+				continue
 			}
-			return ds, true, nil
+			if err := ValidateZFSDataset(ds); err != nil {
+				return "", nil, err
+			}
+			return ds, nil, nil
 		}
 		if mpClean != "/" && strings.HasPrefix(clean, mpClean+"/") {
 			if len(mpClean) > len(bestMP) {
@@ -60,15 +78,24 @@ func resolveZFSDatasetForPath(zfsListOut, targetPath string) (dataset string, ex
 			}
 		}
 	}
+	if unmounted != "" {
+		return "", nil, fmt.Errorf("the ZFS dataset %s belongs at %s but is not mounted; mount it first", unmounted, clean)
+	}
 	if bestDS == "" {
-		return "", false, fmt.Errorf("no parent ZFS dataset mounted above %s", clean)
+		return "", nil, fmt.Errorf("%w %s", errNoZFSParent, clean)
 	}
-	rel := strings.TrimPrefix(clean, bestMP+"/")
-	cand := bestDS + "/" + filepath.ToSlash(rel)
-	if err := ValidateZFSDataset(cand); err != nil {
-		return "", false, fmt.Errorf("derived ZFS dataset %q is invalid: %w", cand, err)
+	dataset, dir := bestDS, bestMP
+	for part := range strings.SplitSeq(strings.TrimPrefix(clean, bestMP+"/"), "/") {
+		dataset, dir = dataset+"/"+part, dir+"/"+part
+		if mp, ok := mountpoints[dataset]; ok {
+			return "", nil, fmt.Errorf("the ZFS dataset %s already exists, but its mountpoint is %s and not %s", dataset, mp, dir)
+		}
+		over = append(over, dir)
 	}
-	return cand, false, nil
+	if err := ValidateZFSDataset(dataset); err != nil {
+		return "", nil, fmt.Errorf("derived ZFS dataset %q is invalid: %w", dataset, err)
+	}
+	return dataset, over, nil
 }
 
 func isBtrfsSubvolume(ctx context.Context, dir string, held ...*os.File) bool {
@@ -108,8 +135,8 @@ func (h *LinuxHost) EnsureShareDataset(ctx context.Context, roots []string, targ
 
 	if backend == "" {
 		if findTool("zfs") != "" {
-			if out, _, code, err := runTool(ctx, "zfs", []string{"list", "-Ho", "name,mountpoint"}, ""); err == nil && code == 0 {
-				if ds, _, rerr := resolveZFSDatasetForPath(out, targetPath); rerr == nil && ds != "" {
+			if out, _, code, err := runTool(ctx, "zfs", zfsListForPath, ""); err == nil && code == 0 {
+				if _, _, rerr := resolveZFSDatasetForPath(out, targetPath); !errors.Is(rerr, errNoZFSParent) {
 					backend = "zfs"
 				}
 			}
@@ -129,22 +156,37 @@ func (h *LinuxHost) EnsureShareDataset(ctx context.Context, roots []string, targ
 		if findTool("zfs") == "" {
 			return errors.New("zfs is not installed")
 		}
-		out, stderr, code, err := runTool(ctx, "zfs", []string{"list", "-Ho", "name,mountpoint"}, "")
-		if err != nil || code != 0 {
-			return fmt.Errorf("zfs list failed: %s", toolFailure(stderr, code, err))
+		lookUp := func() (string, []string, error) {
+			out, stderr, code, err := runTool(ctx, "zfs", zfsListForPath, "")
+			if err != nil || code != 0 {
+				return "", nil, fmt.Errorf("zfs list failed: %s", toolFailure(stderr, code, err))
+			}
+			return resolveZFSDatasetForPath(out, targetPath)
 		}
-		ds, exists, err := resolveZFSDatasetForPath(out, targetPath)
+		ds, over, err := lookUp()
 		if err != nil {
 			return err
 		}
+		exists := len(over) == 0
 		if !exists {
-			// A new dataset is mounted over targetPath; anything already in
-			// that directory would vanish from view under the mount.
-			if err := refuseNonEmptyDir(targetPath); err != nil {
-				return err
+			// The new datasets are mounted over these folders; anything
+			// already in them would vanish from view under the mounts.
+			for i, dir := range over {
+				next := ""
+				if i+1 < len(over) {
+					next = filepath.Base(over[i+1])
+				}
+				if err := refuseNonEmptyDir(dir, next); err != nil {
+					return err
+				}
 			}
 			if _, stderr, code, err := runTool(ctx, "zfs", []string{"create", "-p", ds}, ""); err != nil || code != 0 {
 				return fmt.Errorf("zfs create %s: %s", ds, toolFailure(stderr, code, err))
+			}
+			if made, left, err := lookUp(); err != nil {
+				return err
+			} else if made != ds || len(left) > 0 {
+				return fmt.Errorf("zfs create %s: it is not mounted at %s", ds, targetPath)
 			}
 		}
 		if quotaGB > 0 {
@@ -218,7 +260,9 @@ func (h *LinuxHost) EnsureShareDataset(ctx context.Context, roots []string, targ
 }
 
 // refuseNonEmptyDir fails when dir exists and is not an empty directory.
-func refuseNonEmptyDir(dir string) error {
+// refuseNonEmptyDir fails when dir has anything in it but except, which may be
+// empty.
+func refuseNonEmptyDir(dir, except string) error {
 	// A named pipe there would wait for a writer.
 	f, err := os.OpenFile(dir, os.O_RDONLY|unix.O_NONBLOCK, 0)
 	if errors.Is(err, os.ErrNotExist) {
@@ -228,11 +272,11 @@ func refuseNonEmptyDir(dir string) error {
 		return err
 	}
 	defer f.Close()
-	names, err := f.Readdirnames(1)
+	names, err := f.Readdirnames(2)
 	if err != nil && !errors.Is(err, io.EOF) {
 		return fmt.Errorf("%s: %w", dir, err)
 	}
-	if len(names) > 0 {
+	if slices.ContainsFunc(names, func(name string) bool { return name != except }) {
 		return fmt.Errorf("%s already contains files; a new ZFS dataset mounted there would hide them, so move them out first", dir)
 	}
 	return nil
