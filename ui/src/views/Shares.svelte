@@ -50,7 +50,7 @@
     shareExtras,
     timeMachineSummary,
   } from '../lib/shares';
-  import { confirmAction, toast } from '../lib/ui.svelte';
+  import { confirmAction, submitOnce, toast } from '../lib/ui.svelte';
   import { clearDirty, confirmDiscard, setDirty, trackDirty } from '../lib/dirty.svelte';
   import { folderBreadcrumbs, parentFolderPath } from '../lib/folderBrowser';
   import { copyText, shareConnectAddresses, splitAddresses } from '../lib/shareConnect';
@@ -224,11 +224,11 @@
   async function loadAll(silent = false) {
     if (!silent) err = '';
     const [sessRes, sRes, uRes, fRes, cRes] = await Promise.all([
-      api.GET('/api/v1/session'),
-      api.GET('/api/v1/shares'),
-      api.GET('/api/v1/users'),
-      api.GET('/api/v1/folders', folderBrowsePath ? { params: { query: { path: folderBrowsePath } } } : {}),
-      api.GET('/api/v1/config'),
+      api.GET('/api/v1/session').catch(requestError),
+      api.GET('/api/v1/shares').catch(requestError),
+      api.GET('/api/v1/users').catch(requestError),
+      api.GET('/api/v1/folders', folderBrowsePath ? { params: { query: { path: folderBrowsePath } } } : {}).catch(requestError),
+      api.GET('/api/v1/config').catch(requestError),
     ]);
     if (cRes.data) shareHost = cRes.data.shareHost ?? '';
     if (sessRes.data) {
@@ -287,7 +287,7 @@
     err = '';
     if (src === 'unraid') return;
     const request = importRequest;
-    const res = await api.GET('/api/v1/shares/import/preview');
+    const res = await api.GET('/api/v1/shares/import/preview').catch(requestError);
     if (request !== importRequest) return;
     if (res.error) {
       err = apiErr(res.error);
@@ -307,7 +307,7 @@
     try {
       const res = await api.POST('/api/v1/shares/import/unraid/preview', {
         body: { dir: unraidDir.trim(), root: unraidRoot.trim() || undefined },
-      });
+      }).catch(requestError);
       if (request !== importRequest) return;
       if (res.error) {
         err = apiErr(res.error);
@@ -338,7 +338,7 @@
           keepOwnership: keepOwnership || undefined,
           createOwner: (keepOwnership && createOwner) || undefined,
         },
-      });
+      }).catch(requestError);
       if (res.error) {
         err = apiErr(res.error);
         toast.err(err);
@@ -346,7 +346,7 @@
       }
       return formatUnraidResultNotices(res.data);
     }
-    const res = await api.POST('/api/v1/shares/import', { body: buildImportRequest(ready) });
+    const res = await api.POST('/api/v1/shares/import', { body: buildImportRequest(ready) }).catch(requestError);
     if (res.error) {
       err = apiErr(res.error);
       toast.err(err);
@@ -464,7 +464,7 @@
   async function loadPermWarnings(shareName: string) {
     const res = await api.GET('/api/v1/shares/{name}/perm-warnings', {
       params: { path: { name: shareName } },
-    });
+    }).catch(requestError);
     if (res.data && eName === shareName) {
       permWarnings = res.data.warnings ?? [];
     }
@@ -478,7 +478,7 @@
     historyErr = '';
     const res = await api.GET('/api/v1/shares/{name}/history', {
       params: { path: { name: shareName } },
-    });
+    }).catch(requestError);
     if (request !== historyRequest) return;
     historyLoading = false;
     if (res.error) {
@@ -506,7 +506,7 @@
     try {
       const res = await api.POST('/api/v1/shares/{name}/history/{id}/rollback', {
         params: { path: { name, id: entry.id } },
-      });
+      }).catch(requestError);
       if (res.error) {
         if (request === historyRequest) historyErr = apiErr(res.error);
         toast.err(apiErr(res.error));
@@ -562,7 +562,7 @@
 
   async function previewDraft() {
     err = '';
-    const res = await api.POST('/api/v1/shares/preview', { body: currentDraftShare() });
+    const res = await api.POST('/api/v1/shares/preview', { body: currentDraftShare() }).catch(requestError);
     if (res.error) {
       previewText = '';
       err = apiErr(res.error);
@@ -595,8 +595,8 @@
     const quota = quotaToApply(eQuotaGb, editingExisting);
     if (editingBase && editingBase.path !== body.path && !(await confirmShareChange(editingBase, body.path))) return;
     const res = editingExisting
-      ? await api.PUT('/api/v1/shares/{name}', { params: { path: { name: editingBase?.name || body.name } }, body })
-      : await api.POST('/api/v1/shares', { body });
+      ? await api.PUT('/api/v1/shares/{name}', { params: { path: { name: editingBase?.name || body.name } }, body }).catch(requestError)
+      : await api.POST('/api/v1/shares', { body }).catch(requestError);
     if (res.error) {
       previewText = '';
       err = apiErr(res.error);
@@ -633,7 +633,7 @@
       toast.err('Refresh shares before changing this share.');
       return false;
     }
-    const jobs = await api.GET('/api/v1/jobs');
+    const jobs = await api.GET('/api/v1/jobs').catch(requestError);
     if (!jobs.data) {
       toast.err('Could not check affected jobs. Refresh and try again.');
       return false;
@@ -666,7 +666,7 @@
     if (!(await confirmShareChange(sh)) || !sh.id || !sh.revision) return;
     const res = await api.DELETE('/api/v1/shares/{name}', {
       params: { path: { name: sh.name }, query: { revision: sh.revision, id: sh.id } },
-    });
+    }).catch(requestError);
     if (res.error) {
       err = apiErr(res.error);
       toast.err(err);
@@ -682,7 +682,7 @@
     if (isReadOnly) return;
     err = '';
     msg = '';
-    const res = await api.POST('/api/v1/users', { body: { name: uName.trim(), password: uPass } });
+    const res = await api.POST('/api/v1/users', { body: { name: uName.trim(), password: uPass } }).catch(requestError);
     if (res.error) {
       err = apiErr(res.error);
       toast.err(err);
@@ -705,7 +705,7 @@
     const res = await api.PUT('/api/v1/users/{name}/password', {
       params: { path: { name: target } },
       body: { password: resetPass },
-    });
+    }).catch(requestError);
     if (res.error) {
       err = apiErr(res.error);
       toast.err(err);
@@ -726,7 +726,7 @@
       danger: true,
     });
     if (!ok) return;
-    const res = await api.DELETE('/api/v1/users/{name}', { params: { path: { name } } });
+    const res = await api.DELETE('/api/v1/users/{name}', { params: { path: { name } } }).catch(requestError);
     if (res.error) {
       err = apiErr(res.error);
       toast.err(err);
@@ -746,7 +746,7 @@
     const res = await api.PUT('/api/v1/users/{name}/link', {
       params: { path: { name: target } },
       body: { email },
-    });
+    }).catch(requestError);
     if (res.error) {
       err = apiErr(res.error);
       toast.err(err);
@@ -771,7 +771,7 @@
     err = '';
     const res = await api.DELETE('/api/v1/users/{name}/link', {
       params: { path: { name } },
-    });
+    }).catch(requestError);
     if (res.error) {
       err = apiErr(res.error);
       toast.err(err);
@@ -797,7 +797,7 @@
       group: fGroup,
       mode: fMode,
     });
-    const res = await api.POST('/api/v1/folders', { body });
+    const res = await api.POST('/api/v1/folders', { body }).catch(requestError);
     if (res.error) {
       err = apiErr(res.error);
       toast.err(err);
@@ -843,7 +843,7 @@
     err = '';
     permsRecursive = false;
     permsIncludeHardLinks = false;
-    const res = await api.GET('/api/v1/folders/perms', { params: { query: { path } } });
+    const res = await api.GET('/api/v1/folders/perms', { params: { query: { path } } }).catch(requestError);
     if (request !== permsRequest) return;
     if (res.error) {
       err = apiErr(res.error);
@@ -906,7 +906,7 @@
           dryRun,
         },
       );
-      const res = await api.PUT('/api/v1/folders/perms', { body });
+      const res = await api.PUT('/api/v1/folders/perms', { body }).catch(requestError);
       if (res.error) {
         err = apiErr(res.error);
         toast.err(err);
@@ -930,7 +930,7 @@
           } else {
             const refreshed = await api.GET('/api/v1/folders/perms', {
               params: { query: { path: body.path } },
-            });
+            }).catch(requestError);
             if (refreshed.data) {
               permsInitial = cloneFolderPerms(refreshed.data);
               permsTarget = cloneFolderPerms(refreshed.data);
@@ -1737,7 +1737,7 @@
 {:else if subtab === 'users'}
   <div class="stack">
     {#if showAddUser && !isReadOnly}
-      <form class="card stack panel" onsubmit={createUser} {@attach trackDirty({ id: 'share-user-create', label: 'the new share user', onDiscard: () => { showAddUser = false; } })}>
+      <form class="card stack panel" onsubmit={submitOnce(createUser)} {@attach trackDirty({ id: 'share-user-create', label: 'the new share user', onDiscard: () => { showAddUser = false; } })}>
         <div class="between">
           <h2>Add a share user</h2>
           <button class="btn sm" type="button" onclick={async () => { if (await confirmDiscard(['share-user-create'])) showAddUser = false; }}>Close</button>
@@ -1782,7 +1782,7 @@
                     {/if}
                   </dl>
                   {#if !isReadOnly && resetTarget === u.name}
-                    <form class="stack inset" onsubmit={resetUserPassword} {@attach trackDirty({ id: 'share-user-password', label: 'the share user password', onDiscard: () => { resetTarget = ''; } })}>
+                    <form class="stack inset" onsubmit={submitOnce(resetUserPassword)} {@attach trackDirty({ id: 'share-user-password', label: 'the share user password', onDiscard: () => { resetTarget = ''; } })}>
                       <label class="field narrow">New password<input type="password" bind:value={resetPass} minlength="8" autocomplete="new-password" required /></label>
                       <div class="acts">
                         <button class="btn primary sm" type="submit">Save password</button>
@@ -1790,7 +1790,7 @@
                       </div>
                     </form>
                   {:else if !isReadOnly && linkTarget === u.name}
-                    <form class="stack inset" onsubmit={saveUserLink} {@attach trackDirty({ id: 'share-user-link', label: 'the SSO email link', onDiscard: () => { linkTarget = ''; } })}>
+                    <form class="stack inset" onsubmit={submitOnce(saveUserLink)} {@attach trackDirty({ id: 'share-user-link', label: 'the SSO email link', onDiscard: () => { linkTarget = ''; } })}>
                       <label class="field narrow">SSO email<input type="text" bind:value={linkEmail} placeholder="alice@example.com" required /></label>
                       <div class="acts">
                         <button class="btn primary sm" type="submit">Save email</button>
@@ -1810,7 +1810,7 @@
   <div class="stack">
     {#if showNewFolder && !isReadOnly}
       {const pickedNew = $derived(modeChoice(fMode))}
-      <form class="card stack panel" onsubmit={createFolder} {@attach trackDirty({ id: 'folder-create', label: 'the new folder', onDiscard: () => { showNewFolder = false; } })}>
+      <form class="card stack panel" onsubmit={submitOnce(createFolder)} {@attach trackDirty({ id: 'folder-create', label: 'the new folder', onDiscard: () => { showNewFolder = false; } })}>
         <div class="between">
           <h2>New folder</h2>
           <button class="btn sm" type="button" onclick={async () => { if (await confirmDiscard(['folder-create'])) showNewFolder = false; }}>Close</button>

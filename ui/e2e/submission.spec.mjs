@@ -46,3 +46,27 @@ test('Save settings sends once and allows retry', async ({ page }) => {
   await page.getByLabel('Server address for shares').fill('example.com');
   await submitTwice(page, page.getByText('Save', { exact: true }), 'config');
 });
+
+test('Create folder sends once and allows retry', async ({ page }) => {
+  await page.goto('/#/shares/folders');
+  await page.getByText('New folder', { exact: true }).click();
+  await submitTwice(page, page.getByText('Create folder', { exact: true }), 'folders');
+});
+
+test('Add user sends once and allows retry', async ({ page }) => {
+  await page.goto('/#/shares/users');
+  await page.getByText('Add user', { exact: true }).click();
+  await page.getByLabel('Name', { exact: true }).fill('printer');
+  await page.getByLabel('Password', { exact: true }).fill('printer-password');
+  await submitTwice(page, page.locator('form').getByText('Add user'), 'users');
+});
+
+for (const link of [false, true]) {
+  test(`Save ${link ? 'email' : 'password'} sends once and allows retry`, async ({ page }) => {
+    await page.goto('/#/shares/users');
+    await page.getByRole('button', { name: 'Actions for bob' }).click();
+    await page.getByRole('menuitem', { name: link ? 'Link email' : 'Set password' }).click();
+    await page.getByLabel(link ? 'SSO email' : 'New password').fill(link ? 'bob@example.com' : 'printer-password');
+    await submitTwice(page, page.getByText(link ? 'Save email' : 'Save password'), link ? 'users/bob/link' : 'users/bob/password');
+  });
+}
