@@ -178,6 +178,13 @@ func splitPlacementPath(rel string) ([]string, string, error) {
 	return parts[:len(parts)-1], parts[len(parts)-1], nil
 }
 
+// dupFolder gives a second descriptor of an open folder. unix.Dup would give
+// one that every program started meanwhile inherits, and that keeps the disk
+// busy for as long as the program runs.
+func dupFolder(fd int) (int, error) {
+	return unix.FcntlInt(uintptr(fd), unix.F_DUPFD_CLOEXEC, 0)
+}
+
 // openParent opens the directory holding rel under the branch, one name at a
 // time, never following a link and never leaving the branch's mount. A part
 // that is not there is ENOENT.
@@ -186,7 +193,7 @@ func (s *placementSide) openParent(rel string) (int, string, error) {
 	if err != nil {
 		return -1, "", err
 	}
-	cur, err := unix.Dup(s.fd)
+	cur, err := dupFolder(s.fd)
 	if err != nil {
 		return -1, "", err
 	}
@@ -804,11 +811,11 @@ func makePlacementParents(src, dst *placementSide, rel string) (int, *madeDirs, 
 	if err != nil {
 		return -1, made, err
 	}
-	s, err := unix.Dup(src.fd)
+	s, err := dupFolder(src.fd)
 	if err != nil {
 		return -1, made, err
 	}
-	d, err := unix.Dup(dst.fd)
+	d, err := dupFolder(dst.fd)
 	if err != nil {
 		_ = unix.Close(s)
 		return -1, made, err
@@ -832,7 +839,7 @@ func makePlacementParents(src, dst *placementSide, rel string) (int, *madeDirs, 
 				var st unix.Stat_t
 				keep := -1
 				if err = unix.Fstat(s, &st); err == nil {
-					keep, err = unix.Dup(dn)
+					keep, err = dupFolder(dn)
 				}
 				if err != nil {
 					_ = unix.Close(dn)

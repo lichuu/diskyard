@@ -1103,3 +1103,26 @@ func TestPlacementReconcileFlushesObservedRenames(t *testing.T) {
 		})
 	}
 }
+
+// A program the agent starts during a move, such as testparm, must not hold
+// a disk's folders open.
+func TestDupFolderIsNotInherited(t *testing.T) {
+	fd, err := unix.Open(t.TempDir(), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(fd)
+	twin, err := dupFolder(fd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(twin)
+	flags, err := unix.FcntlInt(uintptr(twin), unix.F_GETFD, 0)
+	if err != nil || flags&unix.FD_CLOEXEC == 0 {
+		t.Errorf("flags %#x (%v)", flags, err)
+	}
+	var a, b unix.Stat_t
+	if err := errors.Join(unix.Fstat(fd, &a), unix.Fstat(twin, &b)); err != nil || a.Ino != b.Ino {
+		t.Errorf("another folder: %d, %d (%v)", a.Ino, b.Ino, err)
+	}
+}
