@@ -38,6 +38,17 @@ func TestHideRepoLogin(t *testing.T) {
 		"s3:s3.amazonaws.com/bucket":               "s3:s3.amazonaws.com/bucket",
 		"sftp:bob@h:/srv/r":                        "sftp:bob@h:/srv/r",
 		"/mnt/a@b":                                 "/mnt/a@b",
+		"sftp//u:fir/S@EC@h/dir":                   "sftp//***@h/dir",
+		"sftp:/u:SEC@h/dir":                        "sftp:/***@h/dir",
+		"s3:https:/u:SEC@h/b":                      "s3:https:/***@h/b",
+		"rest:https//u:SEC@h/b":                    "rest:https//***@h/b",
+		"rest:http:u:SEC@h/b":                      "rest:http:***@h/b",
+		"https/u:SEC@h/b":                          "https/***@h/b",
+		"sftp:h:backup@home":                       "sftp:h:backup@home",
+		"sftp:bob@h:/srv/a@b":                      "sftp:bob@h:/srv/a@b",
+		"sftp://h:22/a:b@c":                        "sftp://h:22/a:b@c",
+		"rest:https://h:80/a@c":                    "rest:https://h:80/a@c",
+		"rclone:remote:a@b":                        "rclone:remote:a@b",
 		"":                                         "",
 	} {
 		if got := HideRepoLogin(in); got != want {

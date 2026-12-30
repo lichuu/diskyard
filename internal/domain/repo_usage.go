@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"regexp"
 	"strings"
 )
 
@@ -75,8 +76,12 @@ func HideRepoLogin(repo string) string {
 	if head, _, host, ok := cutRepoLogin(repo); ok {
 		return head + "***@" + host
 	}
-	return repo
+	return mistypedLoginRe.ReplaceAllString(repo, "${1}***@")
 }
+
+// mistypedLoginRe finds a user name and password behind a mistyped "://", as
+// in sftp//user:pass@host/dir: such an address ends up in an error.
+var mistypedLoginRe = regexp.MustCompile(`^((?:[a-z0-9]+:)?(?:https?(?:/+|:/?)|sftp(?:/+|:/)))[^/:]*:.*@`)
 
 // HideRepoLoginIn hides repo's login, and that of any other address, in text.
 func HideRepoLoginIn(text, repo string) string {
