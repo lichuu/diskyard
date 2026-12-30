@@ -30,7 +30,8 @@ import (
 //   - beside the original: <dest>/diskyard-restore-<time>-<rand>/<name>
 //   - over the original: the current <name> is renamed to
 //     "<name>.before-restore-<time>" and kept, and the backup's copy takes
-//     its place. Nothing is deleted.
+//     its place. Nothing is deleted, nor replaced when a client saves a new
+//     <name> meanwhile.
 //
 // A failed or canceled restore removes the fresh folder, and so leaves no
 // half-restored copy behind.
@@ -272,6 +273,11 @@ func (h *LinuxHost) RestoreBackup(ctx context.Context, req domain.BackupRestoreR
 		}
 	}()
 
+	if req.InPlace {
+		if err := checkExclusiveMove(work); err != nil {
+			return "", err
+		}
+	}
 	_, _ = fmt.Fprintf(logOut, "Restoring %s from snapshot %s\n", orWhole(req.Path), req.SnapshotID)
 	if err := r.Restore(ctx, req.SnapshotID, req.Path, work, false, logOut); err != nil {
 		if ctx.Err() != nil {
@@ -593,10 +599,73 @@ func sameDevice(a, b os.FileInfo) bool {
 	return !okA || !okB || sa.Dev == sb.Dev
 }
 
+// restoreMove are the calls that move an item without replacing another;
+// tests replace them.
+var restoreMove = struct {
+	rename func(fromDir int, from string, toDir int, to string, flags uint) error
+	link   func(fromDir int, from string, toDir int, to string, flags int) error
+}{unix.Renameat2, unix.Linkat}
+
+// noExclusiveRename recognizes a file system without RENAME_NOREPLACE:
+// mergerfs, NFS and older ZFS.
+func noExclusiveRename(err error) bool {
+	return errors.Is(err, unix.EINVAL) || errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.ENOTSUP) || errors.Is(err, unix.EOPNOTSUPP)
+}
+
+// lstatHeld looks at name in dir; a link there is not followed.
+func lstatHeld(dir *os.File, name string) (st unix.Stat_t, isDir bool, err error) {
+	err = unix.Fstatat(int(dir.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW)
+	return st, st.Mode&unix.S_IFMT == unix.S_IFDIR, err
+}
+
 // Clients can save files between any two steps of an in-place restore,
-// including during rollback. Never replace a name that has appeared.
+// including during rollback. Never replace a name that has appeared. The old
+// name has to be one that clients do not use.
 func renameRestoreExclusive(from *os.File, old string, to *os.File, name string) error {
-	return unix.Renameat2(int(from.Fd()), old, int(to.Fd()), name, unix.RENAME_NOREPLACE)
+	fromFd, toFd := int(from.Fd()), int(to.Fd())
+	err := restoreMove.rename(fromFd, old, toFd, name, unix.RENAME_NOREPLACE)
+	if !noExclusiveRename(err) {
+		return err
+	}
+	_, isDir, err := lstatHeld(from, old)
+	if err != nil {
+		return err
+	}
+	if isDir {
+		// A folder replaces nothing but an empty folder. mergerfs would merge
+		// it with a folder on another of its disks, so look first.
+		if _, _, err := lstatHeld(to, name); !errors.Is(err, os.ErrNotExist) {
+			return cmp.Or(err, error(unix.EEXIST))
+		}
+		return unix.Renameat(fromFd, old, toFd, name)
+	}
+	if err := restoreMove.link(fromFd, old, toFd, name, 0); err != nil {
+		return err
+	}
+	// The item is in its place now, whether or not its old name goes.
+	_ = unix.Unlinkat(fromFd, old, 0)
+	return nil
+}
+
+// checkExclusiveMove tries renameRestoreExclusive in the empty folder work,
+// so that a restore that could not be put in place fails before it starts.
+func checkExclusiveMove(work *os.File) error {
+	fd := int(work.Fd())
+	f, err := unix.Openat(fd, "a", unix.O_CREAT|unix.O_EXCL|unix.O_WRONLY|unix.O_CLOEXEC, 0o600)
+	if err != nil {
+		return &os.PathError{Op: "create", Path: filepath.Join(work.Name(), "a"), Err: err}
+	}
+	_ = unix.Close(f)
+	moveErr := renameRestoreExclusive(work, "a", work, "b")
+	for _, name := range []string{"a", "b"} {
+		if err := unix.Unlinkat(fd, name, 0); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return &os.PathError{Op: "remove", Path: filepath.Join(work.Name(), name), Err: err}
+		}
+	}
+	if moveErr != nil {
+		return fmt.Errorf("the filesystem of %s cannot move a file without possibly replacing a newer one (%w), so nothing was restored; restore into a new folder instead", filepath.Dir(work.Name()), moveErr)
+	}
+	return nil
 }
 
 // keepBeforeRestore moves name in dest aside and returns its new path, "" when
@@ -608,7 +677,10 @@ func keepBeforeRestore(dest *os.File, name, stamp string) (string, error) {
 		if i > 1 {
 			c = fmt.Sprintf("%s-%d", p, i)
 		}
-		err := renameRestoreExclusive(dest, name, dest, c)
+		err := restoreMove.rename(int(dest.Fd()), name, int(dest.Fd()), c, unix.RENAME_NOREPLACE)
+		if noExclusiveRename(err) {
+			err = renameOverReservation(dest, name, c)
+		}
 		switch {
 		case err == nil:
 			return filepath.Join(dest.Name(), c), nil
@@ -619,4 +691,44 @@ func keepBeforeRestore(dest *os.File, name, stamp string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("no free name next to %s", filepath.Join(dest.Name(), p))
+}
+
+// renameOverReservation renames name in dest to kept, a name that only
+// Diskyard uses, by making kept first and replacing it. A client may replace
+// name at any moment, so it has to move in one step: with a link and an
+// unlink its new version could be the one that is unlinked.
+func renameOverReservation(dest *os.File, name, kept string) error {
+	fd := int(dest.Fd())
+	_, isDir, err := lstatHeld(dest, name)
+	if err != nil {
+		return err
+	}
+	if isDir {
+		err = unix.Mkdirat(fd, kept, 0o700)
+	} else {
+		var f int
+		if f, err = unix.Openat(fd, kept, unix.O_CREAT|unix.O_EXCL|unix.O_WRONLY|unix.O_CLOEXEC, 0o600); err == nil {
+			_ = unix.Close(f)
+		}
+	}
+	if err != nil {
+		return err
+	}
+	reserved, _, statErr := lstatHeld(dest, kept)
+	beforeHold(filepath.Join(dest.Name(), name))
+	// Fails when a folder has become a file or a file a folder.
+	err = unix.Renameat(fd, name, fd, kept)
+	if err == nil {
+		return nil
+	}
+	if isDir {
+		_ = unix.Unlinkat(fd, kept, unix.AT_REMOVEDIR) // only an empty one
+		return err
+	}
+	// NFS can report an error for a rename that was done. Then kept is the
+	// client's file.
+	if now, _, nowErr := lstatHeld(dest, kept); statErr == nil && nowErr == nil && now.Ino == reserved.Ino && now.Size == 0 {
+		_ = unix.Unlinkat(fd, kept, 0)
+	}
+	return err
 }

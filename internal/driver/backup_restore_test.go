@@ -274,6 +274,10 @@ func TestRestoreKeepsAFolderWithoutStoredPermissionsPrivate(t *testing.T) {
 }
 
 func TestRestoreInPlaceKeepsTheCurrentVersion(t *testing.T) {
+	eachRestoreMove(t, restoreInPlaceKeepsTheCurrentVersion)
+}
+
+func restoreInPlaceKeepsTheCurrentVersion(t *testing.T) {
 	repo := fakeResticRepo(t)
 	live := t.TempDir()
 	put(t, repo+live+"/doc.txt", "old good version")
@@ -317,6 +321,10 @@ func (f restoreLogFunc) Write(p []byte) (int, error) {
 }
 
 func TestRestoreInPlacePreservesConcurrentWrite(t *testing.T) {
+	eachRestoreMove(t, restoreInPlacePreservesConcurrentWrite)
+}
+
+func restoreInPlacePreservesConcurrentWrite(t *testing.T) {
 	repo := fakeResticRepo(t)
 	live := t.TempDir()
 	doc := live + "/doc.txt"

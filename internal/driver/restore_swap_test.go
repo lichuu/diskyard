@@ -205,6 +205,10 @@ func wantUserPaths(t *testing.T, texts ...string) {
 }
 
 func TestRestoreInPlaceKeepsToTheCheckedFolder(t *testing.T) {
+	eachRestoreMove(t, restoreInPlaceKeepsToTheCheckedFolder)
+}
+
+func restoreInPlaceKeepsToTheCheckedFolder(t *testing.T) {
 	eachRestoreSwap(t, func(t *testing.T, engine string, s *restoreSwap) {
 		s.atRestore(t, engine, false)
 		s.req.InPlace = true
@@ -279,6 +283,10 @@ func TestFailedBackupRestoreCleansUpInTheCheckedFolder(t *testing.T) {
 // The folder is swapped between the two renames; the second one succeeds, or
 // fails and the first is undone.
 func TestRestoreRenamesInTheCheckedFolder(t *testing.T) {
+	eachRestoreMove(t, restoreRenamesInTheCheckedFolder)
+}
+
+func restoreRenamesInTheCheckedFolder(t *testing.T) {
 	for _, undo := range []bool{false, true} {
 		t.Run(fmt.Sprintf("undone %v", undo), func(t *testing.T) {
 			eachRestoreSwap(t, func(t *testing.T, _ string, s *restoreSwap) {
