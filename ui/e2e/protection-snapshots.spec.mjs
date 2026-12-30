@@ -242,3 +242,41 @@ test('a late file list cannot change which snapshot Restore uses', async ({ page
   expect(new URL(request.url()).pathname).toBe('/api/v1/shares/beta/snapshots/b1/restore');
   expect(request.postDataJSON().path).toBe('second.txt');
 });
+
+for (const job of [false, true]) {
+  test(`a live change cannot switch a new ${job ? 'job' : 'snapshot'} to another share`, async ({ page }) => {
+    await signIn(page);
+    const state = { snaps: { alpha: [], beta: [] } };
+    await fakeHost(page, state);
+    await page.goto(job ? '/#/protection' : '/#/protection/snapshots');
+    await page.getByRole('button', { name: job ? 'New job' : 'Take snapshot' }).click();
+    if (job) {
+      const dialog = page.getByRole('dialog');
+      await dialog.getByRole('button', { name: 'Snapshots', exact: true }).click();
+      await dialog.getByRole('button', { name: /^Snapshot a share/ }).click();
+    }
+    const share = page.locator('form').getByRole('combobox', { name: 'Share' });
+    await share.selectOption('beta');
+    delete state.snaps.beta;
+    await liveEvent(page);
+    await expect(share.locator('option')).toHaveCount(1);
+    await expect(share).toHaveValue('');
+  });
+}
+
+test('refreshing the cloud accounts cannot redirect a new mirror', async ({ page }) => {
+  await signIn(page);
+  const remotes = [{ name: 'first', provider: 'b2' }, { name: 'second', provider: 'b2' }];
+  await page.route('**/api/v1/cloud/remotes', (route) => route.fulfill({ json: { remotes } }));
+  await page.goto('/#/protection');
+  await page.getByRole('button', { name: 'New job' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'Backup', exact: true }).click();
+  await dialog.getByRole('button', { name: /^Copy a share to cloud/ }).click();
+  const remote = dialog.getByRole('combobox', { name: 'Cloud storage' });
+  await remote.selectOption('second');
+  remotes.pop();
+  await liveEvent(page);
+  await expect(remote.locator('option')).toHaveCount(1);
+  await expect(remote).toHaveValue('');
+});

@@ -501,10 +501,10 @@
     if (sRes.data) {
       shares = sRes.data.shares ?? [];
       if (shares.length > 0) {
-        if (!snapShare || !shares.some((x) => x.name === snapShare)) {
+        if (!snapShare || (!snapFormOpen && !shares.some((x) => x.name === snapShare))) {
           snapShare = shares[0].name;
         }
-        if (!jShare || !shares.some((x) => x.name === jShare)) {
+        if (!jShare || (!jobFormOpen && !shares.some((x) => x.name === jShare))) {
           jShare = shares[0].name;
           if (!jDestPath) jDestPath = shares[0].name;
         }
@@ -513,7 +513,7 @@
 
     if (cRes.data) {
       remotes = cRes.data.remotes ?? [];
-      if (remotes.length > 0 && (!jRemoteName || !remotes.some((r) => r.name === jRemoteName))) {
+      if (remotes.length > 0 && (!jRemoteName || (!jobFormOpen && !remotes.some((r) => r.name === jRemoteName)))) {
         jRemoteName = remotes[0].name;
       }
     }
@@ -694,7 +694,7 @@
         snapPrefix: jSnapPrefix,
         snapKeepCount: jSnapKeep,
         pruneOlderThanDays: jPruneDays,
-        remoteName: jRemoteName,
+        remoteName: remotes.some((r) => r.name === jRemoteName) ? jRemoteName : '',
         destPath: jDestPath || jShare,
         mirrorMode: jMirrorMode,
         maxDelete: jMaxDelete,
@@ -1058,7 +1058,7 @@
 
   async function takeSnap(e: SubmitEvent) {
     e.preventDefault();
-    if (!snapShare) return;
+    if (!shares.some((s) => s.name === snapShare)) return;
     err = '';
     const res = await api.POST('/api/v1/shares/{name}/snapshots', {
       params: { path: { name: snapShare } },
@@ -1855,7 +1855,7 @@
           <label class="field">Snapshot name<input type="text" bind:value={newSnapName} required /></label>
         </details>
         <div class="row">
-          <button class="btn primary" type="submit" disabled={!snapShare}>Take snapshot</button>
+          <button class="btn primary" type="submit" disabled={!shares.some((s) => s.name === snapShare)}>Take snapshot</button>
           <button class="btn" type="button" onclick={closeSnapForm}>Cancel</button>
         </div>
       </form>
