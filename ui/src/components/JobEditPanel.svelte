@@ -354,6 +354,7 @@
 
   async function submitEdit(e: SubmitEvent) {
     e.preventDefault();
+    const form = e.currentTarget as HTMLFormElement;
     if (readOnly || saving) return;
     formErr = '';
 
@@ -390,7 +391,8 @@
       return;
     }
 
-    clearDirty('job-edit');
+    // Gone when another job was opened meanwhile; its edits stay unsaved.
+    if (form.isConnected) clearDirty('job-edit');
     onSaved(res.data);
   }
 </script>

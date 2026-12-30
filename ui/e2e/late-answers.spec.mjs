@@ -100,6 +100,58 @@ test('a slow account list cannot bring a removed account back', async ({ page })
   await expect(page.getByText('gone', { exact: true })).toHaveCount(0);
 });
 
+test('a job saved late leaves the other job open in the editor', async ({ page }) => {
+  await page.goto('/#/protection');
+  const edit = async (id) => {
+    const card = page.locator(`[data-job="${id}"]`);
+    await card.locator('summary', { hasText: 'More' }).click();
+    await card.getByRole('button', { name: 'Edit', exact: true }).click();
+    return card;
+  };
+  const first = await edit('job-backup-docs');
+  const { jobs } = await (await page.request.get('/api/v1/jobs')).json();
+  const held = await holdResponse(page, '**/api/v1/jobs/job-backup-docs', jobs.find((j) => j.id === 'job-backup-docs'));
+  await first.getByLabel('Name', { exact: true }).fill('renamed');
+  await first.getByRole('button', { name: /^Save/ }).click();
+  await held.started;
+  const other = await edit('job-snap-media');
+  await discard(page);
+  const name = other.getByLabel('Name', { exact: true });
+  await name.fill('typed meanwhile');
+  await held.finish();
+  await expect(name).toHaveValue('typed meanwhile');
+  // Still counted as unsaved: leaving asks first.
+  await page.getByRole('button', { name: 'Overview', exact: true }).filter({ visible: true }).click();
+  await expect(page.getByRole('button', { name: 'Discard Changes' })).toBeVisible();
+});
+
+test('a restore started late leaves the other restore panel open', async ({ page }) => {
+  const { jobs } = await (await page.request.get('/api/v1/jobs')).json();
+  const docs = jobs.find((j) => j.id === 'job-backup-docs');
+  await page.route('**/api/v1/jobs', (route) => route.fulfill({ json: { jobs: [docs, { ...docs, id: 'job-two', name: 'Second backup' }], runs: [] } }));
+  await page.route('**/api/v1/jobs/*/backups', (route) => route.fulfill({ json: { snapshots: [{ id: 'abc123', time: '2026-01-01T00:00:00Z', paths: ['/srv/documents'], tags: [] }] } }));
+  await page.route('**/api/v1/jobs/*/backups/abc123/files?*', (route) => route.fulfill({ json: { path: '/', files: [] } }));
+  await page.goto('/#/protection');
+  const restore = async (id) => {
+    const card = page.locator(`[data-job="${id}"]`);
+    await card.locator('summary', { hasText: 'More' }).click();
+    await card.getByRole('button', { name: 'Restore', exact: true }).click();
+    return card;
+  };
+  const first = await restore('job-backup-docs');
+  await first.getByRole('button', { name: 'Browse' }).click();
+  await first.getByRole('button', { name: 'Restore everything…' }).click();
+  const run = { id: 'r1', jobId: 'job-backup-docs', status: 'ok', startedAt: '2026-01-01T00:00:00Z', trigger: 'manual' };
+  const held = await holdResponse(page, '**/backups/abc123/restore', { run, targetDir: '/srv/restored' });
+  await first.locator('form button[type="submit"]').click();
+  await held.started;
+  const other = await restore('job-two');
+  const panel = other.getByRole('region', { name: 'Restore from Second backup' });
+  await expect(panel).toBeVisible();
+  await held.finish();
+  await expect(panel).toBeVisible();
+});
+
 test('a password set late leaves the other account’s form open', async ({ page }) => {
   const account = (name) => ({ name, role: 'viewer', createdAt: '2026-01-01T00:00:00Z' });
   await page.route('**/api/v1/accounts', (route) => route.fulfill({ json: { accounts: ['admin', 'ann', 'ben'].map(account) } }));

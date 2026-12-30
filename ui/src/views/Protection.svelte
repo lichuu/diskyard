@@ -925,7 +925,7 @@
   }
 
   async function onJobSaved(updated: Job) {
-    editingJobId = '';
+    if (editingJobId === updated.id) editingJobId = '';
     toast.ok(`Saved changes to "${updated.name}".`);
     await load(true);
   }
@@ -1796,7 +1796,7 @@
                       <BackupRestore
                         job={j}
                         {shares}
-                        onStarted={(run) => { restoreJobId = ''; selectedRun = run; void load(true); }}
+                        onStarted={(run) => { if (restoreJobId === j.id) restoreJobId = ''; selectedRun = run; void load(true); }}
                         onClose={() => { restoreJobId = ''; }}
                       />
                     {/if}
