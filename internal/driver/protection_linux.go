@@ -1569,6 +1569,8 @@ func (h *LinuxHost) runBtrfsReplication(ctx context.Context, jobID, sharePath, t
 	if err := sendCmd.Start(); err != nil {
 		_ = pr.Close()
 		_ = pw.Close()
+		_ = recvCmd.Process.Kill()
+		_ = recvCmd.Wait()
 		return "", err
 	}
 	_ = pw.Close()
@@ -1659,7 +1661,7 @@ func (h *LinuxHost) RunReplication(ctx context.Context, jobID, sharePath, target
 	}
 
 	zfsBin := findTool("zfs")
-	var sendCmd *exec.Cmd
+	var sendCmd *toolCmd
 	if baseSnap != "" {
 		_, _ = fmt.Fprintf(logOut, "Sending incremental stream from %s@%s to %s@%s\n", ds, baseSnap, ds, snapName)
 		sendCmd = stopGently(exec.CommandContext(ctx, zfsBin, "send", "-i", ds+"@"+baseSnap, ds+"@"+snapName))
@@ -1668,7 +1670,7 @@ func (h *LinuxHost) RunReplication(ctx context.Context, jobID, sharePath, target
 		sendCmd = stopGently(exec.CommandContext(ctx, zfsBin, "send", ds+"@"+snapName))
 	}
 
-	var recvCmd *exec.Cmd
+	var recvCmd *toolCmd
 	if sshHost != "" {
 		sshBin := findTool("ssh")
 		if sshBin == "" {
@@ -1701,6 +1703,8 @@ func (h *LinuxHost) RunReplication(ctx context.Context, jobID, sharePath, target
 	if err := sendCmd.Start(); err != nil {
 		_ = pr.Close()
 		_ = pw.Close()
+		_ = recvCmd.Process.Kill()
+		_ = recvCmd.Wait()
 		return "", err
 	}
 	_ = pw.Close()

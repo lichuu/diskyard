@@ -290,16 +290,16 @@ func (r *rusticRepo) Mask(text string) string { return r.sess.mask(text) }
 // command is rustic with Diskyard's profile and nothing from the terminal:
 // no progress bars, times as they were stored, no input. A value from
 // outside comes only after "--" (see snapshotArg).
-func (r *rusticRepo) command(ctx context.Context, args ...string) (rusticCmd, error) {
+func (r *rusticRepo) command(ctx context.Context, args ...string) (*toolCmd, error) {
 	return r.commandWith(ctx, func(prog string, args []string) (string, []string) { return prog, args }, args...)
 }
 
 // commandWith is command started the way wrap says (see lowPriority).
-func (r *rusticRepo) commandWith(ctx context.Context, wrap func(string, []string) (string, []string), args ...string) (rusticCmd, error) {
+func (r *rusticRepo) commandWith(ctx context.Context, wrap func(string, []string) (string, []string), args ...string) (*toolCmd, error) {
 	if r.b2 != nil {
 		id, err := r.b2.lookup(ctx)
 		if err != nil {
-			return rusticCmd{}, errors.New(r.sess.mask(err.Error()))
+			return nil, errors.New(r.sess.mask(err.Error()))
 		}
 		r.sess.env = append(r.sess.env, "OPENDAL_BUCKET_ID="+id)
 		r.b2 = nil
@@ -310,25 +310,7 @@ func (r *rusticRepo) commandWith(ctx context.Context, wrap func(string, []string
 	cmd.Env = r.sess.env
 	cmd.Dir = r.sess.dir
 	cmd.Stdin = nil
-	cmd.SysProcAttr = &unix.SysProcAttr{Setpgid: true}
-	return rusticCmd{cmd}, nil
-}
-
-// rusticCmd ends the "rclone serve restic" that Rustic can leave behind when it
-// fails. Both are in a process group of their own.
-type rusticCmd struct{ *exec.Cmd }
-
-func (c rusticCmd) Run() error {
-	if err := c.Start(); err != nil {
-		return err
-	}
-	return c.Wait()
-}
-
-func (c rusticCmd) Wait() error {
-	err := c.Cmd.Wait()
-	_ = unix.Kill(-c.Process.Pid, unix.SIGKILL)
-	return err
+	return cmd, nil
 }
 
 // snapshotArg is Rustic's SNAPSHOT[:PATH]. A snapshot is a hex ID or

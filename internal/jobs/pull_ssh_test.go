@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"diskyard/internal/domain"
 	"diskyard/internal/driver"
@@ -917,5 +918,34 @@ func TestSourceGuardRejectsNullHistory(t *testing.T) {
 	}
 	if _, err := loadSourceRecords(t.Context(), st, "j"); err == nil {
 		t.Fatal("null history leaves a nil map that cannot record the next successful run")
+	}
+}
+
+func TestStoppedPullLeavesNoWriter(t *testing.T) {
+	dir := t.TempDir()
+	saved := pullToolDirs
+	pullToolDirs = []string{dir}
+	t.Cleanup(func() { pullToolDirs = saved })
+	script := `#!/bin/sh
+trap 'exit 130' INT
+(sleep 0.5; touch "$0.wrote") </dev/null >/dev/null 2>&1 &
+touch "$0.ready"
+for i in 1 2 3 4 5 6 7 8 9 10; do sleep 0.05; done
+`
+	bin := filepath.Join(dir, "rsync")
+	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	if _, _, err := execPullTool(ctx, "rsync", nil); err == nil {
+		t.Fatal("stopped pull succeeded")
+	}
+	if _, err := os.Stat(bin + ".ready"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(600 * time.Millisecond)
+	if _, err := os.Stat(bin + ".wrote"); !os.IsNotExist(err) {
+		t.Fatal("a stopped pull left a writer running")
 	}
 }

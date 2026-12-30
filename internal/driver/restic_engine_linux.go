@@ -122,9 +122,11 @@ func (r *resticRepo) unlockCmd(ctx context.Context) *exec.Cmd {
 	return cmd
 }
 
-func unlockWith(cmd *exec.Cmd, logOut io.Writer) {
-	if out, err := cmd.CombinedOutput(); err != nil {
-		_, _ = fmt.Fprintf(logOut, "restic unlock: %v: %s\n", err, strings.TrimSpace(string(out)))
+func unlockWith(cmd *toolCmd, logOut io.Writer) {
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Run(); err != nil {
+		_, _ = fmt.Fprintf(logOut, "restic unlock: %v: %s\n", err, strings.TrimSpace(out.String()))
 	}
 }
 
@@ -149,7 +151,7 @@ func (r *resticRepo) unlockAfterStop(ctx context.Context, logOut io.Writer) {
 	defer cancel()
 	cmd := r.unlockCmd(uctx)
 	cmd.WaitDelay = time.Second
-	unlockWith(cmd, logOut)
+	unlockWith(&toolCmd{Cmd: cmd}, logOut)
 }
 
 // runLow runs restic at low priority with its output in logOut.

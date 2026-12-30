@@ -136,7 +136,7 @@ func runToolHeld(ctx context.Context, tool string, args []string, stdin string, 
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, p, args...)
+	cmd := &toolCmd{Cmd: exec.CommandContext(ctx, p, args...), keepChildrenWhile: ctx}
 	cmd.Env = []string{"LC_ALL=C", "PATH=" + toolPath}
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
@@ -186,7 +186,7 @@ func runLongTool(ctx context.Context, tool string, args []string, logOut io.Writ
 	if p == "" {
 		return "", "", -1, fmt.Errorf("%s is not installed", tool)
 	}
-	cmd := exec.CommandContext(ctx, p, args...)
+	cmd := &toolCmd{Cmd: exec.CommandContext(ctx, p, args...), keepChildrenWhile: ctx}
 	cmd.Env = []string{"LC_ALL=C", "PATH=" + toolPath}
 	// Ask a cancelled tool to stop as it would on Ctrl-C (snapraid saves its
 	// progress, btrfs and zpool leave a clean state) before killing it.

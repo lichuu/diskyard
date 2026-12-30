@@ -165,3 +165,27 @@ func TestToolDoesNotWaitForAnInheritedOutputPipe(t *testing.T) {
 		t.Fatalf("got %q, code %d after %s: %v", out, code, time.Since(start), err)
 	}
 }
+
+func TestStoppedToolLeavesNoWriter(t *testing.T) {
+	dir := fakeTools(t, map[string]string{"zfs": `
+(sleep 0.5; touch "$0.wrote") </dev/null >/dev/null 2>&1 &
+touch "$0.ready"
+exec sleep 2`})
+	for _, long := range []bool{false, true} {
+		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+		if long {
+			_, _, _, _ = runLongTool(ctx, "zfs", nil, nil)
+		} else {
+			_, _, _, _ = runTool(ctx, "zfs", nil, "")
+		}
+		cancel()
+		if err := os.Remove(filepath.Join(dir, "zfs.ready")); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(600 * time.Millisecond)
+		if _, err := os.Stat(filepath.Join(dir, "zfs.wrote")); !os.IsNotExist(err) {
+			t.Errorf("stopped tool left a writer running (long=%t)", long)
+			_ = os.Remove(filepath.Join(dir, "zfs.wrote"))
+		}
+	}
+}

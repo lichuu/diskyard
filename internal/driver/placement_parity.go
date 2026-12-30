@@ -68,7 +68,7 @@ func runSnapRAIDLog(ctx context.Context, command string, line func(string)) erro
 	if p == "" {
 		return errors.New("snapraid is not installed")
 	}
-	cmd := exec.CommandContext(ctx, p, "--log", ">&2", command)
+	cmd := &toolCmd{Cmd: exec.CommandContext(ctx, p, "--log", ">&2", command)}
 	cmd.Env = []string{"LC_ALL=C", "PATH=" + toolPath}
 	cmd.WaitDelay = 30 * time.Second
 	errOut, err := cmd.StderrPipe()
