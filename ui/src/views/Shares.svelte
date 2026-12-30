@@ -1,7 +1,7 @@
 <script lang="ts">
   import DocsLink from '../components/DocsLink.svelte';
   import { untrack } from 'svelte';
-  import { api, apiErr } from '../lib/client';
+  import { api, apiErr, requestError } from '../lib/client';
   import { isReadOnlySession, type SessionLike } from '../lib/access';
   import { quotaToApply, shareChangeMessage } from '../lib/helpers';
   import { refreshNotices } from '../lib/notices.svelte';
@@ -390,14 +390,14 @@
   }
 
   async function closeEditor(): Promise<boolean> {
-    if (!(await confirmDiscard(['share-editor']))) return false;
+    if (savingShare || !(await confirmDiscard(['share-editor']))) return false;
     editorOpen = false;
     pickingFolder = false;
     return true;
   }
 
   async function openNewShare() {
-    if (isReadOnly || !(await confirmDiscard(['share-editor']))) return;
+    if (isReadOnly || savingShare || !(await confirmDiscard(['share-editor']))) return;
     editingExisting = false;
     editingBase = null;
     eId = '';
@@ -428,7 +428,7 @@
   }
 
   async function openEditShare(sh: Share) {
-    if (isReadOnly || !(await confirmDiscard(['share-editor']))) return;
+    if (isReadOnly || savingShare || !(await confirmDiscard(['share-editor']))) return;
     const snap = $state.snapshot(sh);
     editingExisting = true;
     editingBase = snap;
@@ -572,13 +572,27 @@
     previewText = `# Samba\n${res.data.smbText}\n# NFS\n${res.data.nfsText}`;
   }
 
+  let savingShare = $state(false);
   async function saveShare(e: SubmitEvent) {
     e.preventDefault();
-    if (isReadOnly) return;
+    if (isReadOnly || savingShare) return;
+    savingShare = true;
+    try {
+      await saveDraft();
+    } catch (error) {
+      err = apiErr(error);
+      toast.err(err);
+    } finally {
+      savingShare = false;
+    }
+  }
+
+  async function saveDraft() {
     err = '';
     msg = '';
     warnings = [];
     const body = currentDraftShare();
+    const quota = quotaToApply(eQuotaGb, editingExisting);
     if (editingBase && editingBase.path !== body.path && !(await confirmShareChange(editingBase, body.path))) return;
     const res = editingExisting
       ? await api.PUT('/api/v1/shares/{name}', { params: { path: { name: editingBase?.name || body.name } }, body })
@@ -590,12 +604,11 @@
       return;
     }
     warnings = res.data.warnings ?? [];
-    const quota = quotaToApply(eQuotaGb, editingExisting);
     if (quota !== null) {
       const qRes = await api.POST('/api/v1/shares/{name}/quota', {
         params: { path: { name: body.name } },
         body: { quotaGb: quota },
-      });
+      }).catch(requestError);
       if (qRes.error) {
         const label = quota === 0 ? 'clearing the quota' : `quota (${quota} GB)`;
         warnings = [...warnings, `Share saved, but ${label} failed: ${apiErr(qRes.error)}`];
@@ -1145,7 +1158,7 @@
 {/snippet}
 
 {#snippet shareEditor(inRow: boolean)}
-  <form class={['stack editor', { card: !inRow, panel: !inRow, inset: inRow }]} onsubmit={saveShare} aria-label={editingExisting ? `Edit ${eName}` : 'New share'}>
+  <form class={['stack editor', { card: !inRow, panel: !inRow, inset: inRow }]} onsubmit={saveShare} inert={savingShare} aria-label={editingExisting ? `Edit ${eName}` : 'New share'}>
     <div class="between">
       <h2>{editingExisting ? `Edit ${eName}` : 'New share'}</h2>
       <button class="btn sm" type="button" onclick={closeEditor}>Close</button>

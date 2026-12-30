@@ -305,3 +305,29 @@ test('a late history cannot offer another share’s versions for restore', async
   await first.finish();
   await expect(panel).toContainText('second-user');
 });
+
+test('saving a share once keeps its original size limit', async ({ page }) => {
+  await signIn(page);
+  await page.goto('/#/shares');
+  await pick(page, 'Actions for media', 'Edit');
+  const form = shareRow(page, 'media').locator('form.editor');
+  await form.locator('summary').filter({ hasText: 'Advanced' }).click();
+  const limit = form.getByPlaceholder('unchanged');
+  await limit.fill('15');
+  const saves = [];
+  await page.route('**/api/v1/shares/media', (route) => {
+    saves.push(route.request().method());
+    return route.abort();
+  });
+  const held = await holdResponse(page, '**/api/v1/shares/media', { share: { revision: 2 } });
+  await page.route('**/api/v1/shares/media/quota', (route) => route.fulfill({ json: {} }));
+  await form.getByText('Save changes').dblclick();
+  await held.started;
+  await limit.focus();
+  await page.keyboard.type('27');
+  const quota = page.waitForRequest('**/api/v1/shares/media/quota');
+  await held.finish();
+  expect((await quota).postDataJSON().quotaGb).toBe(15);
+  expect(saves).toHaveLength(0);
+  await expect(form).toHaveCount(0);
+});
