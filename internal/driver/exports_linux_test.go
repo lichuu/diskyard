@@ -1,10 +1,12 @@
 package driver
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"diskyard/internal/domain"
 )
@@ -15,6 +17,7 @@ const fakeExportfs = `#!/bin/sh
 echo run >>"$D/runs"
 [ -e "$D/complain" ] && cat "$D/complain" >&2
 [ -e "$D/fail" ] && exit 1
+[ -e "$D/hang" ] && { cat "$D"/etc/exports.d/*.exports >"$D/etab"; rm "$D/hang"; exec sleep 60; }
 cat "$D"/etc/exports.d/*.exports >"$D/etab.tmp"
 if cmp -s "$D/etab.tmp" "$D/etab"; then rm "$D/etab.tmp"; else mv "$D/etab.tmp" "$D/etab"; fi
 `
@@ -182,5 +185,45 @@ func TestRefusedExportsAreTriedAgain(t *testing.T) {
 	}
 	if text, _ := os.ReadFile(nfsLiveFile); !strings.Contains(string(text), "desk.example") {
 		t.Fatalf("the export is not live after the retry: %q", text)
+	}
+}
+
+// The old exports are served again when the caller leaves while exportfs takes over new ones.
+func TestExportsAreTakenBackWhenTheCallerLeaves(t *testing.T) {
+	dir := t.TempDir()
+	for _, d := range []string{"bin", "etc/exports.d", "srv/a"} {
+		if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "bin/exportfs"), []byte(strings.ReplaceAll(fakeExportfs, "$D", dir)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tools, etc, live := toolDirs, nfsEtcDir, nfsLiveFile
+	t.Cleanup(func() { toolDirs, nfsEtcDir, nfsLiveFile = tools, etc, live })
+	toolDirs, nfsEtcDir, nfsLiveFile = []string{filepath.Join(dir, "bin")}, filepath.Join(dir, "etc"), filepath.Join(dir, "etab")
+	sh := domain.Share{ID: "sh_a", Name: "a", Path: filepath.Join(dir, "srv/a"), NFS: domain.NFSConfig{Enabled: true, Clients: []domain.NFSClient{{Host: "desk.example", Squash: "root"}}}}
+	h := NewLinux()
+	if _, err := h.ApplyShares(t.Context(), exportsTestConfig(dir), []domain.Share{sh}); err != nil {
+		t.Fatal(err)
+	}
+	hang := filepath.Join(dir, "hang")
+	if err := os.WriteFile(hang, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx, leave := context.WithCancel(t.Context())
+	defer leave()
+	go func() {
+		for fileExists(hang) {
+			time.Sleep(time.Millisecond)
+		}
+		leave()
+	}()
+	sh.NFS.Clients[0].Host = "stranger.example"
+	if _, err := h.ApplyShares(ctx, exportsTestConfig(dir), []domain.Share{sh}); err == nil {
+		t.Fatal("an exportfs that was stopped was accepted")
+	}
+	if text, _ := os.ReadFile(nfsLiveFile); !strings.Contains(string(text), "desk.example") || strings.Contains(string(text), "stranger.example") {
+		t.Fatalf("live after the caller left: %q", text)
 	}
 }

@@ -462,7 +462,7 @@ func (h *LinuxHost) applyNFS(ctx context.Context, path, content string, active b
 	} else {
 		_ = os.Remove(path)
 	}
-	_, _, _, _ = runTool(ctx, "exportfs", []string{"-ra"}, "")
+	_, _, _, _ = runTool(context.WithoutCancel(ctx), "exportfs", []string{"-ra"}, "")
 	if err != nil {
 		return fmt.Errorf("exportfs failed: %w", err)
 	}
