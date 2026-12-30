@@ -4,6 +4,7 @@
   import { api, apiErr, requestError } from '../lib/client';
   import { isReadOnlySession, type SessionLike } from '../lib/access';
   import { quotaToApply, shareChangeMessage } from '../lib/helpers';
+  import { answerOrder } from '../lib/latest';
   import { refreshNotices } from '../lib/notices.svelte';
   import { setNoBackup } from '../lib/noBackup.svelte';
   import {
@@ -221,18 +222,22 @@
   let newDefAclName = $state('');
   let newDefAclPerm = $state('rwx');
 
-  let loadRequest = 0;
+  const loadOrder = answerOrder();
   async function loadAll(silent = false) {
-    const request = ++loadRequest;
-    if (!silent) err = '';
+    if (!silent) {
+      err = '';
+      loadOrder.forget();
+    }
+    const newest = loadOrder.ask();
+    const browsing = folderBrowsePath;
     const [sessRes, sRes, uRes, fRes, cRes] = await Promise.all([
       api.GET('/api/v1/session').catch(requestError),
       api.GET('/api/v1/shares').catch(requestError),
       api.GET('/api/v1/users').catch(requestError),
-      api.GET('/api/v1/folders', folderBrowsePath ? { params: { query: { path: folderBrowsePath } } } : {}).catch(requestError),
+      api.GET('/api/v1/folders', browsing ? { params: { query: { path: browsing } } } : {}).catch(requestError),
       api.GET('/api/v1/config').catch(requestError),
     ]);
-    if (request !== loadRequest) return;
+    if (!newest()) return;
     if (cRes.data) shareHost = cRes.data.shareHost ?? '';
     if (sessRes.data) {
       session = sessRes.data;
@@ -245,6 +250,8 @@
       err = apiErr(sRes.error);
     }
     if (uRes.data) users = uRes.data.users ?? [];
+    // Another folder may have been opened while this one was being read.
+    if (browsing !== folderBrowsePath) return;
     if (fRes.data) {
       folders = fRes.data.folders ?? [];
       folderRoots = fRes.data.roots ?? [];

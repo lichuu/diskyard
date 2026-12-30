@@ -2,6 +2,7 @@
   // One run's output, read when shown and again every few seconds while the
   // run is still going.
   import { api, apiErr, requestError } from '../lib/client';
+  import { answerOrder } from '../lib/latest';
   import type { components } from '../lib/api.gen';
 
   type JobRun = components['schemas']['JobRun'];
@@ -12,13 +13,20 @@
   let err = $state('');
   let loading = $state(false);
 
-  let logRequest = 0;
+  const order = answerOrder();
+  let shownRun = '';
   async function read(silent = false) {
-    const request = ++logRequest;
+    const newest = order.ask();
+    const id = run.id;
+    if (id !== shownRun) {
+      shownRun = id;
+      text = '';
+      err = '';
+    }
     if (!silent) loading = true;
-    const res = await api.GET('/api/v1/jobs/runs/{runId}/log', { params: { path: { runId: run.id } } }).catch(requestError);
-    if (request !== logRequest) return;
-    loading = false;
+    const res = await api.GET('/api/v1/jobs/runs/{runId}/log', { params: { path: { runId: id } } }).catch(requestError);
+    if (!silent) loading = false;
+    if (id !== run.id || !newest()) return;
     if (res.data) {
       err = '';
       text = res.data.log || (run.status === 'running' ? '' : '(no output)');

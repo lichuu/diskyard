@@ -3,6 +3,7 @@
   // there only while something runs; "recent" is the finished ones, folded
   // away at the bottom.
   import { api, apiErr, requestError } from '../lib/client';
+  import { answerOrder } from '../lib/latest';
   import { opStatusLabel, opStepLabel, progressLabel, progressPercent } from '../lib/storageOps';
   import { toast } from '../lib/ui.svelte';
   import StorageMenu from './StorageMenu.svelte';
@@ -26,7 +27,7 @@
   let detail = $state<Op | null>(null);
   let stopping = $state('');
   let logErr = $state('');
-  let logRequest = 0;
+  const order = answerOrder();
 
   function toggle(op: Op) {
     logErr = '';
@@ -41,9 +42,10 @@
 
   async function refreshDetail() {
     if (!openId) return;
-    const request = ++logRequest;
-    const res = await api.GET('/api/v1/storage/operations/{id}', { params: { path: { id: openId } } }).catch(requestError);
-    if (request !== logRequest || !openId) return;
+    const newest = order.ask();
+    const id = openId;
+    const res = await api.GET('/api/v1/storage/operations/{id}', { params: { path: { id } } }).catch(requestError);
+    if (id !== openId || !newest()) return;
     logErr = res.error ? apiErr(res.error) : '';
     if (res.data && res.data.id === openId) detail = res.data;
   }

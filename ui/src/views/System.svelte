@@ -1,5 +1,6 @@
 <script lang="ts">
   import DocsLink from '../components/DocsLink.svelte';
+  import { answerOrder } from '../lib/latest';
   import { untrack } from 'svelte';
   import { api, apiErr, requestError } from '../lib/client';
   import {
@@ -252,17 +253,21 @@
     configDirty = false;
   }
 
-  let loadRequest = 0;
+  const loadOrder = answerOrder();
   async function load(silent = false) {
-    const request = ++loadRequest;
-    if (!silent) err = '';
+    if (!silent) {
+      err = '';
+      loadOrder.forget();
+    }
+    const newest = loadOrder.ask();
     const [cRes, alRes, kRes, aRes] = await Promise.all([
       api.GET('/api/v1/config').catch(requestError),
       api.GET('/api/v1/alerts').catch(requestError),
       admin ? api.GET('/api/v1/keys').catch(requestError) : null,
       api.GET('/api/v1/audit', { params: { query: { limit: 100 } } }).catch(requestError),
     ]);
-    if (request !== loadRequest) return;
+    if (!silent) accessRefreshSignal += 1;
+    if (!newest()) return;
     if (cRes.data && !configDirty) {
       hydrateConfig(cRes.data);
     } else if (cRes.error && !silent) {
@@ -275,7 +280,6 @@
     }
     if (kRes?.data) keys = kRes.data.keys ?? [];
     if (aRes.data) audit = aRes.data.entries ?? [];
-    if (!silent) accessRefreshSignal += 1;
   }
 
   async function saveConfig(e: SubmitEvent) {

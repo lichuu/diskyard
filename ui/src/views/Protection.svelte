@@ -4,6 +4,7 @@
   import { tick, untrack } from 'svelte';
   import { isReadOnlySession, type SessionLike } from '../lib/access';
   import { api, apiErr, requestError, fmtBytes } from '../lib/client';
+  import { answerOrder } from '../lib/latest';
   import {
     buildJobSpec,
     extractResticRepos,
@@ -448,12 +449,12 @@
 
   // The report behind the Shares list. The bell says the same, so when a
   // group changes the bell reads it again too.
-  let readinessSeq = 0;
+  const readinessOrder = answerOrder();
   let lastGroups = '';
   async function loadReadiness() {
-    const seq = ++readinessSeq;
+    const newest = readinessOrder.ask();
     const res = await getRecoveryReadiness();
-    if (seq !== readinessSeq) return;
+    if (!newest()) return;
     readinessFailed = !res.data;
     readiness = res.data ? (res.data.shares ?? []) : null;
     if (!groups) return;
@@ -462,10 +463,14 @@
     lastGroups = sig;
   }
 
-  let loadRequest = 0;
+  const loadOrder = answerOrder();
   async function load(silent = false) {
-    const request = ++loadRequest;
-    if (!silent) err = '';
+    if (!silent) {
+      err = '';
+      loadOrder.forget();
+      readinessOrder.forget();
+    }
+    const newest = loadOrder.ask();
     const report = loadReadiness();
     const [jRes, sRes, cRes, stRes, sessRes, fRes, pRes] = await Promise.all([
       api.GET('/api/v1/jobs').catch(requestError),
@@ -476,7 +481,7 @@
       api.GET('/api/v1/storage/folders').catch(requestError),
       Object.keys(providerFields).length > 0 ? Promise.resolve(null) : api.GET('/api/v1/cloud/providers').catch(requestError),
     ]);
-    if (request !== loadRequest) return;
+    if (!newest()) return;
     if (pRes?.data) providerFields = pRes.data.providers ?? {};
     if (fRes.data) folderRules = fRes.data.rules ?? [];
 

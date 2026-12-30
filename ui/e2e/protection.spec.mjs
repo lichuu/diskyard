@@ -217,3 +217,19 @@ test('an old log cannot replace the output just refreshed', async ({ page }) => 
   await old.finish();
   await expect(log).toHaveText('new log');
 });
+
+test('a log that answers slower than it is read again still appears', async ({ page }) => {
+  await signIn(page);
+  const runs = [{ id: 'test-run', status: 'running', startedAt: new Date().toISOString(), trigger: 'manual' }];
+  await page.route('**/jobs/job-backup-docs/runs*', (route) => route.fulfill({ json: { runs } }));
+  await page.route('**/jobs/runs/test-run/log', async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 4000));
+    await route.fulfill({ json: { log: 'copying files' } });
+  });
+  await page.goto('/#/protection');
+  const card = page.locator('[data-job="job-backup-docs"]');
+  await card.locator('summary', { hasText: 'More' }).click();
+  await card.getByRole('button', { name: 'History', exact: true }).click();
+  await card.getByText('Show log').click();
+  await expect(card.locator('.run-log pre')).toHaveText('copying files', { timeout: 9000 });
+});

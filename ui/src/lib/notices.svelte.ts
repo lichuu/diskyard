@@ -3,6 +3,7 @@
 // put away. Dismissals live on the server per user, so they follow the owner
 // from browser to browser.
 import { api } from './client';
+import { answerOrder } from './latest';
 import { thingsToLookAt, type LookItem } from './overview';
 import { getRecoveryReadiness } from './recovery';
 import {
@@ -27,7 +28,7 @@ export const notices = $state<{
 
 let loadedAt = 0;
 let saveSeq = 0;
-let refreshSeq = 0;
+const refreshOrder = answerOrder();
 
 export function setNotices(items: LookItem[]): void {
   notices.items = items;
@@ -73,7 +74,7 @@ export function resetNotices(): void {
   notices.host = '';
   loadedAt = 0;
   saveSeq += 1;
-  refreshSeq += 1;
+  refreshOrder.forget();
 }
 
 /** Reads the server's state, at most every half minute unless forced. */
@@ -81,7 +82,7 @@ export async function refreshNotices(force = false): Promise<void> {
   const now = Date.now();
   if (!force && now >= loadedAt && now - loadedAt < 30_000) return;
   loadedAt = now;
-  const request = ++refreshSeq;
+  const newest = refreshOrder.ask();
   const seq = saveSeq;
   const res = await Promise.all([
     api.GET('/api/v1/status'),
@@ -90,7 +91,7 @@ export async function refreshNotices(force = false): Promise<void> {
     api.GET('/api/v1/me/dismissed-notices'),
   ]).catch(() => null);
   const st = res?.[0].data;
-  if (request !== refreshSeq || !res || !st) return;
+  if (!res || !st || !newest()) return;
   notices.host = st.host.hostname;
   setNotices(
     thingsToLookAt({

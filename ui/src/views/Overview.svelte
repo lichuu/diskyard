@@ -6,6 +6,7 @@
   import { api, apiErr, requestError } from '../lib/client';
   import { driftConfirmOptions, driftExplanation, formatApplySharesOutcome } from '../lib/drift';
   import { fmtBytes, svgPoints, latestMetricVal } from '../lib/helpers';
+  import { answerOrder } from '../lib/latest';
   import { headline, poolFill, protectionGroups, shareToneLabel, spaceRows, thingsToLookAt } from '../lib/overview';
   import {
     MIN_CHART, defaultUsageRange, firstReading, usagePoints, usageRange, usageRanges, usageWords,
@@ -50,7 +51,11 @@
   } catch {
     // No storage: the range is picked for them.
   }
-  let latestLoad = 0;
+  const statusOrder = answerOrder();
+  const metricsOrder = answerOrder();
+  const clientsOrder = answerOrder();
+  const readinessOrder = answerOrder();
+  const poolOrder = answerOrder();
   let range = $state<MetricRange>('1h');
   let error = $state('');
   let applyBusy = $state(false);
@@ -165,13 +170,12 @@
   }
 
   // The storage report is the slow one: on live ticks, at most once a minute.
-  let poolRequest = 0;
   async function loadPools(silent: boolean) {
     if (silent && Date.now() - poolsAt < 60_000) return;
     poolsAt = Date.now();
-    const request = ++poolRequest;
+    const newest = poolOrder.ask();
     const res = await api.GET('/api/v1/storage').catch(() => null);
-    if (request === poolRequest && res?.data) {
+    if (res?.data && newest()) {
       pools = res.data.pools ?? [];
       const at = Date.parse(res.data.checkedAt ?? '');
       storageAt = Number.isFinite(at) ? at / 1000 : Date.now() / 1000;
@@ -203,36 +207,43 @@
 
   // Each part fills in when its own answer arrives; none waits for another.
   export async function load(silent = false) {
-    if (!silent) error = '';
-    const request = ++latestLoad;
-    const current = () => request === latestLoad;
+    // Asked for by hand or after a change: what was asked before is out of date.
+    if (!silent) {
+      error = '';
+      for (const o of [statusOrder, metricsOrder, clientsOrder, readinessOrder, poolOrder]) o.forget();
+    }
+    const newestStatus = statusOrder.ask();
+    const newestMetrics = metricsOrder.ask();
+    const newestClients = clientsOrder.ask();
+    const newestReadiness = readinessOrder.ask();
+    const askedRange = range;
     void loadPools(silent);
     void loadUsage();
     void api
       .GET('/api/v1/metrics/history', { params: { query: activityQuery(range) } })
       .then((r) => {
-        if (current() && r.data) metrics = r.data;
+        if (r.data && askedRange === range && newestMetrics()) metrics = r.data;
       })
       .catch(() => {});
     void api
       .GET('/api/v1/clients')
       .then((r) => {
-        if (current() && r.data) clients = r.data.clients ?? [];
+        if (r.data && newestClients()) clients = r.data.clients ?? [];
       })
       .catch(() => {});
     void getRecoveryReadiness()
       .then((r) => {
-        if (!current()) return;
+        if (!newestReadiness()) return;
         readiness = r.data ?? null;
         readinessChecked = true;
       })
       .catch(() => {
-        if (!current()) return;
+        if (!newestReadiness()) return;
         readiness = null;
         readinessChecked = true;
       });
     const st = await api.GET('/api/v1/status').catch(() => null);
-    if (!current()) return;
+    if (!newestStatus()) return;
     if (!st) {
       if (!data) error = 'Could not load the overview. Try refreshing.';
       return;
