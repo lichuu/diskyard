@@ -38,16 +38,14 @@ func mountUnitStep(step domain.StorageStep, verb string) string {
 }
 
 // beforeStep notes, before a mount is stopped, whether the NFS server runs.
-func (n *stoppedNFS) beforeStep(ctx context.Context, id string, step domain.StorageStep) {
+func (n *stoppedNFS) beforeStep(ctx context.Context, id string, step domain.StorageStep) bool {
 	unit := mountUnitStep(step, "stop")
 	if unit == "" {
-		return
+		return false
 	}
-	n.mu.Lock()
-	known := n.ops[id] != nil
-	n.mu.Unlock()
+	known := n.pending(id)
 	if !known && !nfsServerRuns(ctx) {
-		return
+		return false
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -58,6 +56,24 @@ func (n *stoppedNFS) beforeStep(ctx context.Context, id string, step domain.Stor
 		n.ops[id] = map[string]bool{}
 	}
 	n.ops[id][unit] = true
+	return true
+}
+
+// resume takes up a plan again that an earlier run of diskyardd began: its
+// end starts the NFS server.
+func (n *stoppedNFS) resume(id string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.ops == nil {
+		n.ops = map[string]map[string]bool{}
+	}
+	n.ops[id] = map[string]bool{}
+}
+
+func (n *stoppedNFS) pending(id string) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.ops[id] != nil
 }
 
 // afterStep starts the NFS server again once every mount the plan stopped is
@@ -87,6 +103,10 @@ func (n *stoppedNFS) settle(id string, log io.Writer) string {
 	if !stopped {
 		return ""
 	}
+	return restoreNFS(log)
+}
+
+func restoreNFS(log io.Writer) string {
 	if err := startNFSAgain(log); err != nil {
 		return "the NFS server stopped with the mount and could not be started again: " + err.Error()
 	}

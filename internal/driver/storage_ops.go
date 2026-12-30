@@ -44,9 +44,8 @@ type opHooks struct {
 	run func(ctx context.Context, op opRef, step domain.StorageStep, log io.Writer) error
 	// stop undoes what a cancelled step set going (step.Cancel).
 	stop func(op opRef, step domain.StorageStep, log io.Writer)
-	// settle runs after the last step, and after the steps that undo a
-	// failed plan. It returns what the result has to add, usually nothing.
-	settle func(op opRef, log io.Writer) string
+	// nfs remembers when a mount stop can take the NFS server down.
+	nfs *stoppedNFS
 	// progress reads how far a running step has got; log is its output so far.
 	progress func(ctx context.Context, op opRef, step domain.StorageStep, log string) *domain.Progress
 	// resumable reports whether a step that was running when diskyardd
@@ -243,8 +242,8 @@ func (s *storageOperations) launch(o *opState, from int) {
 		if err != nil && len(o.plan.Undo) > 0 {
 			note = s.undoPlan(o)
 		}
-		if s.hooks.settle != nil {
-			if more := s.hooks.settle(o.ref(), &o.log); more != "" {
+		if s.hooks.nfs != nil {
+			if more := s.hooks.nfs.settle(o.op.ID, &o.log); more != "" {
 				if note != "" {
 					note += "; "
 				}
@@ -297,7 +296,7 @@ func (s *storageOperations) undoPlan(o *opState) string {
 	_, _ = fmt.Fprintf(&o.log, "\n→ Taking back what the plan did\n")
 	var undone []string
 	for _, step := range steps {
-		if err := s.hooks.run(ctx, id, step, &o.log); err != nil {
+		if err := s.runStep(ctx, id, step, &o.log); err != nil {
 			_, _ = fmt.Fprintf(&o.log, "  could not take back %s: %v\n", step.Description, err)
 			undone = append(undone, step.Description+": "+err.Error())
 			continue
@@ -310,6 +309,21 @@ func (s *storageOperations) undoPlan(o *opState) string {
 	return "undo incomplete: " + strings.Join(undone, "; ")
 }
 
+func (s *storageOperations) runStep(ctx context.Context, op opRef, step domain.StorageStep, log io.Writer) error {
+	n := s.hooks.nfs
+	if n != nil && n.beforeStep(ctx, op.ID, step) {
+		// Record the need to bring NFS back before systemd stops the mount.
+		if err := s.save(); err != nil {
+			return fmt.Errorf("cannot record that the NFS server was running: %w", err)
+		}
+	}
+	err := s.hooks.run(ctx, op, step, log)
+	if err == nil && n != nil {
+		n.afterStep(op.ID, step, log)
+	}
+	return err
+}
+
 func (s *storageOperations) runSteps(ctx context.Context, o *opState, from int) error {
 	res := &resultWriter{w: &o.log}
 	for i := from; i < len(o.op.Steps); i++ {
@@ -320,7 +334,7 @@ func (s *storageOperations) runSteps(ctx context.Context, o *opState, from int) 
 		s.mu.Unlock()
 		s.save()
 		stopWatch := s.watch(ctx, o, step)
-		err := s.hooks.run(ctx, id, step, res)
+		err := s.runStep(ctx, id, step, res)
 		stopWatch()
 		if r := res.last(); r != "" {
 			s.mu.Lock()
@@ -523,12 +537,13 @@ func (s *storageOperations) dropBusy(id string) bool {
 
 type savedOp struct {
 	domain.StorageOperation
-	Req domain.StorageOpRequest `json:"req"`
+	Req        domain.StorageOpRequest `json:"req"`
+	RestartNFS bool                    `json:"restartNFS,omitempty"`
 }
 
-func (s *storageOperations) save() {
+func (s *storageOperations) save() error {
 	if s.file == "" {
-		return
+		return nil
 	}
 	s.saveMu.Lock()
 	defer s.saveMu.Unlock()
@@ -548,13 +563,15 @@ func (s *storageOperations) save() {
 	for _, o := range s.ops {
 		op := o.op
 		op.Log = o.log.String()
-		recs = append(recs, savedOp{StorageOperation: op, Req: o.req})
+		pending := s.hooks.nfs != nil && s.hooks.nfs.pending(op.ID)
+		recs = append(recs, savedOp{StorageOperation: op, Req: o.req, RestartNFS: pending})
 	}
 	s.mu.Unlock()
 	raw, err := json.Marshal(recs)
-	if err == nil {
-		_ = writeAtomic(s.file, raw, 0o600)
+	if err != nil {
+		return err
 	}
+	return writeAtomic(s.file, raw, 0o600)
 }
 
 // load reads the record left by the last run of diskyardd. An operation that
@@ -580,7 +597,12 @@ func (s *storageOperations) load() {
 		o.op.Log = ""
 		if o.op.Status == "running" {
 			i := o.op.StepIndex - 1
+			nfs := r.RestartNFS && s.hooks.nfs != nil
 			if i >= 0 && i < len(o.op.Steps) && s.hooks.resumable != nil && s.hooks.resumable(o.op.Steps[i]) {
+				if nfs {
+					// Starting it now would mount what the plan still needs unmounted.
+					s.hooks.nfs.resume(o.op.ID)
+				}
 				_, _ = fmt.Fprintf(&o.log, "[%s] diskyardd restarted; watching %q again\n", s.stamp(), o.op.Step)
 				resume = append(resume, o)
 			} else {
@@ -588,6 +610,11 @@ func (s *storageOperations) load() {
 				o.op.FinishedAt = s.stamp()
 				o.op.Progress = nil
 				o.op.Result = fmt.Sprintf("diskyardd stopped during step %d (%s). Check the pool, then plan the operation again if it is still needed.", o.op.StepIndex, o.op.Step)
+				if nfs {
+					if note := restoreNFS(&o.log); note != "" {
+						o.op.Result += "; " + note
+					}
+				}
 				_, _ = fmt.Fprintf(&o.log, "[%s] interrupted: %s\n", o.op.FinishedAt, o.op.Result)
 				close(o.done)
 			}

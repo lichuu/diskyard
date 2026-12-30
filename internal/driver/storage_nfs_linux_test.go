@@ -2,6 +2,8 @@ package driver
 
 import (
 	"context"
+	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -87,5 +89,107 @@ func TestNFSServerIsBackAfterAPlanStoppedItsMount(t *testing.T) {
 				t.Errorf("%d operations still remembered", n)
 			}
 		})
+	}
+}
+
+func TestNFSAfterInterruptedMountStop(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		running, broken bool
+	}{
+		{"running", true, false},
+		{"off", false, false},
+		{"start failed", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Keep exactly the operation record on disk when the mount stops.
+			script := strings.Replace(fakeNFSSystemctl, "rm -f", "cp @DIR@/ops @DIR@/cut; rm -f", 1)
+			dir := fakeTools(t, map[string]string{"systemctl": script})
+			nfs := filepath.Join(dir, "nfs")
+			if tc.running {
+				mustOK(t, os.WriteFile(nfs, nil, 0o600))
+			}
+			h := NewLinux()
+			h.opsFile = filepath.Join(dir, "ops")
+			plan := domain.StoragePlan{Steps: []domain.StorageStep{
+				{Program: "systemctl", Args: []string{"stop", "data.mount"}},
+				{Program: "systemctl", Args: []string{"start", "data.mount"}},
+			}}
+			op, err := startOp(t, h.operations(), domain.StorageOpRequest{}, plan)
+			mustOK(t, err)
+			_, err = h.operations().wait(context.Background(), op.ID)
+			mustOK(t, err)
+			if tc.running {
+				mustOK(t, os.Remove(nfs))
+			}
+			if tc.broken {
+				mustOK(t, os.WriteFile(filepath.Join(dir, "broken"), nil, 0o600))
+			}
+			next := NewLinux()
+			next.opsFile = filepath.Join(dir, "cut")
+			got, err := next.operations().get(op.ID)
+			mustOK(t, err)
+			if got.Status != "interrupted" || strings.Contains(got.Result, "Dependency failed") != tc.broken {
+				t.Errorf("after restart: %+v", got)
+			}
+			if _, err := os.Stat(nfs); (err == nil) != (tc.running && !tc.broken) {
+				t.Errorf("NFS after restart: %v", err)
+			}
+		})
+	}
+}
+
+func TestMountStopNeedsARecordWhenNFSRuns(t *testing.T) {
+	dir := fakeTools(t, map[string]string{"systemctl": fakeNFSSystemctl})
+	mustOK(t, os.WriteFile(filepath.Join(dir, "nfs"), nil, 0o600))
+	h := NewLinux()
+	h.opsFile = dir // cannot replace a directory with the record
+	op, err := startOp(t, h.operations(), domain.StorageOpRequest{}, domain.StoragePlan{Steps: []domain.StorageStep{
+		{Program: "systemctl", Args: []string{"stop", "data.mount"}},
+	}})
+	mustOK(t, err)
+	got, err := h.operations().wait(context.Background(), op.ID)
+	mustOK(t, err)
+	if got.Status != "failed" || !strings.Contains(got.Result, "cannot record") || strings.Contains(strings.Join(readLines(t, filepath.Join(dir, "runs")), ","), "stop data.mount") {
+		t.Fatalf("mount stop without a record: %+v", got)
+	}
+}
+
+// A plan whose step went on by itself while diskyardd was away is taken up
+// again: its mount is still stopped, and the NFS server waits for it.
+func TestNFSWaitsForAPlanThatGoesOn(t *testing.T) {
+	dir := fakeTools(t, map[string]string{"systemctl": fakeNFSSystemctl})
+	steps := []domain.StorageStep{
+		{Program: "systemctl", Args: []string{"stop", "data.mount"}},
+		{Op: "await"},
+		{Program: "systemctl", Args: []string{"daemon-reload"}},
+	}
+	raw, err := json.Marshal([]savedOp{{RestartNFS: true, StorageOperation: domain.StorageOperation{
+		ID: "a", Status: "running", StepIndex: 2, StepCount: 3, Steps: steps}}})
+	mustOK(t, err)
+	file := filepath.Join(dir, "ops")
+	mustOK(t, os.WriteFile(file, raw, 0o600))
+	ops := newStorageOperations(opHooks{
+		run: func(ctx context.Context, _ opRef, step domain.StorageStep, log io.Writer) error {
+			if step.Op != "await" {
+				return runStorageStep(ctx, step, log)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "nfs")); err == nil {
+				t.Error("the NFS server runs while the plan needs the mount stopped")
+			}
+			var saved []savedOp
+			raw, err := os.ReadFile(file)
+			if err != nil || json.Unmarshal(raw, &saved) != nil || len(saved) != 1 || !saved[0].RestartNFS {
+				t.Errorf("another restart would forget the NFS server: %v %s", err, raw)
+			}
+			return nil
+		},
+		resumable: func(step domain.StorageStep) bool { return step.Op == "await" },
+		nfs:       &stoppedNFS{},
+	}, file, 0)
+	op, err := ops.wait(context.Background(), "a")
+	mustOK(t, err)
+	if _, err := os.Stat(filepath.Join(dir, "nfs")); err != nil || op.Status != "ok" {
+		t.Errorf("after the plan: %v %+v", err, op)
 	}
 }

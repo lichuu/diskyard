@@ -54,11 +54,7 @@ func (h *LinuxHost) operations() *storageOperations {
 					}
 					defer done()
 				}
-				h.nfsStopped.beforeStep(ctx, op.ID, step)
 				err := runStorageStep(ctx, step, log)
-				if err == nil {
-					h.nfsStopped.afterStep(op.ID, step, log)
-				}
 				if err == nil && step.Program == "snapraid" && len(step.Args) > 0 && step.Args[0] == "sync" {
 					h.releaseCoveredMoves(ctx, "", log)
 				}
@@ -70,9 +66,7 @@ func (h *LinuxHost) operations() *storageOperations {
 				_, stderr, code, err := runTool(stopCtx, step.Cancel[0], step.Cancel[1:], "")
 				_, _ = fmt.Fprintf(log, "Stopped: $ %s (exit %d) %s\n", strings.Join(step.Cancel, " "), code, toolFailure(stderr, code, err))
 			},
-			settle: func(op opRef, log io.Writer) string {
-				return h.nfsStopped.settle(op.ID, log)
-			},
+			nfs:       &h.nfsStopped,
 			progress:  linuxStepProgress,
 			resumable: func(step domain.StorageStep) bool { return step.Op == "await" },
 			finished: func(op domain.StorageOperation, _ opRef, _ error) {
