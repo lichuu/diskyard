@@ -79,7 +79,8 @@ func b2Call(ctx context.Context, method, u string, body any, auth func(*http.Req
 			Message string `json:"message"`
 		}
 		_ = json.Unmarshal(data, &e)
-		return &b2Error{status: resp.StatusCode, code: e.Code, message: strings.TrimSpace(e.Message)}
+		mask := &toolSession{secrets: []string{strings.TrimPrefix(req.Header.Get("Authorization"), "Basic ")}}
+		return &b2Error{status: resp.StatusCode, code: mask.mask(e.Code), message: mask.mask(strings.TrimSpace(e.Message))}
 	}
 	return json.Unmarshal(data, out)
 }

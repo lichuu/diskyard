@@ -36,7 +36,7 @@ func measure(t *testing.T, repo string, creds domain.RepoCredentials) (domain.Re
 	t.Helper()
 	size, err := NewLinux().MeasureRepository(context.Background(), repo, creds, "")
 	if err != nil {
-		for _, secret := range []string{sizeKeyID, sizeSecret, "repo-pass"} {
+		for _, secret := range []string{sizeKeyID, sizeSecret, "repo-pass", "temporary-token"} {
 			if strings.Contains(err.Error(), secret) {
 				t.Fatalf("the error shows a credential: %v", err)
 			}
@@ -152,7 +152,7 @@ func TestS3FailuresAreErrorsWithoutCredentials(t *testing.T) {
 	}{
 		"bad signature": {func(w http.ResponseWriter) {
 			w.WriteHeader(http.StatusForbidden)
-			_, _ = fmt.Fprintf(w, "<Error><Code>SignatureDoesNotMatch</Code><Message>%s signed\nwith %s</Message></Error>", sizeKeyID, sizeSecret)
+			_, _ = fmt.Fprintf(w, "<Error><Code>SignatureDoesNotMatch</Code><Message>%s signed\nwith %s and repo-pass</Message></Error>", sizeKeyID, sizeSecret)
 		}, "SignatureDoesNotMatch"},
 		"redirect": {func(w http.ResponseWriter) {
 			w.Header().Set("Location", other.URL+"/bucket?versions=")
@@ -238,8 +238,8 @@ func TestB2VersionsAreAddedUp(t *testing.T) {
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "b2_authorize_account"):
-			_, _ = fmt.Fprintf(w, `{"accountId":"acc","apiUrl":%q,"authorizationToken":"tok","allowed":{"bucketId":"b1","bucketName":"nas-backups"}}`, api)
-		case strings.HasSuffix(r.URL.Path, "b2_list_file_versions") && r.Header.Get("Authorization") == "tok":
+			_, _ = fmt.Fprintf(w, `{"accountId":"acc","apiUrl":%q,"authorizationToken":"temporary-token","allowed":{"bucketId":"b1","bucketName":"nas-backups"}}`, api)
+		case strings.HasSuffix(r.URL.Path, "b2_list_file_versions") && r.Header.Get("Authorization") == "temporary-token":
 			if busy {
 				busy = false
 				w.WriteHeader(http.StatusServiceUnavailable)
@@ -251,7 +251,7 @@ func TestB2VersionsAreAddedUp(t *testing.T) {
 			switch {
 			case req["prefix"] == "denied/":
 				w.WriteHeader(http.StatusUnauthorized)
-				_, _ = fmt.Fprintf(w, `{"code":"unauthorized","message":"key %s"}`, sizeSecret)
+				_, _ = fmt.Fprintf(w, `{"code":"unauthorized","message":"key %s temporary-token repo-pass"}`, sizeSecret)
 			case req["prefix"] == "null/":
 				_, _ = io.WriteString(w, "{}")
 			case req["startFileName"] == nil:

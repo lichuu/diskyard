@@ -425,7 +425,8 @@ func (s gcsStore) signIn(ctx context.Context) (string, error) {
 	}
 	_ = json.Unmarshal(data, &out)
 	if status != http.StatusOK || out.Token == "" {
-		return "", fmt.Errorf("Google refused the service account key: %d %s", status, out.Error)
+		mask := &toolSession{secrets: []string{form.Get("assertion")}}
+		return "", fmt.Errorf("Google refused the service account key: %d %s", status, mask.mask(out.Error))
 	}
 	return out.Token, nil
 }
@@ -466,7 +467,8 @@ func (s gcsStore) locks(root string) lockLister {
 			}
 			err = json.Unmarshal(data, &out)
 			if status != http.StatusOK {
-				return fail(fmt.Errorf("%d %s", status, cmp.Or(out.Error.Message, http.StatusText(status))))
+				mask := &toolSession{secrets: []string{token}}
+				return fail(fmt.Errorf("%d %s", status, mask.mask(cmp.Or(out.Error.Message, http.StatusText(status)))))
 			}
 			if err != nil {
 				return fail(err)

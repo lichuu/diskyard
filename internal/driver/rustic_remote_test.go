@@ -363,11 +363,14 @@ func TestGCSLocks(t *testing.T) {
 		{200, 200, `{}`, "", true},
 		{200, 200, `null`, "", true},
 		{200, 200, `{"kind":"storage#objects","items":[{}]}`, "", true},
-		{403, 200, `{"error":{"message":"no access"}}`, "", true},
+		{403, 200, `{"error":{"message":"no access for given"}}`, "", true},
 		{200, 400, `{"kind":"storage#objects"}`, "", true},
 	} {
 		status, tokenStatus, body = c.status, c.token, c.body
 		locks, err := a.locks(context.Background())
+		if err != nil && strings.Contains(err.Error(), "given") {
+			t.Errorf("access token in %v", err)
+		}
 		if (err != nil) != c.fails || lockNames(locks) != c.want {
 			t.Errorf("%d/%d %s: %v, %v", c.status, c.token, c.body, locks, err)
 		}
