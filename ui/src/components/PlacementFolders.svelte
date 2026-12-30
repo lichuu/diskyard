@@ -1,6 +1,6 @@
 <script lang="ts">
   import { followOperation } from '../lib/storageOps';
-  import { api, apiErr, fmtBytes } from '../lib/client';
+  import { api, apiErr, requestError, fmtBytes } from '../lib/client';
   import { confirmAction, toast } from '../lib/ui.svelte';
   import { clearDirty, confirmDiscard, trackDirty } from '../lib/dirty.svelte';
   import FolderPicker from './FolderPicker.svelte';
@@ -67,7 +67,7 @@
   let previewKey = $state(0);
 
   async function load() {
-    const res = await api.GET('/api/v1/storage/folders');
+    const res = await api.GET('/api/v1/storage/folders').catch(requestError);
     if (res.error) {
       err = apiErr(res.error);
       return;
@@ -78,7 +78,7 @@
     statuses = watchStatuses(res.data?.watch);
   }
   async function loadRoots() {
-    const res = await api.GET('/api/v1/folders');
+    const res = await api.GET('/api/v1/folders').catch(requestError);
     if (!res.error) roots = res.data?.roots ?? [];
   }
   $effect(() => {
@@ -131,14 +131,14 @@
         const res = await api.PUT('/api/v1/storage/folders/{id}', {
           params: { path: { id: editing.id } },
           body: { ...(body as object), revision: editing.revision } as SaveBody,
-        });
+        }).catch(requestError);
         if (res.error) {
           err = apiErr(res.error);
           return;
         }
         toast.ok(`Folder rule for ${editing.rule.clientPath} updated.`);
       } else {
-        const res = await api.POST('/api/v1/storage/folders', { body: body as SaveBody });
+        const res = await api.POST('/api/v1/storage/folders', { body: body as SaveBody }).catch(requestError);
         if (res.error) {
           err = apiErr(res.error);
           return;
@@ -167,7 +167,7 @@
     try {
       const res = await api.DELETE('/api/v1/storage/folders/{id}', {
         params: { path: { id: rec.id }, query: { revision: rec.revision } },
-      });
+      }).catch(requestError);
       if (res.error) err = apiErr(res.error);
       else toast.ok('Folder rule deleted.');
       await load();
@@ -198,7 +198,7 @@
     busyAction = action;
     err = '';
     try {
-      const res = await api.POST('/api/v1/storage/plan', { body });
+      const res = await api.POST('/api/v1/storage/plan', { body }).catch(requestError);
       if (res.error) {
         const msg = apiErr(res.error);
         // A 409 means the rule changed since the row was read: reload so
@@ -223,7 +223,7 @@
     try {
       const res = await api.POST('/api/v1/storage/execute', {
         body: { planId: flowPlan.planId, confirmPhrase },
-      });
+      }).catch(requestError);
       if (res.error) {
         flowPlanErr = apiErr(res.error);
         if (isStale(res)) await load();
@@ -242,7 +242,7 @@
     if (!flowOp) return;
     const res = await api.GET('/api/v1/storage/operations/{id}', {
       params: { path: { id: flowOp.id } },
-    });
+    }).catch(requestError);
     if (res.data && flowOp && res.data.id === flowOp.id) {
       const wasRunning = flowOp.status === 'running';
       flowOp = res.data;
@@ -267,7 +267,7 @@
     try {
       const res = await api.POST('/api/v1/storage/operations/{id}/stop', {
         params: { path: { id: flowOp.id } },
-      });
+      }).catch(requestError);
       if (res.error) toast.err(apiErr(res.error));
       else {
         flowOp = res.data;
@@ -311,7 +311,7 @@
     sharesErr = '';
     sharesLoading = true;
     try {
-      const res = await api.GET('/api/v1/shares');
+      const res = await api.GET('/api/v1/shares').catch(requestError);
       if (res.error) sharesErr = apiErr(res.error);
       else shares = res.data?.shares ?? [];
     } catch (e) {
@@ -370,10 +370,10 @@
       const res = pause
         ? await api.POST('/api/v1/storage/folders/{id}/pause', {
             params: { path: { id: rec.id }, query: { revision: rec.revision } },
-          })
+          }).catch(requestError)
         : await api.POST('/api/v1/storage/folders/{id}/resume', {
             params: { path: { id: rec.id }, query: { revision: rec.revision } },
-          });
+          }).catch(requestError);
       if (res.error) {
         const msg = apiErr(res.error);
         if (isStale(res)) await load();

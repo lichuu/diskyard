@@ -1,7 +1,7 @@
 <script lang="ts">
   import DocsLink from '../components/DocsLink.svelte';
   import { tick, untrack } from 'svelte';
-  import { api, apiErr, fmtBytes } from '../lib/client';
+  import { api, apiErr, requestError, fmtBytes } from '../lib/client';
   import { isReadOnlySession, type SessionLike } from '../lib/access';
   import { sortReplacementCandidates } from '../lib/helpers';
   import { fmtLastScrub, fmtPowerOn, unacknowledgedErrors } from '../lib/disks';
@@ -539,10 +539,10 @@
     if (!silent) err = '';
     try {
       const [stRes, , rmRes, sessRes] = await Promise.all([
-        api.GET('/api/v1/storage'),
+        api.GET('/api/v1/storage').catch(requestError),
         loadOperations(),
-        api.GET('/api/v1/remotes'),
-        session ? Promise.resolve({ data: session, error: undefined }) : api.GET('/api/v1/session'),
+        api.GET('/api/v1/remotes').catch(requestError),
+        session ? Promise.resolve({ data: session, error: undefined }) : api.GET('/api/v1/session').catch(requestError),
       ]);
       if (sessRes.data) session = sessRes.data;
       if (stRes.error) {
@@ -569,7 +569,7 @@
     try {
       const res = await api.POST('/api/v1/storage/disk-errors/acknowledge', {
         body: { serial: d.serial, uncorrectableErrors: d.uncorrectableErrors },
-      });
+      }).catch(requestError);
       if (res.error) toast.err(apiErr(res.error));
       await load(true);
     } finally {
@@ -578,12 +578,12 @@
   }
 
   async function loadOperations() {
-    const res = await api.GET('/api/v1/storage/operations');
+    const res = await api.GET('/api/v1/storage/operations').catch(requestError);
     if (!res.data) return;
     const before = new Map([...(planOp ? [planOp] : []), ...operations].map((o) => [o.id, o.status]));
     operations = res.data.operations ?? [];
     if (planOp) {
-      const one = await api.GET('/api/v1/storage/operations/{id}', { params: { path: { id: planOp.id } } });
+      const one = await api.GET('/api/v1/storage/operations/{id}', { params: { path: { id: planOp.id } } }).catch(requestError);
       if (one.data && planOp && one.data.id === planOp.id) planOp = one.data;
     }
     // An operation that just ended changed the disks or pools.
@@ -601,7 +601,7 @@
     if (!planOp || planOpStopping) return;
     planOpStopping = true;
     try {
-      const res = await api.POST('/api/v1/storage/operations/{id}/stop', { params: { path: { id: planOp.id } } });
+      const res = await api.POST('/api/v1/storage/operations/{id}/stop', { params: { path: { id: planOp.id } } }).catch(requestError);
       if (res.error) toast.err(apiErr(res.error));
       else planOp = res.data;
       await loadOperations();
@@ -735,7 +735,7 @@
 
     planningBusy = true;
     try {
-      const res = await api.POST('/api/v1/storage/plan', { body: built.body });
+      const res = await api.POST('/api/v1/storage/plan', { body: built.body }).catch(requestError);
       if (res.error) {
         err = apiErr(res.error);
         toast.err(err);
@@ -882,7 +882,7 @@
     try {
       const res = await api.POST('/api/v1/storage/execute', {
         body: { planId: currentPlan.planId, confirmPhrase },
-      });
+      }).catch(requestError);
       if (res.error) {
         const message = apiErr(res.error);
         planErr = message;
@@ -925,7 +925,7 @@
           },
           password: rmPass || undefined,
         },
-      });
+      }).catch(requestError);
       if (res.error) {
         err = apiErr(res.error);
         toast.err(err);
@@ -953,7 +953,7 @@
     if (!ok) return;
     remoteDeletingId = m.id;
     try {
-      const res = await api.DELETE('/api/v1/remotes/{id}', { params: { path: { id: m.id } } });
+      const res = await api.DELETE('/api/v1/remotes/{id}', { params: { path: { id: m.id } } }).catch(requestError);
       if (res.error) {
         err = apiErr(res.error);
         toast.err(err);

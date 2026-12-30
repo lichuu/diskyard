@@ -2,7 +2,7 @@
   // Storage tasks as rows. "running" sits near the top of the page and is
   // there only while something runs; "recent" is the finished ones, folded
   // away at the bottom.
-  import { api, apiErr } from '../lib/client';
+  import { api, apiErr, requestError } from '../lib/client';
   import { opStatusLabel, opStepLabel, progressLabel, progressPercent } from '../lib/storageOps';
   import { toast } from '../lib/ui.svelte';
   import StorageMenu from './StorageMenu.svelte';
@@ -25,8 +25,11 @@
   let openId = $state('');
   let detail = $state<Op | null>(null);
   let stopping = $state('');
+  let logErr = $state('');
+  let logRequest = 0;
 
-  async function toggle(op: Op) {
+  function toggle(op: Op) {
+    logErr = '';
     if (openId === op.id) {
       openId = '';
       detail = null;
@@ -34,12 +37,14 @@
     }
     openId = op.id;
     detail = null;
-    await refreshDetail();
   }
 
   async function refreshDetail() {
     if (!openId) return;
-    const res = await api.GET('/api/v1/storage/operations/{id}', { params: { path: { id: openId } } });
+    const request = ++logRequest;
+    const res = await api.GET('/api/v1/storage/operations/{id}', { params: { path: { id: openId } } }).catch(requestError);
+    if (request !== logRequest || !openId) return;
+    logErr = res.error ? apiErr(res.error) : '';
     if (res.data && res.data.id === openId) detail = res.data;
   }
 
@@ -53,7 +58,7 @@
     if (stopping) return;
     stopping = op.id;
     try {
-      const res = await api.POST('/api/v1/storage/operations/{id}/stop', { params: { path: { id: op.id } } });
+      const res = await api.POST('/api/v1/storage/operations/{id}/stop', { params: { path: { id: op.id } } }).catch(requestError);
       if (res.error) toast.err(apiErr(res.error));
       else toast.ok(`Stopped: ${op.summary}`);
       onChanged();
@@ -118,9 +123,10 @@
               {#if opStepLabel(op)}<dt>Now</dt><dd>{opStepLabel(op)}</dd>{/if}
               {#if op.result && op.status !== 'running'}<dt>Result</dt><dd class={{ 'bad-text': op.status !== 'ok' }}>{op.result}</dd>{/if}
             </dl>
+            {#if logErr}<div class="notice bad">{logErr}</div>{/if}
             {#if detail}
               <pre class="op-log">{detail.log || 'Nothing written yet.'}</pre>
-            {:else}
+            {:else if !logErr}
               <span class="muted small">Loading the log…</span>
             {/if}
           </div>

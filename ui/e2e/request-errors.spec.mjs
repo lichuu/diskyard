@@ -49,3 +49,28 @@ test('a lost folder listing reports the error in the picker', async ({ page }) =
   await page.getByText('Browse', { exact: true }).click();
   await expect(page.locator('.folder-picker .notice.bad')).toBeVisible();
 });
+
+test('a lost folder rule list reports the error', async ({ page }) => {
+  await page.route('**/api/v1/storage/folders', (route) => route.abort());
+  await page.goto('/#/storage/folders');
+  await expect(page.locator('main .notice.bad').first()).toBeVisible();
+});
+
+test('a dropped storage plan reports the error', async ({ page }) => {
+  await page.route('**/api/v1/storage/plan', (route) => route.abort());
+  await page.goto('/#/storage');
+  await page.locator('[data-pool="tank"]').getByRole('button', { name: /^Actions for/ }).click();
+  await page.getByRole('menuitem', { name: /^Export/ }).click();
+  await expect(page.locator('.toast.bad')).toBeVisible();
+});
+
+test('a lost storage log stops loading and shows the error', async ({ page }) => {
+  await page.route('**/api/v1/storage/operations', (route) => route.fulfill({ json: {
+    operations: [{ id: 'abc', status: 'running', summary: 'Check disks' }],
+  } }));
+  await page.route('**/api/v1/storage/operations/abc', (route) => route.abort());
+  await page.goto('/#/storage');
+  const row = page.locator('[data-op="abc"]');
+  await row.locator('.row-toggle').click();
+  await expect(row.locator('.notice.bad')).toBeVisible();
+});
