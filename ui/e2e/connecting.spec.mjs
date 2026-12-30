@@ -14,3 +14,29 @@ test('the page shows why it cannot start, then starts', async ({ page }) => {
   await page.unroute(session);
   await expect(page.getByLabel('Password', { exact: true })).toBeVisible({ timeout: 10_000 });
 });
+
+for (const setup of [false, true]) {
+  const action = setup ? 'Create admin' : 'Sign In';
+  test(`${action} can be retried after a lost connection`, async ({ page }) => {
+    if (setup) {
+      await page.route('**/api/v1/session', (route) => route.fulfill({ json: { setupRequired: true } }));
+    }
+    const url = setup ? '**/api/v1/auth/setup' : '**/api/v1/auth/login';
+    await page.route(url, (route) => route.abort(), { times: 1 });
+    await page.goto('/');
+    if (setup) await page.getByLabel(/Setup code/).fill('one-time-code');
+    await page.getByLabel('Password', { exact: true }).fill('dev-password');
+    const submit = page.getByRole('button', { name: action, exact: true });
+    await submit.click();
+    await expect(page.locator('.notice.bad')).toBeVisible();
+    await expect(submit).toBeEnabled();
+    if (setup) {
+      await page.route(url, (route) => route.fulfill({ status: 400, json: { detail: 'Invalid setup code' } }));
+      await submit.click();
+      await expect(page.locator('.notice.bad')).toHaveText('Invalid setup code');
+    } else {
+      await submit.click();
+      await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
+    }
+  });
+}

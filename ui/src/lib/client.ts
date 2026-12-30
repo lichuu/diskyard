@@ -21,3 +21,8 @@ export function apiErr(err: unknown): string {
 }
 
 export { fmtBytes } from './helpers';
+
+// Fetch and JSON errors reject the promise before the usual API error check.
+export function requestError(error: unknown) {
+  return { data: undefined, error: { detail: apiErr(error) } };
+}

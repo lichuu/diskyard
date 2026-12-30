@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api, apiErr } from './lib/client';
+  import { api, apiErr, requestError } from './lib/client';
   import {
     getMyShareAccount,
     setMyShareAccountPassword,
@@ -295,7 +295,7 @@
         return;
       }
       authBusy = true;
-      const res = await api.POST('/api/v1/auth/setup', { body: built.body });
+      const res = await api.POST('/api/v1/auth/setup', { body: built.body }).catch(requestError);
       authBusy = false;
       if (res.error) {
         authErr = apiErr(res.error);
@@ -316,7 +316,7 @@
         return;
       }
       authBusy = true;
-      const res = await api.POST('/api/v1/auth/login', { body: built.body });
+      const res = await api.POST('/api/v1/auth/login', { body: built.body }).catch(requestError);
       authBusy = false;
       if (res.error) {
         authErr = apiErr(res.error);
