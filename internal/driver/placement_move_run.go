@@ -329,7 +329,7 @@ func (m *placementMover) reconcileOne(ctx context.Context, rec HandoffRecord, ac
 				block(fmt.Sprintf("%s (handoff %s): the folder of the original cannot be opened (%v); every copy is kept for review", rec.RelPath, rec.OpID, perr))
 				return nil
 			}
-			rec, blocked, err = m.retire(ctx, rec, src, parent, base)
+			rec, blocked, err = m.retire(ctx, rec, src, dst, parent, base)
 			_ = unix.Close(parent)
 			if err == nil && blocked == "" {
 				continue

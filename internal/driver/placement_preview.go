@@ -68,6 +68,29 @@ func busyPlacementFiles(ctx context.Context, procDirs, loops []string) (map[file
 	return busy, nil
 }
 
+// placementAttrs are the attributes statx found. Tests stand in for chattr,
+// which needs root.
+var placementAttrs = func(st *unix.Statx_t) uint64 { return st.Attributes }
+
+// chattrProtected reports a file or folder with chattr +i or +a: the kernel
+// refuses to rename it, or to take a name out of it, for root too.
+func chattrProtected(st *unix.Statx_t) bool {
+	return placementAttrs(st)&(unix.STATX_ATTR_IMMUTABLE|unix.STATX_ATTR_APPEND) != 0
+}
+
+// nameProtected reports whether chattr keeps name in the folder dirfd: on
+// the file, or on the folder.
+func nameProtected(dirfd int, name string) (bool, error) {
+	var file, dir unix.Statx_t
+	if err := unix.Statx(dirfd, name, unix.AT_SYMLINK_NOFOLLOW|unix.AT_NO_AUTOMOUNT, unix.STATX_BASIC_STATS, &file); err != nil {
+		return false, err
+	}
+	if err := unix.Statx(dirfd, "", unix.AT_EMPTY_PATH, unix.STATX_BASIC_STATS, &dir); err != nil {
+		return false, err
+	}
+	return chattrProtected(&file) || chattrProtected(&dir), nil
+}
+
 type placementEntry struct {
 	mode        uint16
 	permissions permState
@@ -119,6 +142,10 @@ func (s *placementScan) incomplete(code, path string) {
 func (s *placementScan) walk(ctx context.Context, fd int, rel string, branch *domain.PlacementBranch, root unix.Statx_t) error {
 	dir := os.NewFile(uintptr(fd), rel)
 	defer dir.Close()
+	var own unix.Statx_t
+	if err := unix.Statx(fd, "", unix.AT_EMPTY_PATH, unix.STATX_BASIC_STATS, &own); err != nil {
+		return err
+	}
 	empty := true
 	for {
 		names, err := dir.Readdirnames(256)
@@ -189,6 +216,8 @@ func (s *placementScan) walk(ctx context.Context, fd int, rel string, branch *do
 				e.skip = "special"
 			case st.Nlink > 1:
 				e.skip = "hard_link"
+			case chattrProtected(&st) || chattrProtected(&own):
+				e.skip = "write_protected"
 			default:
 				e.skip = s.busy[fileKey{unix.Mkdev(st.Dev_major, st.Dev_minor), st.Ino}]
 			}

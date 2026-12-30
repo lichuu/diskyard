@@ -41,6 +41,8 @@ sudo -u _diskyard diskyard storage folder schedule RULE_ID "0 4 * * *" --min-age
 sudo -u _diskyard diskyard storage folder history RULE_ID
 ```
 
+A file with `chattr +i` or `+a`, on itself or on its folder, stays where it is: the system lets nobody take it away. The preview lists it as "write protected".
+
 ## On SnapRAID disks
 
 When slow storage is a SnapRAID data disk, a moved file has no parity until the next sync. So each original stays on fast storage, out of sight, and its space comes back after a **Sync** that covers the file. Schedule the sync after the moves.

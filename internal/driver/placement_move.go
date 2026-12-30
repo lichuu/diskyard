@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -484,6 +485,16 @@ func (m *placementMover) moveOne(ctx context.Context, src, dst *placementSide, c
 		res.skip = "awaiting_parity" // an earlier file of this name is still kept
 		return res, nil
 	}
+	// Once more, right before the copy: the original could not be retired.
+	if kept, err := nameProtected(srcParent, base); isGone(err) {
+		res.skip = "changed"
+		return res, nil
+	} else if err != nil {
+		return res, fmt.Errorf("cannot read %s on %s: %w", c.rel, src.dir, err)
+	} else if kept {
+		res.skip = "write_protected"
+		return res, nil
+	}
 	m.at("before journal planned")
 	if err := m.journal.Begin(rec); err != nil {
 		return res, persistErr(c.rel, "is about to be copied", err)
@@ -546,7 +557,7 @@ func (m *placementMover) moveOne(ctx context.Context, src, dst *placementSide, c
 	m.at("after journal published")
 	res.rec = rec
 
-	if rec, res.blocked, err = m.retire(ctx, rec, src, srcParent, base); err != nil || res.blocked != "" {
+	if rec, res.blocked, err = m.retire(ctx, rec, src, dst, srcParent, base); err != nil || res.blocked != "" {
 		return res, err
 	}
 	res.rec = rec
@@ -626,7 +637,7 @@ func discardStaging(rec HandoffRecord, dst *placementSide) (string, error) {
 // area, after checking by handle that the name still leads to the inode and
 // contents that were copied, and records it. Anything else blocks with both
 // copies kept.
-func (m *placementMover) retire(ctx context.Context, rec HandoffRecord, src *placementSide, parent int, base string) (HandoffRecord, string, error) {
+func (m *placementMover) retire(ctx context.Context, rec HandoffRecord, src, dst *placementSide, parent int, base string) (HandoffRecord, string, error) {
 	m.at("before retire")
 	fd, err := openNoATime(parent, base)
 	if isGone(err) {
@@ -644,6 +655,11 @@ func (m *placementMover) retire(ctx context.Context, rec HandoffRecord, src *pla
 	if !isHandoffFile(&st, rec.Source) || st.Nlink != 1 {
 		return rec, changed, nil
 	}
+	if kept, err := nameProtected(parent, base); err != nil {
+		return rec, "", fmt.Errorf("cannot read the original of %s to retire it: %w", rec.RelPath, err)
+	} else if kept {
+		return rec, fmt.Sprintf("%s: the original on %s, or its folder, is write-protected (chattr +i or +a) and cannot be taken away; both copies are kept. Take the protection off with chattr -i -a, then move files again", rec.RelPath, src.dir), nil
+	}
 	sum, err := hashFd(ctx, fd, st.Size)
 	if err != nil {
 		return rec, "", fmt.Errorf("cannot read the original of %s again: %w", rec.RelPath, err)
@@ -652,8 +668,20 @@ func (m *placementMover) retire(ctx context.Context, rec HandoffRecord, src *pla
 	if err := unix.Fstat(fd, &after); err != nil {
 		return rec, "", err
 	}
-	if after.Ctim != st.Ctim || (rec.SourceChangeTime != 0 && after.Ctim.Nano() != rec.SourceChangeTime) || hex.EncodeToString(sum) != rec.SHA256 {
+	if after.Ctim != st.Ctim || hex.EncodeToString(sum) != rec.SHA256 {
 		return rec, changed, nil
+	}
+	if rec.SourceChangeTime != 0 && after.Ctim.Nano() != rec.SourceChangeTime {
+		// Something about the original changed since it was copied. Taking a
+		// chattr flag off does that and loses nothing; a new mode, owner or
+		// attribute is on the original alone.
+		same, err := publishedLike(ctx, rec, dst, fd, &after)
+		if err != nil {
+			return rec, "", fmt.Errorf("cannot compare the original of %s with its published copy: %w", rec.RelPath, err)
+		}
+		if !same {
+			return rec, changed, nil
+		}
 	}
 	if err := unix.Renameat2(parent, base, src.recovery, rec.OpID, unix.RENAME_NOREPLACE); err != nil {
 		return rec, "", fmt.Errorf("cannot retire the original of %s; both copies are kept: %w", rec.RelPath, err)
@@ -686,6 +714,74 @@ func (m *placementMover) retire(ctx context.Context, rec HandoffRecord, src *pla
 	}
 	m.at("after journal retired")
 	return next, "", nil
+}
+
+// publishedLike reports whether the published copy has the recorded contents
+// and the owner, mode and extended attributes the original, open as fd, has
+// now, and that the original did not change during the look.
+func publishedLike(ctx context.Context, rec HandoffRecord, dst *placementSide, fd int, orig *unix.Stat_t) (bool, error) {
+	parent, base, err := dst.openParent(rec.RelPath)
+	if isGone(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer unix.Close(parent)
+	got, err := matchFile(ctx, parent, base, rec.Staged, rec.SHA256)
+	if err != nil || !got.Matches {
+		return false, err
+	}
+	pub, err := openNoATime(parent, base)
+	if err != nil {
+		return false, err
+	}
+	defer unix.Close(pub)
+	var st, now unix.Stat_t
+	if err := unix.Fstat(pub, &st); err != nil {
+		return false, err
+	}
+	if !isHandoffFile(&st, rec.Staged) || st.Mode != orig.Mode || st.Uid != orig.Uid || st.Gid != orig.Gid {
+		return false, nil
+	}
+	want, err := xattrValues(fd)
+	if err != nil {
+		return false, err
+	}
+	have, err := xattrValues(pub)
+	if err != nil {
+		return false, err
+	}
+	if !maps.Equal(want, have) {
+		return false, nil
+	}
+	if err := unix.Fstat(fd, &now); err != nil {
+		return false, err
+	}
+	return now.Ctim == orig.Ctim, nil
+}
+
+// xattrValues reads every extended attribute, POSIX ACLs included.
+func xattrValues(fd int) (map[string]string, error) {
+	names, err := xattrNames(fd)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for name := range names {
+		n, err := unix.Fgetxattr(fd, name, nil)
+		if err != nil {
+			return nil, fmt.Errorf("get %s: %w", name, err)
+		}
+		val := make([]byte, n)
+		if n > 0 {
+			if n, err = unix.Fgetxattr(fd, name, val); err != nil {
+				return nil, fmt.Errorf("get %s: %w", name, err)
+			}
+		}
+		out[name] = string(val[:n])
+	}
+	return out, nil
 }
 
 // verify checks the published file by handle and contents, and that it is

@@ -111,7 +111,8 @@ type HandoffRecord struct {
 	SHA256   string        `json:"sha256"`   // of the source and the staged copy
 
 	// chmod, chown and xattr changes leave size and mtime intact. Compare
-	// ctime until retirement only, because the rename itself changes it.
+	// ctime until retirement only, because the rename itself changes it;
+	// where it moved, publishedLike decides.
 	SourceChangeTime int64 `json:"sourceCtimeNs,omitempty"`
 
 	// The lasting identity (UUID) of the two filesystems. Device numbers are
