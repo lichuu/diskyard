@@ -632,3 +632,35 @@ func TestEmptySignOnRulesReapply(t *testing.T) {
 		}
 	}
 }
+
+func TestDeclaredMoveUsesSavedRule(t *testing.T) {
+	st, host := openTestStore(t), driver.NewMock()
+	ctx := t.Context()
+	rule, err := st.CreatePlacementDraft(ctx, domain.PlacementRule{
+		ClientPath: "/srv/media", Direction: "off",
+		Primary: domain.PlacementTier{Directories: []string{"/mnt/disk/media"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := domain.Job{ID: "move", Name: "Move media", Kind: "placement.move", Schedule: "0 2 * * *"}
+	decl := DeclarativeFile{Version: 1, Jobs: []domain.Job{job}}
+	decl.Jobs[0].Spec = json.RawMessage(`{"ruleId":"missing"}`)
+	if _, err := Apply(ctx, st, host, decl); err == nil || !strings.Contains(err.Error(), "no folder rule") {
+		t.Fatalf("missing rule: %v", err)
+	}
+	decl.Jobs[0].Spec = json.RawMessage(`{"ruleId":"` + rule.ID + `","closeFolder":true,"consentBy":"admin","consentAt":"2026-01-01T00:00:00Z"}`)
+	if _, err := Apply(ctx, st, host, decl); err == nil || !strings.Contains(err.Error(), "consent") {
+		t.Errorf("file supplied its own consent: %v", err)
+	}
+	decl.Jobs[0].Spec = json.RawMessage(`{"ruleId":"` + rule.ID + `"}`)
+	if err := decl.Validate(); err != nil {
+		t.Errorf("validate: %v", err)
+	}
+	if _, err := Apply(ctx, st, host, decl); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := st.GetJob(ctx, job.ID); err != nil || string(got.Spec) != string(decl.Jobs[0].Spec) {
+		t.Fatalf("saved move: %+v, %v", got, err)
+	}
+}

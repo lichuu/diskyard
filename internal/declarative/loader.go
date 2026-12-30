@@ -213,7 +213,7 @@ func (d *DeclarativeFile) Validate() error {
 	if d.Config != nil && len(d.Config.ShareRoots) > 0 {
 		roots = d.Config.ShareRoots
 	}
-	return d.validate(roots, nil)
+	return d.validate(roots, nil, nil)
 }
 
 // newJobValidator returns a job engine whose drivers see roots as the share
@@ -234,7 +234,7 @@ func newJobValidator(roots []string) (*jobs.Engine, func(), error) {
 	return jobs.NewEngine(st, nil, nil), func() { _ = st.Close() }, nil
 }
 
-func (d *DeclarativeFile) validate(shareRoots []string, existing []domain.Share) error {
+func (d *DeclarativeFile) validate(shareRoots []string, existing []domain.Share, live *store.Store) error {
 	if d.Version != SupportedVersion {
 		return fmt.Errorf("unsupported declarative version %d (expected %d)", d.Version, SupportedVersion)
 	}
@@ -307,7 +307,16 @@ func (d *DeclarativeFile) validate(shareRoots []string, existing []domain.Share)
 		if len(bytes.TrimSpace(j.Spec)) == 0 {
 			j.Spec = json.RawMessage("{}")
 		}
-		if err := jobEng.ValidateJob(j); err != nil {
+		validator := jobEng
+		if j.Kind == jobs.PlacementMoveKind {
+			if jobs.MoveConsent(j.Spec) != "" {
+				return fmt.Errorf("jobs[%d] (%q): placement.move closeFolder needs personal consent in the console", i, j.ID)
+			}
+			// The scratch store has no folder rules. Check the saved rule
+			// on apply, and only the spec when validating a file offline.
+			validator = jobs.NewEngine(live, nil, nil)
+		}
+		if err := validator.ValidateJob(j); err != nil {
 			return fmt.Errorf("jobs[%d] (%q): %w", i, j.ID, err)
 		}
 		d.Jobs[i] = j
@@ -432,7 +441,7 @@ func Apply(ctx context.Context, st *store.Store, host store.ShareHost, decl Decl
 	if err != nil {
 		return summary, fmt.Errorf("list shares: %w", err)
 	}
-	if err := decl.validate(nextCfg.ShareRoots, existingShares); err != nil {
+	if err := decl.validate(nextCfg.ShareRoots, existingShares, st); err != nil {
 		return summary, err
 	}
 
