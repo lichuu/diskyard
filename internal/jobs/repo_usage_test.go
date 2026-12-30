@@ -204,3 +204,17 @@ func TestMeasureOnDemandOneAtATime(t *testing.T) {
 	}
 	h.measure = good
 }
+
+func TestSaveCredentialsOverNull(t *testing.T) {
+	ctx := t.Context()
+	st := reportStore(t)
+	if err := st.PutSecret(ctx, repoEnvSecretName("restic", usageRepo), []byte("null")); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetRepoCredentials(ctx, st, "restic", usageRepo, "", map[string]string{"AWS_ACCESS_KEY_ID": "new"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if env, err := LoadRepoEnv(ctx, st, "restic", usageRepo); err != nil || env["AWS_ACCESS_KEY_ID"] != "new" {
+		t.Fatalf("credentials not saved: %v", err)
+	}
+}

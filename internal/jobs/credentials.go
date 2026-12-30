@@ -47,6 +47,9 @@ func loadRepoEnv(ctx context.Context, st store.Secrets, tool, repo string) (map[
 	if err := json.Unmarshal(b, &env); err != nil {
 		return nil, fmt.Errorf("stored credentials of %s are unreadable: %w", domain.HideRepoLogin(repo), err)
 	}
+	if env == nil {
+		env = map[string]string{}
+	}
 	return env, nil
 }
 
