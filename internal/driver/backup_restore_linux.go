@@ -184,6 +184,18 @@ func makeRestoreFolder(dest *os.File, prefix string) (*os.File, error) {
 	return work, nil
 }
 
+var syncfs = unix.Syncfs // a variable so a test can let the disk refuse
+
+// syncRestored writes the file system of the folder dir to its disk: what a
+// restore reports as done must be there after a power cut. dir has been open
+// since before the restore, so a write the disk refused meanwhile shows too.
+func syncRestored(dir *os.File) error {
+	if err := syncfs(int(dir.Fd())); err != nil {
+		return fmt.Errorf("the restored files could not be written to the disk: %w", err)
+	}
+	return nil
+}
+
 var errRestoreFolderSwapped = errors.New("somebody put another folder in the place of the new restore folder; nothing was restored")
 
 // removeRestoreFolder removes work and all in it from dest.
@@ -278,6 +290,9 @@ func (h *LinuxHost) RestoreBackup(ctx context.Context, req domain.BackupRestoreR
 		if err := matchFolder(heldPath(work), destInfo); err != nil {
 			return "", heldErr(work, err)
 		}
+		if err := syncRestored(work); err != nil {
+			return "", err
+		}
 		done = true
 		return fmt.Sprintf("Restored snapshot %s into %s", req.SnapshotID, work.Name()), nil
 	}
@@ -298,11 +313,17 @@ func (h *LinuxHost) RestoreBackup(ctx context.Context, req domain.BackupRestoreR
 		if err := matchFolder(heldPath(work), destInfo); err != nil {
 			return "", heldErr(work, err)
 		}
+		if err := syncRestored(work); err != nil {
+			return "", err
+		}
 		done = true
 		return fmt.Sprintf("Restored %s from snapshot %s into %s", req.Path, req.SnapshotID, filepath.Join(work.Name(), name)), nil
 	}
 
 	// Over the original: keep the current version beside it, then swap.
+	if err := syncRestored(work); err != nil {
+		return "", err
+	}
 	kept, err := keepBeforeRestore(dest, name, stamp)
 	if err != nil {
 		return "", fmt.Errorf("could not move the current %s aside: %w", req.Path, err)
@@ -320,6 +341,7 @@ func (h *LinuxHost) RestoreBackup(ctx context.Context, req domain.BackupRestoreR
 	}
 	done = true
 	removeRestoreFolder(dest, work) // only the empty folders the engine made on the way remain
+	_ = dest.Sync()                 // the new names; the files are on the disk already
 	if kept != "" {
 		return fmt.Sprintf("Restored %s from snapshot %s over the original; the previous version is kept as %s", req.Path, req.SnapshotID, kept), nil
 	}

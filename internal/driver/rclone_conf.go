@@ -173,7 +173,7 @@ func writeRcloneConf(path string, c *rcloneConf) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), path)
+	return renameSynced(tmp.Name(), path)
 }
 
 // rcloneObscureKey is the fixed key rclone obscures config passwords with

@@ -238,7 +238,17 @@ func writeAtomic(path string, data []byte, perm os.FileMode) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmpName, path)
+	return renameSynced(tmpName, path)
+}
+
+// renameSynced moves a written file to its final name in the same folder and
+// writes that folder out, so a power cut does not bring the old file back.
+func renameSynced(from, to string) error {
+	if err := os.Rename(from, to); err != nil {
+		return err
+	}
+	_ = syncDir(filepath.Dir(to)) // the file is in place either way
+	return nil
 }
 
 // --- Status & Apply ---
@@ -425,7 +435,7 @@ func (h *LinuxHost) applyShares(ctx context.Context, cfg domain.SystemConfig, sh
 			return domain.ApplyResult{}, err
 		}
 		// 3. Commit staged Samba include & reload.
-		if err := os.Rename(tmpSMB, cfg.SambaInclude); err != nil {
+		if err := renameSynced(tmpSMB, cfg.SambaInclude); err != nil {
 			return domain.ApplyResult{}, err
 		}
 		if findTool("smbcontrol") != "" {

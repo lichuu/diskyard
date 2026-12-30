@@ -545,6 +545,9 @@ func (h *LinuxHost) RestoreSnapshotFile(_ context.Context, roots []string, share
 			err = setDirAttrs(out, ".", 0o755, destInfo, false)
 		}
 	}
+	if err == nil {
+		err = syncRestored(outHeld)
+	}
 	if err != nil {
 		cleanup()
 		return "", err
