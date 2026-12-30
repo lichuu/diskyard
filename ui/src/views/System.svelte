@@ -252,7 +252,9 @@
     configDirty = false;
   }
 
+  let loadRequest = 0;
   async function load(silent = false) {
+    const request = ++loadRequest;
     if (!silent) err = '';
     const [cRes, alRes, kRes, aRes] = await Promise.all([
       api.GET('/api/v1/config').catch(requestError),
@@ -260,6 +262,7 @@
       admin ? api.GET('/api/v1/keys').catch(requestError) : null,
       api.GET('/api/v1/audit', { params: { query: { limit: 100 } } }).catch(requestError),
     ]);
+    if (request !== loadRequest) return;
     if (cRes.data && !configDirty) {
       hydrateConfig(cRes.data);
     } else if (cRes.error && !silent) {

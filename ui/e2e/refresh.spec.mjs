@@ -37,3 +37,18 @@ test('a slow job refresh cannot remove a newer job', async ({ page }) => {
   await old.finish();
   await expect(job).toBeVisible();
 });
+
+test('a slow settings refresh cannot undo the latest one', async ({ page }) => {
+  await page.goto('/#/system');
+  const host = page.getByLabel('Server address for shares');
+  await expect(host).toBeVisible();
+  const url = '**/api/v1/config';
+  await page.route(url, (route) => route.fulfill({ json: { shareHost: 'new.example.com' } }));
+  const old = await holdResponse(page, url, { shareHost: 'old.example.com' });
+  await refresh(page);
+  await old.started;
+  await refresh(page);
+  await expect(host).toHaveValue('new.example.com');
+  await old.finish();
+  await expect(host).toHaveValue('new.example.com');
+});
