@@ -399,3 +399,23 @@ func TestPlacementClosingRunFailsIfFolderStaysClosed(t *testing.T) {
 		t.Fatalf("job was not failed with the reopening error: %v, %s", got, log.String())
 	}
 }
+
+func TestPlacementWindowNeedsARecordableApprovalTime(t *testing.T) {
+	req := moveReq(3)
+	req.Placement.Saved = &domain.SavedPlacement{State: "active", Rule: placementTestRule()}
+	req.Placement.DisconnectClients = true
+	for _, offset := range []string{"+24:00", "-24:00", "+24:30", "-25:00"} {
+		h := NewLinux()
+		req.Placement.Window = &domain.PlacementWindow{ApprovedBy: "admin", ApprovedAt: "2026-12-01T03:00:00" + offset}
+		if err := h.grantPlacementMove(req); err == nil {
+			t.Errorf("granted a window with offset %s", offset)
+		}
+		if _, ok := h.placement.grant(req.Placement.RuleID); ok {
+			t.Errorf("remembered invalid consent for %s", offset)
+		}
+	}
+	req.Placement.Window.ApprovedAt = "2026-12-01T03:00:00-05:00"
+	if err := NewLinux().grantPlacementMove(req); err != nil {
+		t.Fatal(err)
+	}
+}

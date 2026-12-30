@@ -97,7 +97,8 @@ func (h *LinuxHost) grantPlacementMove(req domain.StorageOpRequest) error {
 		return fmt.Errorf("moving files closes %s for the length of the run (%s). Confirm that before a move is planned", q.Saved.Rule.ClientPath, what)
 	}
 	at, err := time.Parse(time.RFC3339Nano, q.Window.ApprovedAt)
-	if err != nil || q.Window.ApprovedBy == "" {
+	_, offset := at.Zone()
+	if err != nil || offset <= -24*60*60 || offset >= 24*60*60 || q.Window.ApprovedBy == "" {
 		return errors.New("the move's consent does not say who gave it or when")
 	}
 	g := placementGrant{
