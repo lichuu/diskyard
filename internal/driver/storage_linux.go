@@ -635,9 +635,19 @@ func editText(text string, step domain.StorageStep) (string, error) {
 // makeEmptyDir creates a mount point, refusing one that holds files or has
 // something mounted on it: a mount there would hide them.
 func makeEmptyDir(p string) error {
-	fi, err := os.Lstat(p)
+	parent, err := RealPath(filepath.Dir(p))
+	if err != nil {
+		return err
+	}
+	real := filepath.Join(parent, filepath.Base(p))
+	fi, err := os.Lstat(real)
+	beforeHold(real)
 	if errors.Is(err, os.ErrNotExist) {
-		return os.MkdirAll(p, 0o755)
+		fd, err := walkDirNoFollow(real, unix.O_PATH, 0o755)
+		if err != nil {
+			return &os.PathError{Op: "mkdir", Path: p, Err: err}
+		}
+		return unix.Close(fd)
 	}
 	if err != nil {
 		return err
@@ -648,9 +658,14 @@ func makeEmptyDir(p string) error {
 	if isMountpoint(p) {
 		return fmt.Errorf("something is already mounted at %s", p)
 	}
-	entries, err := os.ReadDir(p)
+	dir, err := holdDir(real, p)
 	if err != nil {
 		return err
+	}
+	defer dir.Close()
+	entries, err := os.ReadDir(heldPath(dir))
+	if err != nil {
+		return heldErr(dir, err)
 	}
 	if len(entries) > 0 {
 		return fmt.Errorf("%s is not empty", p)

@@ -5,7 +5,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"diskyard/internal/domain"
 )
 
 // As in held_swap_test.go, a folder is swapped for a link to a victim folder
@@ -63,5 +66,114 @@ func TestEnsureSubvolumeKeepsToTheCheckedFolder(t *testing.T) {
 				t.Errorf("limit %q, want %q", limit, tc.limit)
 			}
 		})
+	}
+}
+
+func TestMountRemoteKeepsToTheCheckedFolder(t *testing.T) {
+	for _, protocol := range []string{"nfs", "smb"} {
+		for _, tc := range []struct{ swap, below string }{{"team", "far/away"}, {"team/far/away", ""}} {
+			t.Run(protocol+", "+tc.swap, func(t *testing.T) {
+				base := t.TempDir()
+				swapped, victim := filepath.Join(base, tc.swap), filepath.Join(base, "victim")
+				layFiles(t, map[string]string{filepath.Join(victim, tc.below, "theirs"): ""})
+				before := contentOf(t, victim)
+				fakeTools(t, map[string]string{"mount": fmt.Sprintf(`for last; do :; done
+mv %q %q && ln -s %q %q || exit 9
+mkdir "$last/mounted"
+echo "mounted on $last" >&2
+exit 32
+`, swapped, swapped+".held", victim, swapped)})
+				source := "server:/export"
+				if protocol == "smb" {
+					source = "//server/share"
+				}
+				h := NewLinux()
+				h.ShareRoots = []string{base}
+				path := filepath.Join(base, "team/far/away")
+				err := h.MountRemote(context.Background(), domain.RemoteMount{ID: "m1", Name: "far", Protocol: protocol, Source: source, Mountpoint: path}, "")
+				if err == nil || !strings.Contains(err.Error(), "mounted on "+path) {
+					t.Errorf("want the path the user knows, got %v", err)
+				}
+				wantUntouched(t, victim, before)
+				if _, err := os.Stat(filepath.Join(swapped+".held", tc.below, "mounted")); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+	}
+}
+
+func TestMountRemoteRefusesALink(t *testing.T) {
+	base := t.TempDir()
+	dir := fakeTools(t, map[string]string{"mount": `touch "@DIR@/ran"`})
+	for _, d := range []string{"srv", "out", "srv/in"} {
+		if err := os.Mkdir(filepath.Join(base, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for link, to := range map[string]string{"srv/link": "srv/in", "srv/up": "out"} {
+		if err := os.Symlink(filepath.Join(base, to), filepath.Join(base, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := NewLinux()
+	h.ShareRoots = []string{filepath.Join(base, "srv")}
+	for path, want := range map[string]string{"srv/link": "is a link, not a folder", "srv/up/new": "outside allowed share roots"} {
+		err := h.MountRemote(context.Background(), domain.RemoteMount{ID: "m1", Name: "far", Protocol: "nfs", Source: "server:/export", Mountpoint: filepath.Join(base, path)}, "")
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", path, err, want)
+		}
+	}
+	if left := entries(t, filepath.Join(base, "out")); len(left) != 0 || fileExists(filepath.Join(dir, "ran")) {
+		t.Errorf("made %q, or ran mount", left)
+	}
+}
+
+func TestMakeEmptyDirKeepsToTheCheckedFolder(t *testing.T) {
+	for _, there := range []bool{false, true} {
+		t.Run(fmt.Sprintf("there %v", there), func(t *testing.T) {
+			base := t.TempDir()
+			p, victim := filepath.Join(base, "team/disk1"), filepath.Join(base, "victim")
+			layFiles(t, map[string]string{filepath.Join(base, "team/mine"): ""})
+			if there {
+				layFiles(t, map[string]string{filepath.Join(p, "mine"): "", filepath.Join(victim, "disk1/.x"): ""})
+				if err := os.Remove(filepath.Join(victim, "disk1/.x")); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				layFiles(t, map[string]string{filepath.Join(victim, "theirs"): ""})
+			}
+			before := contentOf(t, victim)
+			holdHook(t, func(string) { swapForLink(t, filepath.Join(base, "team"), victim) })
+			if err := makeEmptyDir(p); err == nil {
+				t.Error("worked on the folder behind the link")
+			}
+			wantUntouched(t, victim, before)
+		})
+	}
+}
+
+func TestMakeEmptyDir(t *testing.T) {
+	base := t.TempDir()
+	layFiles(t, map[string]string{filepath.Join(base, "full/file"): ""})
+	if err := os.Symlink(base, filepath.Join(base, "link")); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{
+		"new/deep":     "",
+		"link/through": "",
+		"full":         "is not empty",
+		"full/file":    "exists and is not a folder",
+		"link":         "exists and is not a folder",
+	} {
+		p := filepath.Join(base, path)
+		if err := makeEmptyDir(p); (err == nil) != (want == "") || err != nil && err.Error() != p+" "+want {
+			t.Errorf("%s: %v, want %q", path, err, want)
+		}
+		if want == "" {
+			if err := makeEmptyDir(p); err != nil {
+				t.Errorf("%s, which is there and empty: %v", path, err)
+			}
+		}
 	}
 }

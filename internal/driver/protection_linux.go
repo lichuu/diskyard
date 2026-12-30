@@ -1738,6 +1738,29 @@ func (h *LinuxHost) RunReplication(ctx context.Context, jobID, sharePath, target
 
 // --- Phase 3: Remote Mounts (SMB / NFS) ---
 
+// holdMountpoint opens the folder a share is mounted on and makes what is
+// missing of its path. mount turns it into the folder's real path, under which
+// the mount is then listed.
+func (h *LinuxHost) holdMountpoint(mountpoint string) (*os.File, error) {
+	parent, err := RealPath(filepath.Dir(mountpoint))
+	if err != nil {
+		return nil, err
+	}
+	real := filepath.Join(parent, filepath.Base(mountpoint))
+	if err := h.checkShareRoots(mountpoint, real); err != nil {
+		return nil, err
+	}
+	fd, err := walkDirNoFollow(real, unix.O_PATH, 0o755)
+	if err != nil {
+		// mount follows a link to wherever it leads.
+		if fi, lerr := os.Lstat(real); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("%s is a link, not a folder: choose another folder", mountpoint)
+		}
+		return nil, &os.PathError{Op: "mkdir", Path: mountpoint, Err: err}
+	}
+	return os.NewFile(uintptr(fd), mountpoint), nil
+}
+
 func (h *LinuxHost) MountRemote(ctx context.Context, m domain.RemoteMount, password string) error {
 	if err := m.Validate(); err != nil {
 		return err
@@ -1752,15 +1775,11 @@ func (h *LinuxHost) MountRemote(ctx context.Context, m domain.RemoteMount, passw
 	if strings.ContainsAny(m.Username, "\x00\r\n") || strings.ContainsAny(password, "\x00\r\n") {
 		return errors.New("mount credentials must not contain control characters")
 	}
-	if err := os.MkdirAll(m.Mountpoint, 0o755); err != nil {
+	dir, err := h.holdMountpoint(m.Mountpoint)
+	if err != nil {
 		return err
 	}
-	// mount follows a link to wherever it leads.
-	if fi, err := os.Lstat(m.Mountpoint); err != nil {
-		return err
-	} else if !fi.IsDir() {
-		return fmt.Errorf("%s is a link, not a folder: choose another folder", m.Mountpoint)
-	}
+	defer dir.Close()
 	var args []string
 	if m.Protocol == "smb" {
 		opts := []string{"vers=3.0", "nosuid", "nodev"}
@@ -1777,15 +1796,15 @@ func (h *LinuxHost) MountRemote(ctx context.Context, m domain.RemoteMount, passw
 			opts = append(opts, "guest")
 		}
 		opts = append(opts, extraOpts...)
-		args = []string{"-t", "cifs", "-o", strings.Join(opts, ","), "--", m.Source, m.Mountpoint}
+		args = []string{"-t", "cifs", "-o", strings.Join(opts, ","), "--", m.Source, heldArg(0)}
 	} else {
 		opts := []string{"_netdev", "nosuid", "nodev"}
 		if len(extraOpts) > 0 {
 			opts = append(opts, extraOpts...)
 		}
-		args = []string{"-t", "nfs", "-o", strings.Join(opts, ","), "--", m.Source, m.Mountpoint}
+		args = []string{"-t", "nfs", "-o", strings.Join(opts, ","), "--", m.Source, heldArg(0)}
 	}
-	_, stderr, code, err := runTool(ctx, "mount", args, "")
+	_, stderr, code, err := runToolHeld(ctx, "mount", args, "", dir)
 	if err != nil || code != 0 {
 		return fmt.Errorf("mount failed: %s", toolFailure(stderr, code, err))
 	}
