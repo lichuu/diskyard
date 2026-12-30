@@ -229,8 +229,7 @@ test('a dismissed notice comes back when it gets worse', async ({ page }) => {
   await expect(pool()).toContainText('98% full');
   await expect(pool().getByRole('button', { name: 'Hide for a day' })).toBeVisible();
   // The old dismissal no longer applies, so it was dropped.
-  const stored = await page.evaluate(async () => (await (await fetch('/api/v1/me/dismissed-notices')).json()).dismissed);
-  expect(stored).toEqual([]);
+  await expect.poll(() => page.evaluate(async () => (await (await fetch('/api/v1/me/dismissed-notices')).json()).dismissed)).toEqual([]);
 });
 
 const degradedTank = {
