@@ -1,4 +1,4 @@
-import { test, expect } from './test.mjs';
+import { test, expect, holdResponse } from './test.mjs';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -89,4 +89,30 @@ test('an Unraid config folder imports through the console', async ({ page }) => 
   await page.goto('/#/shares/users');
   await expect(page.locator('li[data-user="ann"]')).toBeVisible();
   await expect(page.locator('li[data-user="sam"]')).toBeVisible();
+});
+test('an import preview belongs to the selected source and folder', async ({ page }) => {
+  await signIn(page);
+  await page.goto('/#/shares');
+  await page.getByRole('button', { name: 'More', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Import existing shares' }).click();
+  const panel = page.getByRole('region', { name: 'Import existing shares' });
+  const unraid = panel.getByRole('button', { name: 'Unraid', exact: true });
+  await unraid.click();
+  const folder = panel.getByLabel('Unraid config folder');
+  await folder.fill('/one');
+  const preview = { importable: [{ share: { name: 'first', path: '/one/first', smb: {}, nfs: {} } }] };
+  const url = '**/api/v1/shares/import/unraid/preview';
+  await page.route(url, (route) => route.fulfill({ json: preview }));
+  await panel.getByText('Load shares').click();
+  const first = panel.locator('[data-import="first"]');
+  await expect(first).toBeVisible();
+  await folder.fill('/two');
+  await expect.soft(first).toHaveCount(0);
+  const held = await holdResponse(page, url, preview);
+  await panel.getByText('Load shares').click();
+  await held.started;
+  await panel.getByText('Samba and NFS files').click();
+  await expect(panel.locator('[data-import="scans"]')).toBeVisible();
+  await held.finish();
+  await expect(panel.locator('[data-import="scans"]')).toBeVisible();
 });

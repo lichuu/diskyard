@@ -260,62 +260,55 @@
     await loadAll(true);
   }
 
-  async function openImport() {
-    if (isReadOnly) return;
-    err = '';
-    importSource = 'files';
-    unraidDir = '';
-    unraidRoot = '/mnt/user';
+  let importRequest = 0;
+  function clearPreview() {
+    importRequest++;
+    loadingUnraid = false;
+    importable = [];
+    importAccepted = {};
     unraidUsers = [];
     unraidNotes = [];
     unraidOwnership = null;
     keepOwnership = false;
     createOwner = false;
+  }
+
+  async function openImport() {
+    if (isReadOnly || importing) return;
+    unraidDir = '';
+    unraidRoot = '/mnt/user';
+    await setImportSource('files', true);
+  }
+
+  async function setImportSource(src: 'files' | 'unraid', opening = false) {
+    if (isReadOnly || importing || (!opening && importSource === src)) return;
+    importSource = src;
+    clearPreview();
+    err = '';
+    if (src === 'unraid') return;
+    const request = importRequest;
     const res = await api.GET('/api/v1/shares/import/preview');
+    if (request !== importRequest) return;
     if (res.error) {
       err = apiErr(res.error);
       toast.err(err);
     } else {
       importable = res.data.importable ?? [];
-      importAccepted = {};
       showImport = true;
-    }
-  }
-
-  // The import panel reads either hand-written Samba/NFS files or an Unraid
-  // config folder; switching sources reloads that source's preview.
-  async function setImportSource(src: 'files' | 'unraid') {
-    if (isReadOnly || importSource === src) return;
-    importSource = src;
-    importAccepted = {};
-    err = '';
-    if (src === 'files') {
-      const res = await api.GET('/api/v1/shares/import/preview');
-      if (res.error) {
-        err = apiErr(res.error);
-        toast.err(err);
-      } else {
-        importable = res.data.importable ?? [];
-        unraidUsers = [];
-        unraidNotes = [];
-        unraidOwnership = null;
-      }
-    } else {
-      importable = [];
-      unraidUsers = [];
-      unraidNotes = [];
-      unraidOwnership = null;
     }
   }
 
   async function loadUnraidShares() {
     if (isReadOnly || loadingUnraid || !unraidDir.trim()) return;
     err = '';
+    clearPreview();
+    const request = importRequest;
     loadingUnraid = true;
     try {
       const res = await api.POST('/api/v1/shares/import/unraid/preview', {
         body: { dir: unraidDir.trim(), root: unraidRoot.trim() || undefined },
       });
+      if (request !== importRequest) return;
       if (res.error) {
         err = apiErr(res.error);
         toast.err(err);
@@ -325,11 +318,8 @@
       unraidUsers = res.data.users ?? [];
       unraidNotes = res.data.notes ?? [];
       unraidOwnership = res.data.ownership;
-      keepOwnership = false;
-      createOwner = false;
-      importAccepted = {};
     } finally {
-      loadingUnraid = false;
+      if (request === importRequest) loadingUnraid = false;
     }
   }
 
@@ -1527,7 +1517,7 @@
                 {importing ? 'Importing…' : `Import all (${importableReady.length})`}
               </button>
             {/if}
-            <button class="btn sm" type="button" onclick={() => (showImport = false)}>Close</button>
+            <button class="btn sm" type="button" disabled={importing} onclick={() => { clearPreview(); showImport = false; }}>Close</button>
           </div>
         </div>
         <div class="acts" role="group" aria-label="Import source">
@@ -1537,16 +1527,16 @@
         {#if importSource === 'unraid'}
           <div class="lead">
             <div class="with-browse">
-              <label class="field">Unraid config folder<input type="text" bind:value={unraidDir} placeholder="/boot/config" autocomplete="off" spellcheck="false" /></label>
+              <label class="field">Unraid config folder<input type="text" bind:value={unraidDir} oninput={clearPreview} placeholder="/boot/config" autocomplete="off" spellcheck="false" /></label>
               <button type="button" class="btn" aria-expanded={pickingUnraidFolder} onclick={() => (pickingUnraidFolder = !pickingUnraidFolder)}>Browse</button>
             </div>
-            <label class="field">Share root<input type="text" bind:value={unraidRoot} placeholder="/mnt/user" autocomplete="off" spellcheck="false" /></label>
+            <label class="field">Share root<input type="text" bind:value={unraidRoot} oninput={clearPreview} placeholder="/mnt/user" autocomplete="off" spellcheck="false" /></label>
           </div>
           {#if pickingUnraidFolder}
             <FolderPicker
               roots={folderRoots}
               currentPath={unraidDir}
-              onSelect={(p) => { unraidDir = p; pickingUnraidFolder = false; }}
+              onSelect={(p) => { clearPreview(); unraidDir = p; pickingUnraidFolder = false; }}
               onClose={() => (pickingUnraidFolder = false)}
             />
           {/if}
