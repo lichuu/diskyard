@@ -10,6 +10,7 @@ import (
 	"diskyard/internal/domain"
 	"diskyard/internal/driver"
 	"diskyard/internal/store"
+	"diskyard/internal/web"
 )
 
 // Activation planning works on the saved rule: the caller names it by id and
@@ -21,7 +22,7 @@ import (
 func TestActivationPlansTheSavedRule(t *testing.T) {
 	t.Parallel()
 	host := driver.NewMock()
-	_, st, authMgr, h, roTok, _ := setupSnapshotFilesTestServer(t, host)
+	srv, st, authMgr, h, roTok, _ := setupSnapshotFilesTestServer(t, host)
 	_, tok, err := authMgr.CreateAPIKey(context.Background(), "stor", []string{"read", "storage:write"})
 	if err != nil {
 		t.Fatal(err)
@@ -160,5 +161,16 @@ func TestActivationPlansTheSavedRule(t *testing.T) {
 		if r.ID == saved.ID && (r.State != store.PlacementStateDraft || r.Revision != 1) {
 			t.Fatalf("rule after a failed activation: %+v", r)
 		}
+	}
+
+	// The helper still has the first plan after the web server restarts.
+	rule.Primary.ReserveBytes = 32 << 20
+	if _, err := st.UpdatePlacementRule(ctx, saved.ID, saved.Revision, rule); err != nil {
+		t.Fatal(err)
+	}
+	restarted := web.NewServer(st, host, authMgr, srv.Jobs, srv.Alerts, srv.Metrics, srv.Events, srv.Version, srv.Mode, false)
+	execute := domain.ExecutePlanRequest{PlanID: plan.PlanID, ConfirmPhrase: plan.ConfirmPhrase}
+	if r := doJSON(restarted.Handler(), "POST", "/api/v1/storage/execute", execute, nil, tok); r.Code != http.StatusConflict {
+		t.Fatalf("stale activation after restart: %d %s", r.Code, r.Body.String())
 	}
 }

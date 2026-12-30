@@ -57,14 +57,16 @@ func TestRecordDrainAndDetach(t *testing.T) {
 
 // A plan made for a rule is refused at execution once the rule has changed.
 func TestRulePlanRefusedAfterTheRuleChanged(t *testing.T) {
-	s, st := recordTestServer(t)
+	_, st := recordTestServer(t)
 	ctx := context.Background()
 	rec := recordTestRule(t, st)
-	s.rememberRulePlan(domain.StoragePlan{PlanID: "p1"}, domain.StorageOpRequest{Placement: &domain.PlacementRequest{RuleID: rec.ID, Revision: rec.Revision}})
-	if err := s.checkRulePlanStillCurrent(ctx, "p1"); err != nil {
+	if err := st.RememberPlacementPlan(ctx, "p1", rec.ID, rec.Revision); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CheckPlacementPlan(ctx, "p1"); err != nil {
 		t.Fatalf("unchanged rule: %v", err)
 	}
-	if err := s.checkRulePlanStillCurrent(ctx, "another plan"); err != nil {
+	if err := st.CheckPlacementPlan(ctx, "another plan"); err != nil {
 		t.Fatalf("a plan for no rule: %v", err)
 	}
 	rule := rec.Rule
@@ -73,7 +75,7 @@ func TestRulePlanRefusedAfterTheRuleChanged(t *testing.T) {
 	if _, err := st.UpdatePlacementRule(ctx, rec.ID, rec.Revision, rule); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.checkRulePlanStillCurrent(ctx, "p1"); err != store.ErrStale {
+	if err := st.CheckPlacementPlan(ctx, "p1"); err != store.ErrStale {
 		t.Fatalf("changed rule: %v", err)
 	}
 }

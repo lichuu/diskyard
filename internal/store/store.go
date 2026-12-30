@@ -235,6 +235,11 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := s.migratePlacementKeepTier(ctx); err != nil {
 		return err
 	}
+	if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS placement_plans (
+		plan_id TEXT PRIMARY KEY, rule_id TEXT NOT NULL, revision INTEGER NOT NULL, created_at INTEGER NOT NULL
+	)`); err != nil {
+		return err
+	}
 	if err := s.migrateSSOUsers(ctx); err != nil {
 		return err
 	}

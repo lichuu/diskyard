@@ -592,3 +592,32 @@ func (s *Store) ListPlacementBudgets(ctx context.Context) ([]PlacementBudget, er
 	}
 	return out, rows.Err()
 }
+
+// RememberPlacementPlan keeps the revision while the helper can still run
+// the plan, even across a web restart. The helper expires plans in ten minutes.
+func (s *Store) RememberPlacementPlan(ctx context.Context, planID, ruleID string, revision int64) error {
+	if _, err := s.db.ExecContext(ctx, "DELETE FROM placement_plans WHERE created_at < unixepoch('-1 hour')"); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, "INSERT INTO placement_plans(plan_id,rule_id,revision,created_at) VALUES(?,?,?,unixepoch())", planID, ruleID, revision)
+	return err
+}
+
+// CheckPlacementPlan rejects a plan if its saved rule changed or went away.
+func (s *Store) CheckPlacementPlan(ctx context.Context, planID string) error {
+	var revision int64
+	var current sql.NullInt64
+	err := s.db.QueryRowContext(ctx, `SELECT p.revision, r.revision FROM placement_plans p
+		LEFT JOIN placement_rules r ON r.id=p.rule_id WHERE p.plan_id=?`, planID).Scan(&revision, &current)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil // Not a plan for a saved rule.
+	case err != nil:
+		return err
+	case !current.Valid:
+		return ErrNotFound
+	case current.Int64 != revision:
+		return ErrStale
+	}
+	return nil
+}

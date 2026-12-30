@@ -238,45 +238,6 @@ func (s *Server) resolveSavedRuleRequest(ctx context.Context, p auth.Principal, 
 	return nil
 }
 
-// rulePlan is the saved rule a handed-out plan was made for.
-type rulePlan struct {
-	ruleID   string
-	revision int64
-	at       time.Time
-}
-
-// rememberRulePlan notes which rule and revision a plan belongs to, so the
-// plan is refused at execution if the rule changed in between (paused,
-// detached, edited): the agent only knows the rule as it was planned.
-func (s *Server) rememberRulePlan(plan domain.StoragePlan, req domain.StorageOpRequest) {
-	if plan.PlanID == "" || req.Placement == nil || req.Placement.RuleID == "" {
-		return
-	}
-	s.rulePlans.Range(func(k, v any) bool {
-		if time.Since(v.(rulePlan).at) > time.Hour {
-			s.rulePlans.Delete(k)
-		}
-		return true
-	})
-	s.rulePlans.Store(plan.PlanID, rulePlan{ruleID: req.Placement.RuleID, revision: req.Placement.Revision, at: time.Now()})
-}
-
-func (s *Server) checkRulePlanStillCurrent(ctx context.Context, planID string) error {
-	v, ok := s.rulePlans.Load(planID)
-	if !ok {
-		return nil
-	}
-	rp := v.(rulePlan)
-	rec, err := s.Store.GetPlacementRule(ctx, rp.ruleID)
-	if err != nil {
-		return err
-	}
-	if rec.Revision != rp.revision {
-		return store.ErrStale
-	}
-	return nil
-}
-
 // recordPlacementOperate finishes a drain or detach that ended ok: the rule
 // is recorded draining, or back to draft with the pool budgets no other rule
 // asks for removed. A rule changed since the plan was made is left alone.

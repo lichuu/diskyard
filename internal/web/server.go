@@ -46,8 +46,6 @@ const maxAPIBodyBytes int64 = 256 << 10 // 256 KiB
 
 // Server is the unprivileged web & OpenAPI 3.1 control plane (diskyard-web).
 type Server struct {
-	// rulePlans maps a handed-out plan id to the saved folder rule it was made for.
-	rulePlans sync.Map
 	// staleActivations holds the storage operations whose stale-revision
 	// warning is already in the log, so each is logged once.
 	staleActivations sync.Map
@@ -1321,7 +1319,11 @@ func (s *Server) registerStorageOps(api huma.API) {
 		if err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
-		s.rememberRulePlan(plan, in.Body)
+		if q := in.Body.Placement; q != nil && q.RuleID != "" && plan.PlanID != "" {
+			if err := s.Store.RememberPlacementPlan(ctx, plan.PlanID, q.RuleID, q.Revision); err != nil {
+				return nil, huma.Error500InternalServerError(err.Error())
+			}
+		}
 		return &struct{ Body domain.StoragePlan }{Body: plan}, nil
 	})
 
@@ -1341,7 +1343,7 @@ func (s *Server) registerStorageOps(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
-		if err := s.checkRulePlanStillCurrent(ctx, in.Body.PlanID); err != nil {
+		if err := s.Store.CheckPlacementPlan(ctx, in.Body.PlanID); err != nil {
 			s.audit(ctx, p, "storage.execute", in.Body.PlanID, "error", err.Error())
 			return nil, placementRuleErr(err)
 		}
