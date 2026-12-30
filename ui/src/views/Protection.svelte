@@ -462,7 +462,9 @@
     lastGroups = sig;
   }
 
+  let loadRequest = 0;
   async function load(silent = false) {
+    const request = ++loadRequest;
     if (!silent) err = '';
     const report = loadReadiness();
     const [jRes, sRes, cRes, stRes, sessRes, fRes, pRes] = await Promise.all([
@@ -474,6 +476,7 @@
       api.GET('/api/v1/storage/folders').catch(requestError),
       Object.keys(providerFields).length > 0 ? Promise.resolve(null) : api.GET('/api/v1/cloud/providers').catch(requestError),
     ]);
+    if (request !== loadRequest) return;
     if (pRes?.data) providerFields = pRes.data.providers ?? {};
     if (fRes.data) folderRules = fRes.data.rules ?? [];
 

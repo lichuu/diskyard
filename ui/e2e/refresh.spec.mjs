@@ -22,3 +22,18 @@ test('a slow storage report cannot put an old pool back on Overview', async ({ p
   await old.finish();
   await expect(latest).toBeVisible();
 });
+
+test('a slow job refresh cannot remove a newer job', async ({ page }) => {
+  await page.goto('/#/protection');
+  const job = page.locator('[data-job="job-backup-docs"]');
+  await expect(job).toBeVisible();
+  const url = '**/api/v1/jobs';
+  const old = await holdResponse(page, url, { jobs: [], runs: [] });
+  await refresh(page);
+  await old.started;
+  const next = page.waitForResponse(url);
+  await refresh(page);
+  await next;
+  await old.finish();
+  await expect(job).toBeVisible();
+});
