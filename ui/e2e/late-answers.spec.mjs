@@ -26,3 +26,22 @@ test('a lost connection keeps the folder path and the folder list together', asy
   await expect(films).toBeVisible();
   await expect(page.locator('.notice.bad')).toBeVisible();
 });
+
+for (const link of [false, true]) {
+  test(`${link ? 'an email' : 'a password'} saved late leaves the other user’s form open`, async ({ page }) => {
+    await page.goto('/#/shares/users');
+    const open = async (name) => {
+      await page.getByRole('button', { name: `Actions for ${name}` }).click();
+      await page.getByRole('menuitem', { name: link ? 'Link email' : 'Set password' }).click();
+      return page.getByLabel(link ? 'SSO email' : 'New password');
+    };
+    await (await open('bob')).fill(link ? 'bob@example.com' : 'printer-password');
+    const held = await holdResponse(page, `**/users/bob/${link ? 'link' : 'password'}`, {});
+    await page.getByRole('button', { name: link ? 'Save email' : 'Save password' }).click();
+    await held.started;
+    const field = await open('alice');
+    await field.fill('typed-meanwhile');
+    await held.finish();
+    await expect(field).toHaveValue('typed-meanwhile');
+  });
+}

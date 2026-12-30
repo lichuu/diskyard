@@ -733,8 +733,11 @@
     } else {
       msg = `Password updated for "${target}".`;
       toast.ok(msg);
-      resetTarget = '';
-      resetPass = '';
+      // Another user's form may be open by now.
+      if (resetTarget === target) {
+        resetTarget = '';
+        resetPass = '';
+      }
     }
   }
 
@@ -774,8 +777,10 @@
     } else {
       msg = `Linked "${target}" to ${res.data.email || email}.`;
       toast.ok(msg);
-      linkTarget = '';
-      linkEmail = '';
+      if (linkTarget === target) {
+        linkTarget = '';
+        linkEmail = '';
+      }
       await loadAll();
     }
   }
