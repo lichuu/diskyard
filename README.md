@@ -160,7 +160,7 @@ ssh admin@nas.example.com sudo -u _diskyard diskyard mcp
 
 ## Limitations
 
-Diskyard doesn't manage containers or virtual machines and has no app store, but it runs fine alongside Docker or Proxmox. It needs systemd. The releases page has packages for Debian, Ubuntu and Arch Linux (x86-64 only), and NixOS can build it from this repository.
+Diskyard doesn't manage containers or virtual machines and has no app store, but it runs fine alongside Docker or Proxmox. It needs systemd. The releases page has packages for Debian and Ubuntu (x86-64 and 64-bit ARM) and for Arch Linux (x86-64), and NixOS can build it from this repository.
 
 ## Documentation
 
