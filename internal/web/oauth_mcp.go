@@ -795,6 +795,13 @@ func (s *Server) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
 		oauthJSONErr(w, http.StatusBadRequest, "invalid_grant", "The account that approved this is not allowed here.")
 		return
 	}
+	// The same for a demotion or deletion: it disconnected what was there
+	// then, which this connection may not have been.
+	if allowed, err := s.Auth.MayHold(ctx, grant.Actor, grant.Scopes); err != nil || !allowed {
+		_ = s.Store.DeleteOAuthGrant(ctx, grantID)
+		oauthJSONErr(w, http.StatusBadRequest, "invalid_grant", "The account that approved this may no longer give this access.")
+		return
+	}
 	_ = s.Store.AppendAudit(ctx, domain.AuditEntry{Actor: grant.Actor, Role: "admin", Action: "oauth.token", Target: tokens.KeyName, Outcome: "ok",
 		Detail: fmt.Sprintf("client_id=%s grant=%s scopes=%s", grant.ClientID, grantID, strings.Join(tokens.Scopes, ","))})
 	writeOAuthTokens(w, tokens)
