@@ -544,6 +544,13 @@ type rusticNode struct {
 	Mode  uint32 `json:"mode"`
 	UID   *int   `json:"uid"`
 	GID   *int   `json:"gid"`
+	// The ACLs are among them.
+	Xattrs []rusticXattr `json:"extended_attributes"`
+}
+
+type rusticXattr struct {
+	Name  string `json:"name"`
+	Value []byte `json:"value"`
 }
 
 // entry is the node as an item of the snapshot; dir is the folder that
@@ -939,9 +946,9 @@ func (r *rusticRepo) runLogged(ctx context.Context, logOut io.Writer, held []*os
 // does. Rustic writes the item it is given into the destination it is
 // given, so a file is restored into the folder it was in, and a folder
 // into a folder of its own; Diskyard makes those folders (only root can
-// open them until then) and afterwards gives a folder the owner, mode and
-// times it has in the snapshot, which Rustic leaves alone for the folder
-// it restores into.
+// open them until then) and afterwards gives a folder the owner, mode,
+// extended attributes (and so the ACLs) and times it has in the snapshot,
+// which Rustic leaves alone for the folder it restores into.
 //
 // Rustic has no check after a restore. With verify, every file restored
 // is compared, byte for byte, with what `rustic dump` reads of it from
@@ -980,7 +987,7 @@ func (r *rusticRepo) Restore(ctx context.Context, snapshot, p string, target *os
 		return err
 	}
 	if p != "" && self.Type == "dir" {
-		if err := applyRusticMeta(heldPath(dest), self); err != nil {
+		if err := applyRusticMeta(heldPath(dest), p, self, logOut); err != nil {
 			return fmt.Errorf("setting the owner and mode of the restored %s: %w", p, heldErr(dest, err))
 		}
 	}
@@ -991,9 +998,10 @@ func (r *rusticRepo) Restore(ctx context.Context, snapshot, p string, target *os
 }
 
 // applyRusticMeta gives folder dir, the heldPath of one or a path without
-// links, the owner, mode and times n has in the snapshot. The mode in Rustic's
-// listing is Go's os.FileMode, as restic stores it.
-func applyRusticMeta(dir string, n rusticNode) error {
+// links, the owner, mode, extended attributes and times item, which is n, has
+// in the snapshot. The mode in Rustic's listing is Go's os.FileMode, as restic
+// stores it.
+func applyRusticMeta(dir, item string, n rusticNode, logOut io.Writer) error {
 	if n.UID != nil && n.GID != nil {
 		if err := os.Chown(dir, *n.UID, *n.GID); err != nil {
 			return err
@@ -1013,6 +1021,24 @@ func applyRusticMeta(dir string, n rusticNode) error {
 	if n.Mode != 0 {
 		if err := os.Chmod(dir, perm); err != nil {
 			return err
+		}
+	}
+	for _, x := range n.Xattrs {
+		if x.Name != xattrACLAccess && x.Name != xattrACLDefault {
+			// As Rustic does for all below the folder.
+			if err := restoreXattr.set(dir, x.Name, x.Value, 0); err != nil {
+				_, _ = fmt.Fprintf(logOut, "The restored %s is without its attribute %q: %v\n", item, x.Name, err)
+			}
+			continue
+		}
+		held, closed, err := setACL(dir, x.Name, x.Value, mode)
+		switch {
+		case err != nil:
+			return err
+		case closed:
+			_, _ = fmt.Fprintf(logOut, "The destination cannot hold the ACL of %s, and its mode alone would let in more; only root can open the restored folder until you set its permissions\n", item)
+		case !held:
+			_, _ = fmt.Fprintf(logOut, "The destination cannot hold the ACL of %s; the restored folder has its owner and mode only\n", item)
 		}
 	}
 	mt, err1 := time.Parse(time.RFC3339Nano, n.Mtime)

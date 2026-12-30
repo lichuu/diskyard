@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -639,7 +640,7 @@ func TestRusticRestoreGivesAFolderItsOwnerModeAndTimes(t *testing.T) {
 	uid, gid := os.Getuid(), os.Getgid()
 	n := rusticNode{Type: "dir", Mode: uint32(os.ModeDir | os.ModeSetgid | 0o751), UID: &uid, GID: &gid, Mtime: "2020-01-02T03:04:05+00:00"}
 	d := t.TempDir()
-	if err := applyRusticMeta(d, n); err != nil {
+	if err := applyRusticMeta(d, "/srv/a", n, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	fi, err := os.Stat(d)

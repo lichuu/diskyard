@@ -2,7 +2,8 @@
 # Mounts an NFS export and an SMB share of this machine on a folder that
 # Diskyard holds open: the mount must be listed and unmounted under the
 # folder's own path, and land in that folder when the one above it is swapped
-# for a link as mount starts. See internal/driver/held_mount_realtools_test.go.
+# for a link as mount starts. A restore over a folder with a mount in it must be
+# refused. See internal/driver/held_mount_realtools_test.go.
 #
 # Run it as root in the shared test VM; the test binary is built on the
 # workstation:
@@ -56,5 +57,5 @@ for _ in $(seq 50); do (: </dev/tcp/127.0.0.1/445) 2>/dev/null && break; sleep 0
 
 mount --version
 TMPDIR="$dir/tmp" DISKYARD_MOUNT_SOURCES="nfs=127.0.0.1:$dir/export smb=//127.0.0.1/held" \
-	"$BIN" -test.run '^TestRealMountOnAHeldFolder$' -test.v -test.timeout 5m
-echo "OK: shares are mounted on the folder that was opened and listed under its own path."
+	"$BIN" -test.run '^TestReal(MountOnAHeldFolder|RestoreLeavesAFolderWithAMount)$' -test.v -test.timeout 5m
+echo "OK: shares are mounted on the folder that was opened and listed under its own path; a folder with a mount in it is not swapped."

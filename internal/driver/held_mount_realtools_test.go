@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 
+	"golang.org/x/sys/unix"
+
 	"diskyard/internal/domain"
 )
 
@@ -79,6 +81,42 @@ func TestRealMountOnAHeldFolder(t *testing.T) {
 					if _, types, _ := mountsAt(at); len(types) != 0 {
 						t.Errorf("still mounted: %q", types)
 					}
+				}
+			})
+		}
+	}
+}
+
+// A restore over a folder with a filesystem mounted in it is refused, also
+// where the folder is reached by another mount: the rename would take the
+// mount along.
+func TestRealRestoreLeavesAFolderWithAMount(t *testing.T) {
+	for _, engine := range []string{"", "rustic"} {
+		for _, bind := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, bind %v", domain.BackupEngineName(engine), bind), func(t *testing.T) {
+				s := newRestoreSwap(t, engine, "team/a", "")
+				sub := filepath.Join(s.dest, "cron.d/sub")
+				mustOK(t, os.Mkdir(sub, 0o755))
+				mustOK(t, unix.Mount("dytest", sub, "tmpfs", 0, "size=1m"))
+				t.Cleanup(func() { _ = unix.Unmount(sub, 0) })
+				mustOK(t, os.WriteFile(filepath.Join(sub, "live"), []byte("live"), 0o600))
+				if bind {
+					other := t.TempDir()
+					mustOK(t, unix.Mount(s.dest, other, "", unix.MS_BIND, ""))
+					t.Cleanup(func() { _ = unix.Unmount(other, 0) })
+					s.req.TargetDir, s.req.Path = other, filepath.Join(other, "cron.d")
+					layFiles(t, map[string]string{filepath.Join(s.req.Repo, s.req.Path, "job"): "backup"})
+				}
+				before := contentOf(t, s.dest)
+				s.req.InPlace = true
+				var log strings.Builder
+				_, err := NewLinux().RestoreBackup(t.Context(), s.req, testCreds, &log)
+				if err == nil || !strings.Contains(err.Error(), "another filesystem is mounted at "+sub) {
+					t.Errorf("%v\n%s", err, log.String())
+				}
+				wantUntouched(t, s.dest, before)
+				if types, err := mountTypes(sub); err != nil || len(types) != 1 {
+					t.Errorf("mounted on %s: %q %v", sub, types, err)
 				}
 			})
 		}

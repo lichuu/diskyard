@@ -253,6 +253,9 @@ func (h *LinuxHost) RestoreBackup(ctx context.Context, req domain.BackupRestoreR
 		if cur, err := os.Lstat(filepath.Join(heldPath(dest), name)); err == nil && cur.IsDir() && !sameDevice(cur, destInfo) {
 			return "", fmt.Errorf("%s is a separate filesystem (a mount point), so it cannot be swapped as a whole; restore the folders and files inside it instead, or restore it into a new folder", req.Path)
 		}
+		if err := refuseMountInside(dest, name, req.Path); err != nil {
+			return "", err
+		}
 	}
 
 	stamp := time.Now().UTC().Format("20060102-150405")
@@ -272,6 +275,13 @@ func (h *LinuxHost) RestoreBackup(ctx context.Context, req domain.BackupRestoreR
 			_, _ = fmt.Fprintf(logOut, "Removed the unfinished restore folder %s\n", work.Name())
 		}
 	}()
+
+	// What is restored has the ACLs the snapshot holds. An older restic, and
+	// Rustic for the folder it restores into, leave one that is there.
+	inherited, err := takeACLs(work)
+	if err != nil {
+		return "", err
+	}
 
 	if req.InPlace {
 		if err := checkExclusiveMove(work); err != nil {
@@ -293,7 +303,7 @@ func (h *LinuxHost) RestoreBackup(ctx context.Context, req domain.BackupRestoreR
 	}
 
 	if req.Path == "" {
-		if err := matchFolder(heldPath(work), destInfo); err != nil {
+		if err := inherited.likeDest(work, destInfo); err != nil {
 			return "", heldErr(work, err)
 		}
 		if err := syncRestored(work); err != nil {
@@ -316,7 +326,7 @@ func (h *LinuxHost) RestoreBackup(ctx context.Context, req domain.BackupRestoreR
 		if err := hoist(work, from, req.Path); err != nil {
 			return "", err
 		}
-		if err := matchFolder(heldPath(work), destInfo); err != nil {
+		if err := inherited.likeDest(work, destInfo); err != nil {
 			return "", heldErr(work, err)
 		}
 		if err := syncRestored(work); err != nil {
@@ -328,6 +338,10 @@ func (h *LinuxHost) RestoreBackup(ctx context.Context, req domain.BackupRestoreR
 
 	// Over the original: keep the current version beside it, then swap.
 	if err := syncRestored(work); err != nil {
+		return "", err
+	}
+	// Again: a restore takes long, and something may be mounted by now.
+	if err := refuseMountInside(dest, name, req.Path); err != nil {
 		return "", err
 	}
 	kept, err := keepBeforeRestore(dest, name, stamp)
@@ -455,12 +469,6 @@ func (f *folderFiller) holdCurrent(p string) (*os.File, error) {
 // hold the ACL it gets the owner and mode alone, unless those would let in
 // someone the ACL keeps out: then only root can open it.
 func (f *folderFiller) likeCurrentFolder(dir, current string) error {
-	// An ACL it inherited from the destination.
-	for _, attr := range []string{xattrACLAccess, xattrACLDefault} {
-		if err := restoreXattr.remove(dir, attr); err != nil && !errors.Is(err, unix.ENODATA) && !noACLs(err) {
-			return err
-		}
-	}
 	cur, err := f.holdCurrent(current)
 	var fi os.FileInfo
 	if err == nil {
@@ -483,32 +491,71 @@ func (f *folderFiller) likeCurrentFolder(dir, current string) error {
 		if err != nil {
 			return err
 		}
-		err = restoreXattr.set(dir, attr, buf[:n], 0)
-		if err != nil && !noACLs(err) {
+		held, closed, err := setACL(dir, attr, buf[:n], fi.Mode())
+		if err != nil {
 			return err
 		}
-		if err == nil {
-			continue
-		}
-		if !f.aclLeftOut {
+		if !held && !f.aclLeftOut {
 			f.aclLeftOut = true
 			_, _ = fmt.Fprintf(f.logOut, "The destination cannot hold ACLs: restored folders get the owner and mode of the current ones without their ACL\n")
 		}
-		// Only the access ACL says who may open the folder; a default
-		// ACL is for what is made in it later.
-		if attr == xattrACLAccess && modeWiderThanACL(fi.Mode(), buf[:n]) {
-			if err := restoreXattr.lchown(dir, 0, 0); err != nil {
-				return err
-			}
-			if err := os.Chmod(dir, 0o700); err != nil {
-				return err
-			}
+		if closed {
 			_, _ = fmt.Fprintf(f.logOut, "Without its ACL the mode of %s would let in more than the current folder does; only root can open the restored folder until you set its permissions\n", current)
 			return nil
 		}
 	}
 	_, _ = fmt.Fprintf(f.logOut, "The backup does not hold the owner and permissions of %s; the restored folder has those of the current one\n", current)
 	return nil
+}
+
+// setACL sets one of the two ACLs of a restored folder that has its owner and
+// mode. held is false where the disk cannot hold it. The folder is then closed
+// to all but root if the mode alone would let in more; only the access ACL
+// says who may open it, a default ACL is for what is made in it later.
+func setACL(dir, attr string, acl []byte, mode os.FileMode) (held, closed bool, err error) {
+	err = restoreXattr.set(dir, attr, acl, 0)
+	if err == nil || !noACLs(err) {
+		return err == nil, false, err
+	}
+	if attr != xattrACLAccess || !modeWiderThanACL(mode, acl) {
+		return false, false, nil
+	}
+	if err := restoreXattr.lchown(dir, 0, 0); err != nil {
+		return false, false, err
+	}
+	return false, true, os.Chmod(dir, 0o700)
+}
+
+// inheritedACLs are the ACLs a new folder got from the one it was made in.
+type inheritedACLs map[string][]byte
+
+// takeACLs removes the ACLs of the new folder work, so that nothing made in it
+// inherits them, and returns them.
+func takeACLs(work *os.File) (inheritedACLs, error) {
+	had := inheritedACLs{}
+	for _, attr := range []string{xattrACLAccess, xattrACLDefault} {
+		buf := make([]byte, 64<<10)
+		n, err := restoreXattr.get(heldPath(work), attr, buf)
+		if err == nil {
+			had[attr] = buf[:n]
+			err = restoreXattr.remove(heldPath(work), attr)
+		}
+		if err != nil && !errors.Is(err, unix.ENODATA) && !noACLs(err) {
+			return nil, heldErr(work, fmt.Errorf("removing the inherited ACL of %s: %w", work.Name(), err))
+		}
+	}
+	return had, nil
+}
+
+// likeDest gives the finished folder work back what it inherited and the
+// owner and mode of the destination it is in.
+func (had inheritedACLs) likeDest(work *os.File, dest os.FileInfo) error {
+	for attr, acl := range had {
+		if err := restoreXattr.set(heldPath(work), attr, acl, 0); err != nil {
+			return err
+		}
+	}
+	return matchFolder(heldPath(work), dest)
 }
 
 // modeWiderThanACL reports whether mode, applied without the access ACL
@@ -591,6 +638,51 @@ func matchFolder(dir string, like os.FileInfo) error {
 		}
 	}
 	return os.Chmod(dir, like.Mode()&(os.ModePerm|os.ModeSetgid|os.ModeSticky))
+}
+
+// refuseMountInside refuses an item that has another filesystem mounted in
+// it. The rename would take the live mount along to the copy that is kept, and
+// the restored files would lie on the disk around it.
+func refuseMountInside(dest *os.File, name, item string) error {
+	dir, err := os.Readlink(heldPath(dest))
+	if err != nil {
+		return err
+	}
+	raw, err := os.ReadFile(sourceMountinfoPath)
+	if err != nil {
+		return err
+	}
+	if at := mountInside(string(raw), dir, name); at != "" {
+		return fmt.Errorf("another filesystem is mounted at %s, so %s cannot be swapped as a whole; restore the folders and files inside it instead, or restore it into a new folder", at, item)
+	}
+	return nil
+}
+
+// mountInside returns where something is mounted on name in dir or below it,
+// "" for nowhere. dir has no links. Folders are compared by their place in
+// their filesystem: a mount goes along with a folder that is renamed, also
+// when the rename reaches it by another mount of the same filesystem.
+func mountInside(mountinfo, dir, name string) string {
+	mounts := parseMountinfo(mountinfo)
+	byID := make(map[string]mountEntry, len(mounts))
+	var around mountEntry // the mount dir is on
+	for _, m := range mounts {
+		byID[m.id] = m
+		if pathUnder(dir, m.point) && len(m.point) >= len(around.point) {
+			around = m
+		}
+	}
+	within := func(m mountEntry, p string) string {
+		return filepath.Join(m.root, strings.TrimPrefix(p, m.point))
+	}
+	item := within(around, filepath.Join(dir, name))
+	for _, m := range mounts {
+		on, ok := byID[m.parent]
+		if ok && m.id != on.id && on.dev == around.dev && pathUnder(within(on, m.point), item) {
+			return m.point
+		}
+	}
+	return ""
 }
 
 func sameDevice(a, b os.FileInfo) bool {

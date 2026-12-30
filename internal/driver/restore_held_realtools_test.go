@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"diskyard/internal/domain"
 )
 
@@ -41,6 +43,12 @@ func ownedTree(t *testing.T, dir string) map[string]string {
 			what = readText(t, p)
 		case fi.Mode()&os.ModeSymlink != 0:
 			what, _ = os.Readlink(p)
+		}
+		for _, attr := range []string{xattrACLAccess, xattrACLDefault, "user.note"} {
+			buf := make([]byte, 1024)
+			if n, err := unix.Lgetxattr(p, attr, buf); err == nil {
+				what += fmt.Sprintf(" %s=%x", attr, buf[:n])
+			}
 		}
 		out[strings.TrimPrefix(p, dir)] = fmt.Sprintf("%v %d:%d %d.%d %s", fi.Mode(), st.Uid, st.Gid, st.Mtim.Sec, st.Mtim.Nsec, what)
 		return nil
@@ -101,6 +109,12 @@ func realHeldRestore(t *testing.T, engine, bin, item, how, swap string) {
 		}
 		mustOK(t, os.Chown(p, 1234, 2345))
 		mustOK(t, os.Chmod(p, mode))
+		if p == orig {
+			// sub has none, and must not get this one's or the destination's.
+			mustOK(t, unix.Setxattr(p, xattrACLAccess, namedUserACL(t, 1002, 7, 5), 0))
+			mustOK(t, unix.Setxattr(p, xattrACLDefault, namedUserACL(t, 1002, 5, 5), 0))
+			mustOK(t, unix.Setxattr(p, "user.note", []byte("kept"), 0))
+		}
 		mustOK(t, os.Chtimes(p, when, when))
 	}
 
@@ -125,6 +139,10 @@ func realHeldRestore(t *testing.T, engine, bin, item, how, swap string) {
 	}
 
 	want := ownedTree(t, filepath.Join(top, item))
+	if len(want[""]) < 40 && item == "cron.d" {
+		t.Fatalf("the ACL is not in %q", want[""])
+	}
+	mustOK(t, unix.Setxattr(top, xattrACLDefault, namedUserACL(t, 4321, 7, 7), 0))
 	live := filepath.Join(top, item)
 	if item != "cron.d/sub" {
 		live = filepath.Join(orig, "job")

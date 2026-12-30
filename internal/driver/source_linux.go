@@ -145,6 +145,7 @@ func lookAtFolder(path string) (folderLook, error) {
 type mountEntry struct {
 	root, point, fsType, source, super string
 	id, parent                         string // the kernel's numbers, which mount is on which
+	dev                                string // the same for all mounts of one filesystem
 }
 
 // parseMountinfo reads /proc/self/mountinfo: the mounts that can be reached, in
@@ -168,6 +169,7 @@ func parseMountinfo(raw string) []mountEntry {
 			point:  unescapeMountPath(f[4]),
 			id:     f[0],
 			parent: f[1],
+			dev:    f[2],
 		}
 		if sep > 0 && sep+2 < len(f) {
 			e.fsType, e.source = f[sep+1], unescapeMountPath(f[sep+2])

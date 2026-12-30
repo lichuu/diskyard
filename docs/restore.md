@@ -29,7 +29,7 @@ On Windows, a share with [Previous versions](shares.md#previous-versions) shows 
 **Restore** on a backup job's card lists the job's backups, newest first. Choose one, browse it, and pick a file or folder, or **Restore everything…**:
 
 - **Into a new folder** (the default) restores beside the original. Nothing is overwritten.
-- **Over the original** replaces the current files. The current version is kept beside it; files added since the backup stay only in that kept copy.
+- **Over the original** replaces the current files. The current version is kept beside it; files added since the backup stay only in that kept copy. A folder that is a mount point, or has another disk or dataset mounted somewhere in it, cannot be replaced as a whole: restore what is inside it, or restore into a new folder.
 
 Diskyard restores only into the share roots. It reads the backup with the program of the job, or with Rustic where restic is not installed; `--engine rustic` or `--engine restic` on the commands below chooses one. Both read every backup, whichever made it. A backup made with Rustic does not hold the owner and permissions of the backed-up folder itself: a whole share gets those of the folder that is there now, or is open to `root` only when there is none.
 

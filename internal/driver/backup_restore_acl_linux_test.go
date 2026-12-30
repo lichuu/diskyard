@@ -220,3 +220,145 @@ func TestRestoreOverTheOriginalKeepsTheACL(t *testing.T) {
 		}
 	}
 }
+
+// namedUserACL lets in uid with perm, and the owning group with group.
+func namedUserACL(t *testing.T, uid uint32, perm, group uint16) []byte {
+	t.Helper()
+	none := ^uint32(0)
+	return aclBytes(t, aclEntry{aclTagUserObj, 7, none}, aclEntry{aclTagUser, perm, uid}, aclEntry{aclTagGroupObj, group, none},
+		aclEntry{aclTagMask, perm | group, none}, aclEntry{aclTagOther, 0, none})
+}
+
+func aclOf(t *testing.T, dir, attr string) []byte {
+	t.Helper()
+	buf := make([]byte, 1024)
+	n, err := unix.Getxattr(dir, attr, buf)
+	if errors.Is(err, unix.ENODATA) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return buf[:n]
+}
+
+// aclFolder is a folder on a disk with ACLs.
+func aclFolder(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := unix.Setxattr(dir, xattrACLDefault, namedUserACL(t, 4321, 7, 7), 0); err != nil {
+		t.Skipf("no ACLs here: %v", err)
+	}
+	return dir
+}
+
+// Rustic leaves alone the folder it restores into: Diskyard sets its ACLs.
+func TestRusticFolderGetsItsACLsBack(t *testing.T) {
+	dir := aclFolder(t)
+	access, deflt := namedUserACL(t, 1002, 7, 5), namedUserACL(t, 1002, 5, 5)
+	n := rusticNode{Type: "dir", Mode: uint32(os.ModeDir | os.ModeSetgid | 0o770), Mtime: "2020-01-02T03:04:05Z",
+		Xattrs: []rusticXattr{{xattrACLDefault, deflt}, {"user.note", []byte("kept")}, {"no.such.kind", []byte("x")}, {xattrACLAccess, access}}}
+	var log bytes.Buffer
+	if err := applyRusticMeta(dir, "/srv/a", n, &log); err != nil {
+		t.Fatal(err)
+	}
+	if got := aclOf(t, dir, xattrACLAccess); !bytes.Equal(got, access) {
+		t.Errorf("access ACL %x, want %x", got, access)
+	}
+	if got := aclOf(t, dir, xattrACLDefault); !bytes.Equal(got, deflt) {
+		t.Errorf("default ACL %x, want %x", got, deflt)
+	}
+	if got := aclOf(t, dir, "user.note"); string(got) != "kept" {
+		t.Errorf("attribute %q", got)
+	}
+	if fi, err := os.Stat(dir); err != nil || fi.Mode() != os.ModeDir|os.ModeSetgid|0o770 || fi.ModTime().Year() != 2020 {
+		t.Errorf("%v %v", fi, err)
+	}
+	if got := log.String(); strings.Count(got, "\n") != 1 || !strings.Contains(got, `"no.such.kind"`) {
+		t.Errorf("log %q", got)
+	}
+}
+
+func TestRusticFolderWhereNoACLsAreHeld(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		group       uint16 // what the owning group may do; its mode says rwx
+		mode        os.FileMode
+		wantMode    os.FileMode
+		wantRoot    bool
+		wantLog     string
+		dropDefault bool
+	}{
+		{"the mode lets in no more", 7, 0o770, 0o770, false, "has its owner and mode only", false},
+		{"the mode would let in more", 5, 0o770, 0o700, true, "only root can open", false},
+		{"a default ACL alone closes nothing", 5, 0o770, 0o770, false, "has its owner and mode only", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &fakeACLs{setErr: unix.EOPNOTSUPP}
+			fake.install(t)
+			attr := xattrACLAccess
+			if tc.dropDefault {
+				attr = xattrACLDefault
+			}
+			dir := t.TempDir()
+			n := rusticNode{Type: "dir", Mode: uint32(os.ModeDir | tc.mode), Xattrs: []rusticXattr{{attr, namedUserACL(t, 1002, 7, tc.group)}}}
+			var log bytes.Buffer
+			if err := applyRusticMeta(dir, "/srv/a", n, &log); err != nil {
+				t.Fatal(err)
+			}
+			if fi, err := os.Stat(dir); err != nil || fi.Mode().Perm() != tc.wantMode {
+				t.Errorf("mode %v %v, want %v", fi.Mode(), err, tc.wantMode)
+			}
+			if (len(fake.chowned) == 1) != tc.wantRoot || !strings.Contains(log.String(), tc.wantLog) {
+				t.Errorf("given to root %q, log %q", fake.chowned, log.String())
+			}
+		})
+	}
+	(&fakeACLs{setErr: unix.EIO}).install(t)
+	n := rusticNode{Type: "dir", Mode: uint32(os.ModeDir | 0o750), Xattrs: []rusticXattr{{xattrACLAccess, namedUserACL(t, 1, 5, 5)}}}
+	if err := applyRusticMeta(t.TempDir(), "/srv/a", n, &bytes.Buffer{}); !errors.Is(err, unix.EIO) {
+		t.Errorf("a disk error: %v", err)
+	}
+}
+
+// The restore folder must hand nothing on that it inherited itself, and has it
+// again when it is done.
+func TestRestoreFolderHandsNoACLOn(t *testing.T) {
+	dir := aclFolder(t)
+	dest, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dest.Close()
+	info, _ := dest.Stat()
+	work, err := makeRestoreFolder(dest, "diskyard-restore-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer work.Close()
+	if aclOf(t, work.Name(), xattrACLDefault) == nil {
+		t.Fatal("the new folder inherited nothing: this test shows nothing")
+	}
+	had, err := takeACLs(work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	below := filepath.Join(work.Name(), "private")
+	if err := os.Mkdir(below, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{work.Name(), below} {
+		if a, b := aclOf(t, d, xattrACLAccess), aclOf(t, d, xattrACLDefault); a != nil || b != nil {
+			t.Errorf("%s has ACLs: %x %x", d, a, b)
+		}
+	}
+	if err := had.likeDest(work, info); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := aclOf(t, work.Name(), xattrACLDefault), aclOf(t, dir, xattrACLDefault); !bytes.Equal(got, want) {
+		t.Errorf("the finished folder's default ACL is %x, want %x", got, want)
+	}
+	if fi, _ := work.Stat(); fi.Mode() != info.Mode() {
+		t.Errorf("mode %v, want %v", fi.Mode(), info.Mode())
+	}
+}
