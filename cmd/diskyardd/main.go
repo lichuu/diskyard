@@ -54,6 +54,7 @@ func main() {
 	} else {
 		h := driver.NewLinux()
 		h.DeclarativeUsers = policy.DeclarativeUsers
+		h.ShareRoots = policy.ShareRoots
 		if *stateDir != "" {
 			if err := os.MkdirAll(*stateDir, 0o700); err != nil {
 				log.Printf("warning: state directory %s: %v; storage operations are not kept across restarts", *stateDir, err)

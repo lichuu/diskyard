@@ -75,7 +75,7 @@ esac
 	if !slices.Equal(got, want) {
 		t.Errorf("newest first:\n got %q\nwant %q", got, want)
 	}
-	oldest := listLocalBtrfsSnapshots(context.Background(), snapDir)
+	oldest := listLocalBtrfsSnapshots(context.Background(), heldForTest(t, snapDir))
 	if want := []string{"e-mtime", "d-command", "b-tie", "c-tie", "a-newest"}; !slices.Equal(oldest, want) {
 		t.Errorf("oldest first: got %q, want %q", oldest, want)
 	}

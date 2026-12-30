@@ -567,6 +567,7 @@ exit 1
 	saved := toolDirs
 	toolDirs = []string{binDir}
 	t.Cleanup(func() { toolDirs = saved })
+	standInDestroy(t)
 
 	h := NewLinux()
 	var buf bytes.Buffer
@@ -667,6 +668,7 @@ exit 1
 	saved := toolDirs
 	toolDirs = []string{binDir}
 	t.Cleanup(func() { toolDirs = saved })
+	standInDestroy(t)
 	return logFile
 }
 

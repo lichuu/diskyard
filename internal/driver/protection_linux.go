@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"diskyard/internal/domain"
+
+	"golang.org/x/sys/unix"
 )
 
 func init() {
@@ -601,11 +603,13 @@ func (h *LinuxHost) ListSnapshots(ctx context.Context, shareName, sharePath stri
 		}
 	}
 	// Btrfs .snapshots directory fallback
-	snapDir, err := btrfsSnapDir(sharePath, false)
+	share, snapDir, err := h.btrfsSnapDir(sharePath, false)
 	if err != nil {
 		return []domain.Snapshot{}, nil
 	}
-	entries, err := os.ReadDir(snapDir)
+	defer share.Close()
+	defer snapDir.Close()
+	entries, err := os.ReadDir(heldPath(snapDir))
 	if err != nil {
 		return []domain.Snapshot{}, nil
 	}
@@ -691,12 +695,13 @@ func (h *LinuxHost) CreateSnapshot(ctx context.Context, shareName, sharePath, sn
 		}
 	}
 	if findTool("btrfs") != "" {
-		snapDir, err := btrfsSnapDir(sharePath, true)
+		share, snapDir, err := h.btrfsSnapDir(sharePath, true)
 		if err != nil {
 			return domain.Snapshot{}, err
 		}
-		dest := filepath.Join(snapDir, snapName)
-		_, stderr, code, err := runTool(ctx, "btrfs", []string{"subvolume", "snapshot", "-r", sharePath, dest}, "")
+		defer share.Close()
+		defer snapDir.Close()
+		_, stderr, code, err := snapshotHeldSubvolume(ctx, share, snapDir, snapName)
 		if err != nil || code != 0 {
 			return domain.Snapshot{}, fmt.Errorf("btrfs snapshot: %s %v", strings.TrimSpace(stderr), err)
 		}
@@ -719,14 +724,14 @@ func (h *LinuxHost) DeleteSnapshot(ctx context.Context, _, sharePath, snapName s
 		}
 	}
 	if findTool("btrfs") != "" {
-		snapDir, err := btrfsSnapDir(sharePath, false)
+		share, snapDir, err := h.btrfsSnapDir(sharePath, false)
 		if err != nil {
 			return err
 		}
-		dest := filepath.Join(snapDir, snapName)
-		_, stderr, code, err := runTool(ctx, "btrfs", []string{"subvolume", "delete", dest}, "")
-		if err != nil || code != 0 {
-			return fmt.Errorf("btrfs subvolume delete: %s %v", strings.TrimSpace(stderr), err)
+		defer share.Close()
+		defer snapDir.Close()
+		if err := destroySubvolume(snapDir, snapName); err != nil {
+			return fmt.Errorf("btrfs subvolume delete: %s: %w", filepath.Join(snapDir.Name(), snapName), err)
 		}
 		return nil
 	}
@@ -1274,8 +1279,8 @@ func buildBtrfsReceiveCommand(btrfsBin, sshBin, targetDir, sshHost string) (stri
 }
 
 // listLocalBtrfsSnapshots lists snapshot directories in dir ordered oldest-first.
-func listLocalBtrfsSnapshots(ctx context.Context, dir string) []string {
-	entries, err := os.ReadDir(dir)
+func listLocalBtrfsSnapshots(ctx context.Context, dir *os.File) []string {
+	entries, err := os.ReadDir(heldPath(dir))
 	if err != nil {
 		return nil
 	}
@@ -1304,15 +1309,22 @@ func listLocalBtrfsSnapshots(ctx context.Context, dir string) []string {
 	return out
 }
 
-func listTargetBtrfsSnapshots(ctx context.Context, sshHost, targetDir string) ([]string, bool) {
-	if sshHost != "" {
-		out, _, code, err := runTool(ctx, "ssh", []string{"-o", "BatchMode=yes", "--", sshHost, "ls", "-1", targetDir}, "")
+// btrfsTarget is the folder a replication copies to: dir on sshHost, or here
+// when sshHost is empty, and then held.
+type btrfsTarget struct {
+	sshHost, dir string
+	held         *os.File
+}
+
+func listTargetBtrfsSnapshots(ctx context.Context, target btrfsTarget) ([]string, bool) {
+	if target.sshHost != "" {
+		out, _, code, err := runTool(ctx, "ssh", []string{"-o", "BatchMode=yes", "--", target.sshHost, "ls", "-1", target.dir}, "")
 		if err != nil || code != 0 {
 			return nil, false
 		}
 		return parseBtrfsRemoteSnapshots(out), true
 	}
-	entries, err := os.ReadDir(targetDir)
+	entries, err := os.ReadDir(heldPath(target.held))
 	if err != nil {
 		return nil, false
 	}
@@ -1327,11 +1339,11 @@ func listTargetBtrfsSnapshots(ctx context.Context, sshHost, targetDir string) ([
 
 // pruneLocalBtrfsReplSnapshots removes the job's snapshots on the share
 // except keep, the newest, which the next run sends against.
-func pruneLocalBtrfsReplSnapshots(ctx context.Context, snapDir, stem, keep string, snaps []string, logOut io.Writer) {
+func pruneLocalBtrfsReplSnapshots(snapDir *os.File, stem, keep string, snaps []string, logOut io.Writer) {
 	for _, name := range replSnapshotsToRemove(snaps, stem, keep, 1) {
-		full := filepath.Join(snapDir, name)
-		if _, stderr, code, err := runTool(ctx, "btrfs", []string{"subvolume", "delete", full}, ""); err != nil || code != 0 {
-			_, _ = fmt.Fprintf(logOut, "Could not remove old Btrfs replication snapshot %s: %s %v\n", full, strings.TrimSpace(stderr), err)
+		full := filepath.Join(snapDir.Name(), name)
+		if err := destroySubvolume(snapDir, name); err != nil {
+			_, _ = fmt.Fprintf(logOut, "Could not remove old Btrfs replication snapshot %s: %v\n", full, err)
 			continue
 		}
 		_, _ = fmt.Fprintf(logOut, "Removed old Btrfs replication snapshot %s\n", full)
@@ -1342,57 +1354,103 @@ func pruneLocalBtrfsReplSnapshots(ctx context.Context, snapDir, stem, keep strin
 // copy, keeping the keepN newest and always newest, the one just sent, which
 // the next run sends against. The names carry the time, so sorted they are
 // oldest first.
-func pruneTargetBtrfsReplSnapshots(ctx context.Context, sshHost, targetDir, stem, newest string, keepN int, snaps []string, logOut io.Writer) {
+func pruneTargetBtrfsReplSnapshots(ctx context.Context, target btrfsTarget, stem, newest string, keepN int, snaps []string, logOut io.Writer) {
 	sorted := slices.Clone(snaps)
 	slices.Sort(sorted)
 	for _, name := range replSnapshotsToRemove(sorted, stem, newest, keepN) {
-		deleteTargetBtrfsSubvolume(ctx, sshHost, targetDir, name, logOut)
+		deleteTargetBtrfsSubvolume(ctx, target, name, logOut)
 	}
 }
 
 // deleteTargetBtrfsSubvolume removes one of the job's subvolumes on the copy.
-// Names are checked against SnapNameRe, and targetDir against
+// Names are checked against SnapNameRe, and target.dir against
 // ValidateBtrfsTargetDir, so the ssh command line carries no shell
 // metacharacters.
-func deleteTargetBtrfsSubvolume(ctx context.Context, sshHost, targetDir, name string, logOut io.Writer) {
+func deleteTargetBtrfsSubvolume(ctx context.Context, target btrfsTarget, name string, logOut io.Writer) {
 	if !domain.SnapNameRe.MatchString(name) {
 		return
 	}
-	full := path.Join(targetDir, name)
+	full := path.Join(target.dir, name)
 	var stderr string
 	var code int
 	var err error
-	if sshHost != "" {
-		_, stderr, code, err = runTool(ctx, "ssh", []string{"-o", "BatchMode=yes", "--", sshHost, "btrfs", "subvolume", "delete", full}, "")
+	if target.sshHost != "" {
+		_, stderr, code, err = runTool(ctx, "ssh", []string{"-o", "BatchMode=yes", "--", target.sshHost, "btrfs", "subvolume", "delete", full}, "")
 	} else {
-		_, stderr, code, err = runTool(ctx, "btrfs", []string{"subvolume", "delete", full}, "")
+		err = destroySubvolume(target.held, name)
 	}
 	if err != nil || code != 0 {
-		_, _ = fmt.Fprintf(logOut, "Could not remove Btrfs replication snapshot %s on the copy: %s %v\n", full, strings.TrimSpace(stderr), err)
+		_, _ = fmt.Fprintf(logOut, "Could not remove Btrfs replication snapshot %s on the copy: %s\n", full, strings.TrimSpace(fmt.Sprintf("%s %v", strings.TrimSpace(stderr), err)))
 		return
 	}
 	_, _ = fmt.Fprintf(logOut, "Removed Btrfs replication snapshot %s on the copy\n", full)
 }
 
-// btrfsSnapDir returns <sharePath>/.snapshots, creating it when create is set.
+// checkShareRoots wants real, the path without links that is about to be
+// opened, to be a share root or inside one.
+func (h *LinuxHost) checkShareRoots(name, real string) error {
+	// insideRealRoots takes only what is below a root.
+	if len(h.ShareRoots) > 0 && !insideRealRoots(h.ShareRoots, filepath.Join(real, ".snapshots")) {
+		return fmt.Errorf("%s is outside allowed share roots", name)
+	}
+	return nil
+}
+
+// btrfsSnapDir opens the share's folder and its .snapshots, which it makes
+// when create is set. The caller closes both.
 // Share users can write to the share, so .snapshots may have been planted as
 // a symlink; btrfs run as root would then create or delete subvolumes
 // wherever it points. Anything but a real directory is refused.
-func btrfsSnapDir(sharePath string, create bool) (string, error) {
-	snapDir := filepath.Join(sharePath, ".snapshots")
+func (h *LinuxHost) btrfsSnapDir(sharePath string, create bool) (share, snapDir *os.File, err error) {
+	path := filepath.Join(sharePath, ".snapshots")
+	real, err := filepath.EvalSymlinks(sharePath)
+	if err != nil {
+		return nil, nil, fmt.Errorf("snapshot dir %s: %w", path, err)
+	}
+	if err := h.checkShareRoots(sharePath, real); err != nil {
+		return nil, nil, err
+	}
+	share, err = holdDir(real, sharePath)
+	if err != nil {
+		return nil, nil, fmt.Errorf("snapshot dir %s: %w", path, err)
+	}
 	if create {
-		if err := os.Mkdir(snapDir, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
-			return "", fmt.Errorf("create snapshot dir %s: %w", snapDir, err)
+		if err := unix.Mkdirat(int(share.Fd()), ".snapshots", 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+			_ = share.Close()
+			return nil, nil, fmt.Errorf("create snapshot dir %s: %w", path, &os.PathError{Op: "mkdir", Path: path, Err: err})
 		}
 	}
-	fi, err := os.Lstat(snapDir)
+	snapDir, err = holdSubdir(share, ".snapshots")
 	if err != nil {
-		return "", fmt.Errorf("snapshot dir %s: %w", snapDir, err)
+		_ = share.Close()
+		if errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.ELOOP) {
+			return nil, nil, fmt.Errorf("snapshot dir %s is not a plain directory (symlinks are refused)", path)
+		}
+		return nil, nil, fmt.Errorf("snapshot dir %s: %w", path, err)
 	}
-	if !fi.IsDir() {
-		return "", fmt.Errorf("snapshot dir %s is not a plain directory (symlinks are refused)", snapDir)
+	return share, snapDir, nil
+}
+
+// snapshotHeldSubvolume makes the read-only snapshot name of share in snapDir.
+func snapshotHeldSubvolume(ctx context.Context, share, snapDir *os.File, name string) (string, string, int, error) {
+	return runToolHeld(ctx, "btrfs", []string{"subvolume", "snapshot", "-r", heldArg(0), filepath.Join(heldArg(1), name)}, "", share, snapDir)
+}
+
+// holdBtrfsTarget opens the folder a local replication copies to and makes
+// what is missing of its path.
+func (h *LinuxHost) holdBtrfsTarget(dir string) (*os.File, error) {
+	real, err := RealPath(dir)
+	if err != nil {
+		return nil, err
 	}
-	return snapDir, nil
+	if err := h.checkShareRoots(dir, real); err != nil {
+		return nil, err
+	}
+	fd, err := walkDirNoFollow(real, true)
+	if err != nil {
+		return nil, &os.PathError{Op: "mkdir", Path: dir, Err: err}
+	}
+	return os.NewFile(uintptr(fd), dir), nil
 }
 
 func (h *LinuxHost) runBtrfsReplication(ctx context.Context, jobID, sharePath, targetDir, sshHost string, keepOnCopy int, logOut io.Writer) (string, error) {
@@ -1403,21 +1461,31 @@ func (h *LinuxHost) runBtrfsReplication(ctx context.Context, jobID, sharePath, t
 	if btrfsBin == "" {
 		return "", errors.New("btrfs is not installed")
 	}
-	snapDir, err := btrfsSnapDir(sharePath, true)
+	share, snapDir, err := h.btrfsSnapDir(sharePath, true)
 	if err != nil {
 		return "", err
 	}
+	defer share.Close()
+	defer snapDir.Close()
 
 	stem := "repl-"
 	if jobID != "" {
 		stem = replSnapshotStem(jobID)
 	}
 	snapName := stem + time.Now().UTC().Format(domain.SnapTimeLayout)
-	snapPath := filepath.Join(snapDir, snapName)
-	if _, stderr, code, err := runTool(ctx, "btrfs", []string{"subvolume", "snapshot", "-r", sharePath, snapPath}, ""); err != nil || code != 0 {
+	snapPath := filepath.Join(snapDir.Name(), snapName)
+	if _, stderr, code, err := snapshotHeldSubvolume(ctx, share, snapDir, snapName); err != nil || code != 0 {
 		return "", fmt.Errorf("btrfs snapshot %s: %s %v", snapPath, strings.TrimSpace(stderr), err)
 	}
 	_, _ = fmt.Fprintf(logOut, "Created read-only Btrfs snapshot %s for replication to %s\n", snapPath, targetDir)
+
+	// Closed after the clean-up below, which works in it.
+	target := btrfsTarget{sshHost: sshHost, dir: targetDir}
+	defer func() {
+		if target.held != nil {
+			_ = target.held.Close()
+		}
+	}()
 
 	// A snapshot that did not reach the copy must not stay behind: the target
 	// may hold a partly received subvolume of the same name, and the next run
@@ -1434,44 +1502,51 @@ func (h *LinuxHost) runBtrfsReplication(ctx context.Context, jobID, sharePath, t
 		}
 		cleanupCtx := context.WithoutCancel(ctx)
 		if remoteListedBefore && !slices.Contains(remoteBefore, snapName) {
-			if after, ok := listTargetBtrfsSnapshots(cleanupCtx, sshHost, targetDir); ok && slices.Contains(after, snapName) {
-				deleteTargetBtrfsSubvolume(cleanupCtx, sshHost, targetDir, snapName, logOut)
+			if after, ok := listTargetBtrfsSnapshots(cleanupCtx, target); ok && slices.Contains(after, snapName) {
+				deleteTargetBtrfsSubvolume(cleanupCtx, target, snapName, logOut)
 			}
 		}
-		if _, stderr, code, err := runTool(cleanupCtx, "btrfs", []string{"subvolume", "delete", snapPath}, ""); err != nil || code != 0 {
-			_, _ = fmt.Fprintf(logOut, "Could not remove unsent Btrfs snapshot %s: %s %v\n", snapPath, strings.TrimSpace(stderr), err)
+		if err := destroySubvolume(snapDir, snapName); err != nil {
+			_, _ = fmt.Fprintf(logOut, "Could not remove unsent Btrfs snapshot %s: %v\n", snapPath, err)
 			return
 		}
 		_, _ = fmt.Fprintf(logOut, "Removed unsent Btrfs snapshot %s\n", snapPath)
 	}()
 
 	if sshHost == "" {
-		if err := os.MkdirAll(targetDir, 0o755); err != nil {
+		if target.held, err = h.holdBtrfsTarget(targetDir); err != nil {
 			return "", fmt.Errorf("prepare target dir %s: %w", targetDir, err)
 		}
 	}
 
 	localSnaps := listLocalBtrfsSnapshots(ctx, snapDir)
-	remoteSnaps, remoteOK := listTargetBtrfsSnapshots(ctx, sshHost, targetDir)
+	remoteSnaps, remoteOK := listTargetBtrfsSnapshots(ctx, target)
 	remoteBefore, remoteListedBefore = remoteSnaps, remoteOK
 	parentSnap := ""
 	if remoteOK {
 		parentSnap = selectBtrfsParentSnapshot(localSnaps, remoteSnaps, snapName)
 	}
 
-	sendArgs := buildBtrfsSendArgs(snapDir, parentSnap, snapName)
+	sendArgs := buildBtrfsSendArgs(heldArg(0), parentSnap, snapName)
 	if parentSnap != "" {
 		_, _ = fmt.Fprintf(logOut, "Sending incremental Btrfs stream from %s to %s\n", parentSnap, snapName)
 	} else {
 		_, _ = fmt.Fprintf(logOut, "No common Btrfs snapshot on %s; sending initial full stream %s\n", targetDir, snapName)
 	}
 	sendCmd := stopGently(exec.CommandContext(ctx, btrfsBin, sendArgs...))
+	sendCmd.ExtraFiles = []*os.File{snapDir}
 
-	recvProg, recvArgs, err := buildBtrfsReceiveCommand(btrfsBin, findTool("ssh"), targetDir, sshHost)
+	recvDir := targetDir
+	var recvHeld []*os.File
+	if target.held != nil {
+		recvDir, recvHeld = heldArg(0), []*os.File{target.held}
+	}
+	recvProg, recvArgs, err := buildBtrfsReceiveCommand(btrfsBin, findTool("ssh"), recvDir, sshHost)
 	if err != nil {
 		return "", err
 	}
 	recvCmd := stopGently(exec.CommandContext(ctx, recvProg, recvArgs...))
+	recvCmd.ExtraFiles = recvHeld
 
 	pr, pw, err := os.Pipe()
 	if err != nil {
@@ -1479,9 +1554,10 @@ func (h *LinuxHost) runBtrfsReplication(ctx context.Context, jobID, sharePath, t
 	}
 	log := &lockedWriter{w: logOut}
 	var sendTail, recvTail tailBuffer
-	recvOut := io.MultiWriter(log, &recvTail)
+	sendOut := &heldNamesWriter{w: io.MultiWriter(log, &sendTail), names: heldNames(sendCmd.ExtraFiles)}
+	recvOut := &heldNamesWriter{w: io.MultiWriter(log, &recvTail), names: heldNames(recvCmd.ExtraFiles)}
 	sendCmd.Stdout = pw
-	sendCmd.Stderr = io.MultiWriter(log, &sendTail)
+	sendCmd.Stderr = sendOut
 	recvCmd.Stdin = pr
 	recvCmd.Stdout = recvOut
 	recvCmd.Stderr = recvOut
@@ -1500,6 +1576,8 @@ func (h *LinuxHost) runBtrfsReplication(ctx context.Context, jobID, sharePath, t
 	_ = pr.Close()
 	sendErr := sendCmd.Wait()
 	recvErr := recvCmd.Wait()
+	sendOut.flush()
+	recvOut.flush()
 	switch {
 	case sendErr != nil && recvErr != nil:
 		// receive usually fails only because the stream broke off.
@@ -1512,9 +1590,9 @@ func (h *LinuxHost) runBtrfsReplication(ctx context.Context, jobID, sharePath, t
 	succeeded = true
 
 	if jobID != "" {
-		if postRemote, ok := listTargetBtrfsSnapshots(ctx, sshHost, targetDir); ok && slices.Contains(postRemote, snapName) {
-			pruneLocalBtrfsReplSnapshots(ctx, snapDir, stem, snapName, listLocalBtrfsSnapshots(ctx, snapDir), logOut)
-			pruneTargetBtrfsReplSnapshots(ctx, sshHost, targetDir, stem, snapName, replKeepOnCopy(keepOnCopy), postRemote, logOut)
+		if postRemote, ok := listTargetBtrfsSnapshots(ctx, target); ok && slices.Contains(postRemote, snapName) {
+			pruneLocalBtrfsReplSnapshots(snapDir, stem, snapName, listLocalBtrfsSnapshots(ctx, snapDir), logOut)
+			pruneTargetBtrfsReplSnapshots(ctx, target, stem, snapName, replKeepOnCopy(keepOnCopy), postRemote, logOut)
 		}
 	}
 

@@ -61,13 +61,12 @@ var readBtrfsCreationTime = func(path string) (time.Time, bool) {
 // btrfsSnapshotTime is when the snapshot de in dir was made. The folder's own
 // mtime is the share's mtime at that moment, so Btrfs is asked first: the
 // kernel, then the btrfs command, which costs a process for each snapshot.
-func btrfsSnapshotTime(ctx context.Context, dir string, de os.DirEntry, haveBtrfs bool) time.Time {
+func btrfsSnapshotTime(ctx context.Context, dir *os.File, de os.DirEntry, haveBtrfs bool) time.Time {
 	if haveBtrfs {
-		path := filepath.Join(dir, de.Name())
-		if at, ok := readBtrfsCreationTime(path); ok {
+		if at, ok := readBtrfsCreationTime(filepath.Join(heldPath(dir), de.Name())); ok {
 			return at
 		}
-		if out, _, code, err := runTool(ctx, "btrfs", []string{"subvolume", "show", path}, ""); err == nil && code == 0 {
+		if out, _, code, err := runToolHeld(ctx, "btrfs", []string{"subvolume", "show", filepath.Join(heldArg(0), de.Name())}, "", dir); err == nil && code == 0 {
 			if at, ok := parseBtrfsCreationTime(out); ok {
 				return at
 			}

@@ -272,27 +272,25 @@ func insideRealRoots(roots []string, realPath string) bool {
 	return false
 }
 
-// resolveDirInsideRoots resolves every symlink in dir, including the last
-// component, and requires the result to be a directory inside roots.
-func resolveDirInsideRoots(roots []string, dir string) (string, error) {
+// openDirInsideRoots resolves every symlink in dir, including the last
+// component, requires the result to be a directory inside roots, and holds
+// that directory open. The file's name is the resolved path.
+func openDirInsideRoots(roots []string, dir string) (*os.File, error) {
 	if err := domain.ValidateAbsPath(dir); err != nil {
-		return "", err
+		return nil, err
 	}
 	real, err := filepath.EvalSymlinks(dir)
 	if err != nil {
-		return "", fmt.Errorf("resolve %s: %w", dir, err)
+		return nil, fmt.Errorf("resolve %s: %w", dir, err)
 	}
 	if !insideRealRoots(roots, real) {
-		return "", fmt.Errorf("%s is outside allowed share roots", dir)
+		return nil, fmt.Errorf("%s is outside allowed share roots", dir)
 	}
-	fi, err := os.Stat(real)
-	if err != nil {
-		return "", err
+	held, err := holdDir(real, real)
+	if errors.Is(err, unix.ENOTDIR) {
+		return nil, fmt.Errorf("%s is not a directory", dir)
 	}
-	if !fi.IsDir() {
-		return "", fmt.Errorf("%s is not a directory", dir)
-	}
-	return real, nil
+	return held, err
 }
 
 // openSnapshotRoot opens <sharePath>/.zfs/snapshot/<snapName> (ZFS) or
@@ -303,11 +301,12 @@ func openSnapshotRoot(roots []string, sharePath, snapName string) (*os.Root, err
 	if !domain.SnapNameRe.MatchString(snapName) {
 		return nil, fmt.Errorf("invalid snapshot name %q", snapName)
 	}
-	shareReal, err := resolveDirInsideRoots(roots, sharePath)
+	held, err := openDirInsideRoots(roots, sharePath)
 	if err != nil {
 		return nil, err
 	}
-	share, err := os.OpenRoot(shareReal)
+	defer held.Close()
+	share, err := openHeldRoot(held)
 	if err != nil {
 		return nil, err
 	}
@@ -420,10 +419,11 @@ func (h *LinuxHost) RestoreSnapshotFile(_ context.Context, roots []string, share
 	if destDir == "" {
 		destDir = sharePath
 	}
-	destReal, err := resolveDirInsideRoots(roots, destDir)
+	destHeld, err := openDirInsideRoots(roots, destDir)
 	if err != nil {
 		return "", err
 	}
+	defer destHeld.Close()
 	snap, err := openSnapshotRoot(roots, sharePath, snapName)
 	if err != nil {
 		return "", err
@@ -437,7 +437,7 @@ func (h *LinuxHost) RestoreSnapshotFile(_ context.Context, roots []string, share
 		return "", fmt.Errorf("cannot restore special file %q", cleanRel)
 	}
 
-	dest, err := os.OpenRoot(destReal)
+	dest, err := openHeldRoot(destHeld)
 	if err != nil {
 		return "", err
 	}
@@ -450,8 +450,14 @@ func (h *LinuxHost) RestoreSnapshotFile(_ context.Context, roots []string, share
 	if err := dest.Mkdir(dirName, 0o700); err != nil {
 		return "", err
 	}
-	cleanup := func() { _ = os.RemoveAll(filepath.Join(destReal, dirName)) }
-	out, err := dest.OpenRoot(dirName)
+	cleanup := func() { _ = dest.RemoveAll(dirName) }
+	outHeld, err := holdSubdir(destHeld, dirName)
+	if err != nil {
+		cleanup()
+		return "", err
+	}
+	defer outHeld.Close()
+	out, err := openHeldRoot(outHeld)
 	if err != nil {
 		cleanup()
 		return "", err
@@ -468,14 +474,14 @@ func (h *LinuxHost) RestoreSnapshotFile(_ context.Context, roots []string, share
 		// The restore directory takes the owner of the directory it sits in.
 		var destInfo os.FileInfo
 		if destInfo, err = dest.Stat("."); err == nil {
-			err = setDirAttrs(dest, dirName, 0o755, destInfo, false)
+			err = setDirAttrs(out, ".", 0o755, destInfo, false)
 		}
 	}
 	if err != nil {
 		cleanup()
 		return "", err
 	}
-	return filepath.Join(destReal, dirName, base), nil
+	return filepath.Join(outHeld.Name(), base), nil
 }
 
 // copyFileBetweenRoots copies the regular file srcName in src to the new file
