@@ -40,3 +40,22 @@ for (const setup of [false, true]) {
     }
   });
 }
+
+test('a dropped session request retries on its own', async ({ page }) => {
+  await page.route('**/api/v1/session', (route) => route.abort(), { times: 1 });
+  await page.goto('/');
+  await expect(page.locator('.notice.bad')).toBeVisible();
+  await expect(page.getByLabel('Password', { exact: true })).toBeVisible({ timeout: 10_000 });
+});
+
+test('a failed sign-out reports the error and can be retried', async ({ page }) => {
+  await page.goto('/');
+  await page.getByLabel('Password', { exact: true }).fill('dev-password');
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
+  await page.route('**/api/v1/auth/logout', (route) => route.abort(), { times: 1 });
+  const button = page.getByRole('button', { name: 'Sign out', exact: true });
+  await button.click();
+  await expect(page.locator('.toast.bad')).toBeVisible();
+  await button.click();
+  await expect(page.getByLabel('Password', { exact: true })).toBeVisible();
+});

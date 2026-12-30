@@ -247,7 +247,7 @@
 
   async function checkSession() {
     const wasAuthenticated = Boolean(session?.authenticated);
-    const res = await api.GET('/api/v1/session');
+    const res = await api.GET('/api/v1/session').catch(requestError);
     if (res.error && !session) {
       connectErr = apiErr(res.error);
       setTimeout(checkSession, 5000);
@@ -366,7 +366,13 @@
       // Nothing kept, nothing to remove.
     }
     if (!(await confirmDiscard())) return;
-    await api.POST('/api/v1/auth/logout');
+    const res = await api.POST('/api/v1/auth/logout').catch(requestError);
+    if (res.error) {
+      toast.err(apiErr(res.error));
+      return;
+    }
+    session = null;
+    connectErr = '';
     resetSessionUI(true);
     await checkSession();
   }
