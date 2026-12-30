@@ -617,3 +617,18 @@ func TestApplyUnmountsAChangedMountThatDoesNotAnswer(t *testing.T) {
 		}
 	}
 }
+
+func TestEmptySignOnRulesReapply(t *testing.T) {
+	st, host := openTestStore(t), driver.NewMock()
+	decl := DeclarativeFile{Version: 1, Config: &domain.SystemConfig{OIDC: &domain.OIDCConfig{
+		AdminGroups: []string{}, AdminEmails: []string{}, AdminSubjects: []string{},
+		ViewerGroups: []string{}, ViewerEmails: []string{}, ViewerSubjects: []string{},
+		MemberGroups: []string{}, MemberEmails: []string{}, MemberSubjects: []string{},
+	}}}
+	for _, wantChange := range []bool{true, false} {
+		sum, err := Apply(t.Context(), st, host, decl)
+		if err != nil || sum.ConfigUpdated != wantChange {
+			t.Fatalf("want config change %t, got %+v, %v", wantChange, sum, err)
+		}
+	}
+}

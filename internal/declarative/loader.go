@@ -694,9 +694,16 @@ func mergeSystemConfig(cur domain.SystemConfig, decl *domain.SystemConfig) domai
 	}
 	if decl.OIDC != nil {
 		oidcCopy := *decl.OIDC
-		if decl.OIDC.AdminGroups != nil {
-			oidcCopy.AdminGroups = append([]string(nil), decl.OIDC.AdminGroups...)
-		}
+		// Empty rule lists are omitted when the settings are saved.
+		oidcCopy.AdminGroups = append([]string(nil), decl.OIDC.AdminGroups...)
+		oidcCopy.AdminEmails = append([]string(nil), decl.OIDC.AdminEmails...)
+		oidcCopy.AdminSubjects = append([]string(nil), decl.OIDC.AdminSubjects...)
+		oidcCopy.ViewerGroups = append([]string(nil), decl.OIDC.ViewerGroups...)
+		oidcCopy.ViewerEmails = append([]string(nil), decl.OIDC.ViewerEmails...)
+		oidcCopy.ViewerSubjects = append([]string(nil), decl.OIDC.ViewerSubjects...)
+		oidcCopy.MemberGroups = append([]string(nil), decl.OIDC.MemberGroups...)
+		oidcCopy.MemberEmails = append([]string(nil), decl.OIDC.MemberEmails...)
+		oidcCopy.MemberSubjects = append([]string(nil), decl.OIDC.MemberSubjects...)
 		// Preserve HasSecret status computed from encrypted SQLite secrets.
 		if cur.OIDC != nil {
 			oidcCopy.HasSecret = cur.OIDC.HasSecret
