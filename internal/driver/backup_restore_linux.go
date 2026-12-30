@@ -167,6 +167,12 @@ func makeRestoreFolder(dest *os.File, prefix string) (*os.File, error) {
 		}
 	}
 	if err == nil {
+		if before.Mode&0o077 != 0 {
+			// Not the mode it was made with: a disk without modes, or an older
+			// folder of root's that others may write to. Close it before
+			// looking whether it is empty.
+			_ = unix.Fchmod(fd, before.Mode&0o7700)
+		}
 		if _, rerr := work.Readdirnames(1); !errors.Is(rerr, io.EOF) {
 			err = cmp.Or(rerr, errRestoreFolderSwapped)
 		}

@@ -382,3 +382,29 @@ func TestRestoreRefusesAFolderPutInPlaceOfItsOwn(t *testing.T) {
 		})
 	}
 }
+
+// An empty folder that belongs to root and is open to others passes for the
+// new one. Nobody else may write to it while root restores into it.
+func TestRestoreClosesAnOpenFolderPutInPlaceOfItsOwn(t *testing.T) {
+	s := newRestoreSwap(t, "", "team", "a")
+	holdHook(t, func(path string) {
+		if strings.Contains(path, "diskyard-restore-") {
+			if err := errors.Join(os.Rename(path, path+".gone"), os.Mkdir(path, 0o700), os.Chmod(path, 0o777)); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	dest, _, err := NewLinux().holdRestoreDest(s.dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dest.Close()
+	work, err := makeRestoreFolder(dest, "diskyard-restore-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer work.Close()
+	if fi, err := work.Stat(); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Errorf("the folder is open to others: %v %v", fi.Mode(), err)
+	}
+}

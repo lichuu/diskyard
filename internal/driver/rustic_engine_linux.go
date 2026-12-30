@@ -989,8 +989,8 @@ func (r *rusticRepo) Restore(ctx context.Context, snapshot, p string, target *os
 }
 
 // applyRusticMeta gives folder dir, the heldPath of one or a path without
-// links, the owner, mode and times n has in the snapshot. The mode in Rustic's listing is Go's os.FileMode, as restic
-// stores it.
+// links, the owner, mode and times n has in the snapshot. The mode in Rustic's
+// listing is Go's os.FileMode, as restic stores it.
 func applyRusticMeta(dir string, n rusticNode) error {
 	if n.UID != nil && n.GID != nil {
 		if err := os.Chown(dir, *n.UID, *n.GID); err != nil {
