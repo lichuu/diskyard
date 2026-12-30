@@ -77,7 +77,7 @@ exit 1
 	saved := toolDirs
 	toolDirs = []string{bin}
 	t.Cleanup(func() { toolDirs = saved })
-	standInDestroy(t)
+	standInKernel(t)
 }
 
 // swapCases are the folders on the way to a share's snapshots that somebody

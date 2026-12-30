@@ -96,28 +96,87 @@ type btrfsVolArgs struct {
 	name [4088]byte
 }
 
-// btrfsSnapDestroy is BTRFS_IOC_SNAP_DESTROY, _IOW(0x94, 15, ...).
-const btrfsSnapDestroy = 1<<30 | unsafe.Sizeof(btrfsVolArgs{})<<16 | 0x94<<8 | 15
+// btrfsVolArgsV2 is struct btrfs_ioctl_vol_args_v2.
+type btrfsVolArgsV2 struct {
+	fd             int64
+	transid, flags uint64
+	unused         [4]uint64
+	name           [4040]byte
+}
 
-// destroySubvolume removes the subvolume name in the held folder dir. It asks
-// the kernel, as `btrfs subvolume delete` does, because that command first
-// turns the path it is given into a real one and then follows links in it.
-// A variable so tests can stand in for the kernel.
-var destroySubvolume = func(dir *os.File, name string) error {
+const (
+	// btrfsSnapDestroy is BTRFS_IOC_SNAP_DESTROY, _IOW(0x94, 15, ...).
+	btrfsSnapDestroy = 1<<30 | unsafe.Sizeof(btrfsVolArgs{})<<16 | 0x94<<8 | 15
+	// btrfsSnapCreateV2 is BTRFS_IOC_SNAP_CREATE_V2, _IOW(0x94, 23, ...).
+	btrfsSnapCreateV2 = 1<<30 | unsafe.Sizeof(btrfsVolArgsV2{})<<16 | 0x94<<8 | 23
+	// btrfsSubvolReadonly is BTRFS_SUBVOL_RDONLY.
+	btrfsSubvolReadonly = 1 << 1
+	// btrfsSubvolInode is the inode number of every subvolume's top folder.
+	btrfsSubvolInode = 256
+)
+
+var errNotSubvolume = errors.New("not a Btrfs subvolume")
+
+// btrfsIoctl asks the kernel to work on a name in the held folder dir.
+func btrfsIoctl(dir *os.File, req uintptr, args unsafe.Pointer) error {
+	_, _, errno := unix.Syscall(unix.SYS_IOCTL, dir.Fd(), req, uintptr(args))
+	switch errno {
+	case 0:
+		return nil
+	case unix.EINVAL:
+		return errNotSubvolume
+	}
+	return errno
+}
+
+func wantBtrfs(dir *os.File) error {
 	var fs unix.Statfs_t
 	if err := unix.Fstatfs(int(dir.Fd()), &fs); err != nil {
 		return err
 	}
 	if fs.Type != unix.BTRFS_SUPER_MAGIC {
-		return errors.New("not a btrfs filesystem")
-	}
-	var args btrfsVolArgs
-	if len(name) >= len(args.name) {
-		return unix.ENAMETOOLONG
-	}
-	copy(args.name[:], name)
-	if _, _, errno := unix.Syscall(unix.SYS_IOCTL, dir.Fd(), btrfsSnapDestroy, uintptr(unsafe.Pointer(&args))); errno != 0 {
-		return errno
+		return errors.New("not a Btrfs filesystem")
 	}
 	return nil
 }
+
+// Snapshots in a held folder are made and removed by the kernel, as the btrfs
+// command has it do, because that command takes paths: it first turns the one
+// to delete into a real path and then follows links in it, and it puts a new
+// snapshot inside a folder that has the name already, or that a link of that
+// name leads to. Variables so tests can stand in for the kernel.
+var (
+	// destroySubvolume removes the subvolume name in dir.
+	destroySubvolume = func(dir *os.File, name string) error {
+		var args btrfsVolArgs
+		if len(name) >= len(args.name) {
+			return unix.ENAMETOOLONG
+		}
+		if err := wantBtrfs(dir); err != nil {
+			return err
+		}
+		copy(args.name[:], name)
+		return btrfsIoctl(dir, btrfsSnapDestroy, unsafe.Pointer(&args))
+	}
+
+	// snapshotSubvolume makes the read-only snapshot name of share in dir.
+	snapshotSubvolume = func(share, dir *os.File, name string) error {
+		args := btrfsVolArgsV2{fd: int64(share.Fd()), flags: btrfsSubvolReadonly}
+		if len(name) >= len(args.name) {
+			return unix.ENAMETOOLONG
+		}
+		if err := wantBtrfs(share); err != nil {
+			return err
+		}
+		// Older kernels snapshot the subvolume a plain folder is in.
+		var st unix.Stat_t
+		if err := unix.Fstat(int(share.Fd()), &st); err != nil {
+			return err
+		}
+		if st.Ino != btrfsSubvolInode {
+			return errNotSubvolume
+		}
+		copy(args.name[:], name)
+		return btrfsIoctl(dir, btrfsSnapCreateV2, unsafe.Pointer(&args))
+	}
+)

@@ -9,12 +9,15 @@ package driver
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestRealBtrfsReplicationIntoAHeldFolder(t *testing.T) {
@@ -88,6 +91,38 @@ func TestRealBtrfsReplicationIntoAHeldFolder(t *testing.T) {
 		t.Errorf("deleting the link changed the copy: %q", got)
 	}
 	if err := os.Remove(filepath.Join(snaps, "link")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Nor is anything made where a link or a folder has the name already.
+	inside := filepath.Join(base, "inside")
+	if err := errors.Join(os.Mkdir(inside, 0o755), os.Mkdir(filepath.Join(snaps, "folder"), 0o755), os.Symlink(inside, filepath.Join(snaps, "link"))); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"folder", "link"} {
+		if _, err := h.CreateSnapshot(ctx, "docs", share, name); !errors.Is(err, os.ErrExist) {
+			t.Errorf("a snapshot named like a %s: %v", name, err)
+		}
+		if got := names(filepath.Join(snaps, name)); len(got) != 0 {
+			t.Errorf("made in the %s: %q", name, got)
+		}
+	}
+	if err := h.DeleteSnapshot(ctx, "docs", share, "folder"); !errors.Is(err, errNotSubvolume) {
+		t.Errorf("a folder was deleted as a snapshot: %v", err)
+	}
+	if err := errors.Join(os.Remove(filepath.Join(snaps, "folder")), os.Remove(filepath.Join(snaps, "link"))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.CreateSnapshot(ctx, "inside", inside, "s1"); !errors.Is(err, errNotSubvolume) {
+		t.Errorf("a snapshot of a plain folder: %v", err)
+	}
+	if _, err := h.CreateSnapshot(ctx, "docs", share, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(snaps, "s1/new"), nil, 0o644); !errors.Is(err, unix.EROFS) {
+		t.Errorf("writing into a snapshot: %v", err)
+	}
+	if err := h.DeleteSnapshot(ctx, "docs", share, "s1"); err != nil {
 		t.Fatal(err)
 	}
 

@@ -20,29 +20,35 @@ func heldForTest(t *testing.T, dir string) *os.File {
 	return f
 }
 
-// standInDestroy lets the test's btrfs command remove subvolumes in place of
-// the kernel, in the folder the kernel would be given.
-func standInDestroy(t *testing.T) {
+// standInKernel lets the test's btrfs command make and remove subvolumes in
+// place of the kernel, in the folders the kernel would be given.
+func standInKernel(t *testing.T) {
 	t.Helper()
-	saved := destroySubvolume
-	t.Cleanup(func() { destroySubvolume = saved })
-	destroySubvolume = func(dir *os.File, name string) error {
-		_, stderr, code, err := runToolHeld(context.Background(), "btrfs", []string{"subvolume", "delete", filepath.Join(heldArg(0), name)}, "", dir)
+	destroy, snapshot := destroySubvolume, snapshotSubvolume
+	t.Cleanup(func() { destroySubvolume, snapshotSubvolume = destroy, snapshot })
+	run := func(args []string, held ...*os.File) error {
+		_, stderr, code, err := runToolHeld(context.Background(), "btrfs", args, "", held...)
 		if err == nil && code != 0 {
 			err = errors.New(stderr)
 		}
 		return err
 	}
+	destroySubvolume = func(dir *os.File, name string) error {
+		return run([]string{"subvolume", "delete", filepath.Join(heldArg(0), name)}, dir)
+	}
+	snapshotSubvolume = func(share, dir *os.File, name string) error {
+		return run([]string{"subvolume", "snapshot", "-r", heldArg(0), filepath.Join(heldArg(1), name)}, share, dir)
+	}
 }
 
-func TestBtrfsSnapDestroyNumber(t *testing.T) {
-	if btrfsSnapDestroy != 0x5000940f {
-		t.Fatalf("ioctl number %#x, want 0x5000940f", uint(btrfsSnapDestroy))
+func TestBtrfsIoctlNumbers(t *testing.T) {
+	if btrfsSnapDestroy != 0x5000940f || btrfsSnapCreateV2 != 0x50009417 {
+		t.Fatalf("ioctl numbers %#x and %#x, want 0x5000940f and 0x50009417", uint(btrfsSnapDestroy), uint(btrfsSnapCreateV2))
 	}
 }
 
 // A folder that is not on Btrfs is left alone, and the message names it.
-func TestDeleteSnapshotOffBtrfs(t *testing.T) {
+func TestSnapshotsOffBtrfs(t *testing.T) {
 	share := t.TempDir()
 	snap := filepath.Join(share, ".snapshots", "s1")
 	if err := os.MkdirAll(snap, 0o755); err != nil {
@@ -52,6 +58,9 @@ func TestDeleteSnapshotOffBtrfs(t *testing.T) {
 		t.Fatal("removed a subvolume that is not there")
 	}
 	fakeTool(t, "btrfs", "exit 0")
+	if _, err := NewLinux().CreateSnapshot(context.Background(), "share", share, "s2"); err == nil || !strings.Contains(err.Error(), "not a Btrfs filesystem") {
+		t.Fatalf("CreateSnapshot: %v", err)
+	}
 	err := NewLinux().DeleteSnapshot(context.Background(), "share", share, "s1")
 	if err == nil || !strings.Contains(err.Error(), snap) || strings.Contains(err.Error(), "/proc/") {
 		t.Fatalf("want an error that names %s, got %v", snap, err)
@@ -75,11 +84,10 @@ func fakeTool(t *testing.T, name, body string) {
 // What a command says about a held folder names the folder's own path.
 func TestHeldFolderNamesInMessages(t *testing.T) {
 	share := t.TempDir()
-	fakeTool(t, "btrfs", `echo "ERROR: cannot snapshot '$4' to '$5'" >&2; exit 1`)
-	_, err := NewLinux().CreateSnapshot(context.Background(), "share", share, "s1")
-	want := "ERROR: cannot snapshot '" + share + "' to '" + filepath.Join(share, ".snapshots", "s1") + "'"
-	if err == nil || !strings.Contains(err.Error(), want) {
-		t.Fatalf("got %v, want %s", err, want)
+	fakeTool(t, "btrfs", `echo "ERROR: cannot show '$3'" >&2; exit 1`)
+	_, stderr, _, _ := runToolHeld(context.Background(), "btrfs", []string{"subvolume", "show", filepath.Join(heldArg(0), "s1")}, "", heldForTest(t, share))
+	if want := "ERROR: cannot show '" + filepath.Join(share, "s1") + "'\n"; stderr != want {
+		t.Fatalf("got %q, want %q", stderr, want)
 	}
 
 	var out bytes.Buffer

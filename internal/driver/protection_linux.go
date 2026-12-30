@@ -701,9 +701,8 @@ func (h *LinuxHost) CreateSnapshot(ctx context.Context, shareName, sharePath, sn
 		}
 		defer share.Close()
 		defer snapDir.Close()
-		_, stderr, code, err := snapshotHeldSubvolume(ctx, share, snapDir, snapName)
-		if err != nil || code != 0 {
-			return domain.Snapshot{}, fmt.Errorf("btrfs snapshot: %s %v", strings.TrimSpace(stderr), err)
+		if err := snapshotSubvolume(share, snapDir, snapName); err != nil {
+			return domain.Snapshot{}, fmt.Errorf("btrfs snapshot of %s to %s: %w", sharePath, filepath.Join(snapDir.Name(), snapName), err)
 		}
 		return domain.Snapshot{Name: snapName, Share: shareName, Backend: "btrfs", CreatedAt: time.Now().UTC().Format(time.RFC3339)}, nil
 	}
@@ -1434,11 +1433,6 @@ func (h *LinuxHost) btrfsSnapDir(sharePath string, create bool) (share, snapDir 
 	return share, snapDir, nil
 }
 
-// snapshotHeldSubvolume makes the read-only snapshot name of share in snapDir.
-func snapshotHeldSubvolume(ctx context.Context, share, snapDir *os.File, name string) (string, string, int, error) {
-	return runToolHeld(ctx, "btrfs", []string{"subvolume", "snapshot", "-r", heldArg(0), filepath.Join(heldArg(1), name)}, "", share, snapDir)
-}
-
 // holdBtrfsTarget opens the folder a local replication copies to and makes
 // what is missing of its path.
 func (h *LinuxHost) holdBtrfsTarget(dir string) (*os.File, error) {
@@ -1477,8 +1471,8 @@ func (h *LinuxHost) runBtrfsReplication(ctx context.Context, jobID, sharePath, t
 	}
 	snapName := stem + time.Now().UTC().Format(domain.SnapTimeLayout)
 	snapPath := filepath.Join(snapDir.Name(), snapName)
-	if _, stderr, code, err := snapshotHeldSubvolume(ctx, share, snapDir, snapName); err != nil || code != 0 {
-		return "", fmt.Errorf("btrfs snapshot %s: %s %v", snapPath, strings.TrimSpace(stderr), err)
+	if err := snapshotSubvolume(share, snapDir, snapName); err != nil {
+		return "", fmt.Errorf("btrfs snapshot of %s to %s: %w", sharePath, snapPath, err)
 	}
 	_, _ = fmt.Fprintf(logOut, "Created read-only Btrfs snapshot %s for replication to %s\n", snapPath, targetDir)
 
