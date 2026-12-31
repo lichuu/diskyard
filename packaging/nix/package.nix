@@ -23,7 +23,7 @@ let
 
   # Hash of the complete npm dependency cache built directly from
   # ui/package.json + ui/package-lock.json.
-  uiNpmDepsHash = "sha256-kotNbGEOub5Q8szhC/7enPw7OKukZiVcJqT55mJYdH8=";
+  uiNpmDepsHash = "sha256-sSsp+xDJWsr5Jwpek1912yeGnl12LYyUyWAzbwU17gg=";
 
   # Fixed, immutable Nix store tool directory compiled into the Nix-built
   # diskyard and diskyardd binaries as a fallback after /run/current-system/sw/bin.
