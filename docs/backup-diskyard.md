@@ -42,6 +42,8 @@ sudo chmod 644 /etc/diskyard/agent.json
 sudo systemctl start diskyardd diskyard-web
 ```
 
+Accounts come back with their passwords. If password sign-in was off and the single sign-on provider is gone too, see [When the provider is down](sso.md#when-the-provider-is-down).
+
 Share users and their Samba passwords are not in the backup: they are accounts of the old server. Add each one again under **Shares → Share users** with the same name, then write the shares:
 
 ```bash

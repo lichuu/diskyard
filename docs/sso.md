@@ -53,4 +53,18 @@ Everyone who signed in with single sign-on is listed under **System → Accounts
 
 ## When the provider is down
 
-With password sign-in on, local accounts still work. With **Disable password sign-in** on, nobody can sign in until the provider answers again: no command turns password sign-in back on. Keep password sign-in on, or a working admin rule and provider, before you turn it off.
+With password sign-in on, local accounts still work. With **Disable password sign-in** on, nobody can sign in until the provider answers again. The same goes for a server rebuilt from a backup while the provider is still missing.
+
+To turn password sign-in back on, set a password for `admin` on the server and change the setting with a temporary API key. Put the address from `DISKYARD_LISTEN` in `URL`:
+
+```bash
+URL=http://127.0.0.1:8480
+systemd-ask-password 'New password' | sudo -u _diskyard diskyard passwd
+KEY=$(sudo -u _diskyard diskyard key add way-in --scopes admin --json | jq -r .token)
+curl -s -H "Authorization: Bearer $KEY" $URL/api/v1/config |
+  jq '{config: (.oidc.disablePassword = false)}' |
+  curl -sS --fail-with-body -X PUT -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' -d @- $URL/api/v1/config
+sudo -u _diskyard diskyard key rm way-in
+```
+
+Single sign-on stays set up. If the console has no HTTPS address at that moment, see [Plain HTTP on a trusted network](https.md#plain-http-on-a-trusted-network).
