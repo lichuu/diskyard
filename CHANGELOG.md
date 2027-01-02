@@ -3,6 +3,132 @@
 Each release has a section here. The release workflow publishes the section
 of the version it builds as the release notes.
 
+## 2.3.2
+
+This version brings fixes only.
+
+### Worth knowing before you upgrade
+
+- **Restores over the original** could move a disk or dataset that is mounted
+  inside the folder to the copy that is kept, and put the restored files on
+  the disk around it. Such a restore is refused now. Until you upgrade, do not
+  restore over a folder that has something mounted inside.
+- **A single folder restored from a Rustic backup** lost its access list (ACL)
+  and took over the one of the folder above it. If you restored one with an
+  earlier version, check who can open it.
+- **The audit log** may hold keys that earlier versions wrote there, and
+  viewers can read it. Search it for `invalid pingUrl` (the key of a ping
+  address) and `oidc token exchange` (the client secret of single sign-on),
+  and replace what you find.
+
+### Backups and jobs
+
+- A pull with delete on emptied its copy when the disk on the other side was
+  new or missing: a folder with only `lost+found`, a recycle bin or excluded
+  files now counts as empty.
+- **Restore** over the original works on mergerfs and NFS. It failed there
+  after everything had been restored.
+- A restore ends once the disk has the files, and fails when the disk refused
+  them, before it touches the version that is there.
+- A cancel or a restart no longer cuts off the commands after a backup, which
+  left LVM snapshots mounted until the next run.
+- Jobs are scheduled anew after the machine slept or its clock was set. They
+  started late, and some ran twice.
+- A run keeps its result when the database is busy or its disk is full. It was
+  shown as interrupted.
+- Deleting a job deletes its password too, unless another job uses it or it is
+  the only copy of a repository's password.
+- Repository credentials can be saved over an empty value, and an impossible
+  file size no longer gives a negative repository size.
+- Report and ping addresses need a host name. A ping keeps the rest of its
+  address as it was typed, and a failure ping with `%2F` in its address
+  reaches the right check.
+- A stopped job leaves no rsync, rclone or other tool running behind it.
+
+### Storage
+
+- A storage plan does not start on another disk that has the same name by then.
+- The disks of a new RAID array or ZFS pool are read right before they are
+  used, and a pool is not erased when its devices cannot be checked.
+- Replacing a RAID disk works while a check runs, and is refused when the
+  array has no other copy to rebuild from.
+- A mirror or RAID of disks of different sizes can be created. The plan says
+  how much of each disk is used.
+- A disk removed from a mergerfs pool stays out when its `/etc/fstab` line
+  gives the branches modes, such as `/mnt/disk1=RW`.
+- A SnapRAID replacement disk that is too small is refused when the old folder
+  is on the system disk. A status that could not be read is no longer reported
+  as 0 errors.
+- NFS comes back after a plan or a restart of the helper in the middle of a
+  mount change, and keeps the old exports when a change is broken off.
+- When something is mounted over a parent folder, backups and folder moves no
+  longer take the covered disk for the one in use.
+- A remote mount can be removed while its server is switched off.
+- Changes to `/etc/fstab`, Samba and NFS files survive a power cut once they
+  are reported as done.
+
+### Folder rules
+
+- A drain, detach or activation waits for a move of the same rule. Side by
+  side they could leave files missing from the folder and its shares off.
+- Looking at a rule no longer stops the move that is under way.
+- A file or destination folder with `chattr +i` is left where it is as write
+  protected. It stopped every later move.
+- Files held open by a program whose first thread has ended are seen, and a
+  program that ends at the wrong moment no longer fails a move.
+- A disk swapped after the approval, or one mounted over the approved one, is
+  noticed. When Samba or NFS cannot say who is connected, no files are moved.
+- A plan for a rule that changed since is refused, also after a restart and
+  for AI assistants.
+- A share that lost its folder no longer blocks every other share change after
+  a move.
+
+### Shares and snapshots
+
+- Snapshots, restores, mounts and new share folders stay in the folder that
+  was checked. Someone who could rename folders in a share was able to lead
+  them elsewhere on the machine.
+- Taking someone's access away by restoring an older version of a share, or by
+  importing settings, disconnects them at once.
+- Deleting a share user runs to its end when the browser is closed, and is
+  refused while the shares cannot be read.
+- A very large age for a recycle bin removes nothing. It emptied the bin.
+- Restoring a folder from a snapshot keeps names that are not UTF-8.
+- Removing the last extra right of a folder takes effect.
+- A new ZFS share folder hides no files and takes over no other dataset.
+
+### Accounts and security
+
+- Passwords and keys in repository, storage, ping, alert and sign-on addresses
+  are hidden in many places that still showed them: jobs, logs, error messages
+  and the audit log.
+- Deleting an account or a key also ends its browser alerts and the approvals
+  of its assistants. A demotion takes effect for connected apps at once.
+- A refresh token presented twice leaves no access behind.
+- A single sign-on under way can no longer be pushed out by a flood of others.
+- When the database cannot be read, the console says so. It showed the sign-in
+  or the first-run page.
+- Failed changes are in the audit log too.
+
+### Console and assistants
+
+- On a slow or broken connection, forms stay filled in and ready to try again,
+  and a late answer no longer closes another form, goes to another folder or
+  puts an old list back.
+- A double click creates, sends or starts just one.
+- Saved settings can be read while the host applies a change.
+- AI assistants can use the tools that read, change or delete over the network
+  again. They worked only on the machine itself.
+- Alerts go to all devices at once, and one that does not answer holds up no
+  other.
+
+### Installation
+
+- The Debian package installs on Ubuntu 22.04.
+- A copy of Diskyard's settings that fails leaves the copy before it. When you
+  restore one, delete the old `-wal` and `-shm` files first: see
+  [Backing up Diskyard](docs/backup-diskyard.md).
+
 ## 2.3.1
 
 ### Storage
