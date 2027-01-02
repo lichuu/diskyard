@@ -1,0 +1,49 @@
+#!/bin/sh
+# Rebuilds Diskyard on an empty VM from a real backup, and checks the result.
+# The repository is only read. See SKILL.md.
+#
+#   DISKYARD_TRIAL_PVE=root@your-pve-host .claude/skills/practice-restore/practice FOLDER... < LOGIN
+#
+# FOLDER: a folder that is in the backup, better a small one in a share.
+# LOGIN: the repository's address, password and keys, as VARIABLE=value lines
+# for restic (RESTIC_REPOSITORY, RESTIC_PASSWORD, AWS_ACCESS_KEY_ID, ...).
+#
+# Optional: DISKYARD_RESTORE_NAS=root@your-nas (compare with the live server),
+# DISKYARD_RESTORE_VERSION (default: the newest release tag here),
+# DISKYARD_TRIAL_KEEP=1 (leave the VM, without network; destroy it yourself).
+set -eu
+export LC_ALL=C
+: "${DISKYARD_TRIAL_PVE:?set DISKYARD_TRIAL_PVE=root@your-pve-host}"
+[ $# -gt 0 ] && [ ! -t 0 ] || { sed -n '5,8p' "$0" >&2; exit 2; }
+here=$(cd "$(dirname "$0")" && pwd)
+cd "$here/../../.."
+version=${DISKYARD_RESTORE_VERSION:-$(git describe --tags --abbrev=0 --match 'v[0-9]*' | sed 's/^v//')}
+host=$DISKYARD_TRIAL_PVE
+dir=/root/diskyard-practice
+out=.dev/practice-restore
+quote() { for a in "$@"; do printf " '%s'" "$(printf %s "$a" | sed "s/'/'\\\\''/g")"; done; }
+
+mkdir -p "$out"
+ssh -o BatchMode=yes "$host" "mkdir -p -m 700 $dir && rm -rf $dir/out" < /dev/null
+scp -q "$here/vm.sh" "$here/rebuild.sh" "$host:$dir/"
+rc=0
+ssh -o BatchMode=yes "$host" "DISKYARD_TRIAL_KEEP=${DISKYARD_TRIAL_KEEP:-0} bash $dir/vm.sh 9101 $version$(quote "$@")" > "$out/log" 2>&1 || rc=$?
+grep -E '^===|^ok|^FAIL|^SKIP|^      |^vm ' "$out/log" || tail -20 "$out/log"
+
+if [ -n "${DISKYARD_RESTORE_NAS:-}" ]; then
+	echo "=== beside the live server"
+	scp -qr "$host:$dir/out/." "$out/" < /dev/null
+	ssh -o BatchMode=yes "$DISKYARD_RESTORE_NAS" "bash -s live$(quote "$@")" < "$here/rebuild.sh" > "$out/live"
+	for part in shares jobs files; do
+		sed -n "s/^$part	//p" "$out/live" | sort > "$out/live.$part"
+		n=$(wc -l < "$out/$part")
+		if [ "$n" -gt 0 ] && cmp -s "$out/$part" "$out/live.$part"; then echo "ok    the same $part as now: $n"
+		else
+			echo "FAIL  the same $part as now (right, if they changed after the backup was made)"
+			diff "$out/$part" "$out/live.$part" | grep '^[<>]' | head -12 | sed 's/^/      /'; rc=1
+		fi
+	done
+fi
+ssh -o BatchMode=yes "$host" "rm -rf $dir" < /dev/null
+echo "full log: $out/log"
+[ "$rc" -eq 0 ] && echo "##### the backup brings Diskyard back" || { echo "##### FAILED"; exit 1; }
