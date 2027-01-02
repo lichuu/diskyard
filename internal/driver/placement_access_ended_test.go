@@ -183,3 +183,87 @@ func TestAccessWhileProgramsEnd(t *testing.T) {
 		<-done
 	}
 }
+
+// A thread can end after its mounts were listed and before the branches of a
+// merged view among them are read through it.
+func TestAccessViewOfAThreadThatEnds(t *testing.T) {
+	const running, zombie = "7 (a) S 1 7 7 0 -1 0\n", "7 (a) Z 1 7 7 0 -1 0\n"
+	target := t.TempDir()
+	view := "3 1 0:9 / /srv/view rw - fuse.mergerfs placement-pl_1 rw\n"
+	bind := "2 1 " + deviceString(target) + " " + target + " /inside rw - ext4 /dev/sdb1 rw\n"
+	// setup has one running thread for each of threads; branches gets the name of the one asked through.
+	setup := func(t *testing.T, mounts string, branches func(proc, thread string) ([]string, error), threads ...string) AccessObserver {
+		proc, sys := newAccessFixture(t)
+		coverMountinfo(t, proc, target)
+		for _, thread := range threads {
+			fakePid(t, proc, thread, map[string]string{"stat": running, "mountinfo": coverLine(target) + mounts}, nil)
+		}
+		o := testObserver(proc, sys, stubRun(map[string]string{"testparm": "[global]\n", "exportfs": ""}))
+		o.Branches = func(at string) ([]string, error) {
+			thread, ok := strings.CutSuffix(strings.TrimPrefix(at, proc+"/"), "/root/srv/view")
+			if !ok {
+				t.Errorf("asked at %s", at)
+			}
+			return branches(proc, thread)
+		}
+		return o
+	}
+
+	t.Run("all of it ended", func(t *testing.T) {
+		for _, gone := range []error{unix.ENOENT, unix.ESRCH} {
+			r := setup(t, view, func(proc, thread string) ([]string, error) {
+				mustOK(t, os.RemoveAll(filepath.Join(proc, thread)))
+				return nil, gone
+			}, "7").Check(t, target)
+			if r.Mounts.Status != AccessClear {
+				t.Errorf("%v: %+v", gone, r.Mounts)
+			}
+		}
+	})
+	t.Run("another thread goes on", func(t *testing.T) {
+		r := setup(t, bind+view, func(proc, thread string) ([]string, error) {
+			if thread == "7/task/8" {
+				return []string{target}, nil
+			}
+			for _, first := range []string{"7", "7/task/7"} {
+				mustOK(t, os.WriteFile(filepath.Join(proc, first, "stat"), []byte(zombie), 0o644))
+			}
+			return nil, unix.ENOENT
+		}, "7", "7/task/7", "7/task/8").Check(t, target)
+		if item := requireItem(t, r.Mounts, "mergerfs_view", "/srv/view"); item.PID != 7 {
+			t.Errorf("want pid 7, got %+v", item)
+		}
+		requireItem(t, r.Mounts, "container_mount", "/inside")
+		if len(r.Mounts.Items) != 2 || len(r.Mounts.Notes) != 0 {
+			t.Errorf("want each mount once and no gap: %+v", r.Mounts)
+		}
+	})
+	t.Run("running, unreadable", func(t *testing.T) {
+		for _, pids := range [][]string{{"8"}, {"7", "8"}} { // 7 ends
+			r := setup(t, view, func(proc, thread string) ([]string, error) {
+				if thread == "7" {
+					mustOK(t, os.RemoveAll(filepath.Join(proc, thread)))
+				}
+				return nil, unix.ENOENT
+			}, pids...).Check(t, target)
+			if r.Mounts.Status != AccessUnknown || len(r.Mounts.Notes) != 1 || !strings.Contains(r.Mounts.Reason, "/srv/view") {
+				t.Errorf("%v: want one gap, got %+v", pids, r.Mounts)
+			}
+		}
+	})
+	t.Run("one thread after another ends", func(t *testing.T) {
+		last := 7
+		r := setup(t, view, func(proc, thread string) ([]string, error) {
+			if last++; last > 1000 {
+				t.Fatal("no end")
+			}
+			fakePid(t, proc, "7/task/"+strconv.Itoa(last), map[string]string{"stat": running, "mountinfo": view}, nil)
+			mustOK(t, os.WriteFile(filepath.Join(proc, thread, "stat"), []byte(zombie), 0o644))
+			mustOK(t, os.WriteFile(filepath.Join(proc, "7/task/7/stat"), []byte(zombie), 0o644))
+			return nil, unix.ENOENT
+		}, "7", "7/task/7").Check(t, target)
+		if r.Mounts.Status != AccessUnknown {
+			t.Errorf("want a gap, got %+v", r.Mounts)
+		}
+	})
+}

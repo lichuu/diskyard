@@ -411,7 +411,8 @@ func (o AccessObserver) scanMounts(ctx context.Context, r *AccessReport, host []
 	if readBranches == nil {
 		readBranches = mergerfsBranches
 	}
-	scan := func(mounts []accessMount, thread string, pid int, cmd string, inHost bool) {
+	// scan returns thread, or what threadOf names instead once thread has ended.
+	scan := func(mounts []accessMount, thread string, pid int, cmd string, inHost bool) string {
 		for _, m := range mounts {
 			var branches []string
 			branchesKnown := false
@@ -425,7 +426,13 @@ func (o AccessObserver) scanMounts(ctx context.Context, r *AccessReport, host []
 					at = filepath.Join(o.proc(thread, "root"), m.mountPoint)
 				}
 				var err error
-				if branches, err = readBranches(at); err == nil {
+				branches, err = readBranches(at)
+				if err != nil && !inHost {
+					if next := o.threadOf(strconv.Itoa(pid)); next != thread {
+						return next
+					}
+				}
+				if err == nil {
 					branchesKnown = true
 				} else if !strings.Contains(m.source, "/") && !seen["unread "+mountKey(m)] {
 					// Neither mergerfs nor the mount table names its branches.
@@ -453,6 +460,7 @@ func (o AccessObserver) scanMounts(ctx context.Context, r *AccessReport, host []
 				report(m, kind, pid, cmd, inHost)
 			}
 		}
+		return thread
 	}
 	scan(host, "", 0, "", true)
 	pids, err := os.ReadDir(o.ProcRoot)
@@ -464,17 +472,24 @@ func (o AccessObserver) scanMounts(ctx context.Context, r *AccessReport, host []
 		if ctx.Err() != nil || !isPid(e.Name()) {
 			continue
 		}
-		for thread := o.threadOf(e.Name()); thread != ""; {
-			mounts, err := parseAccessMounts(o.proc(thread, "mountinfo"))
-			if errors.Is(err, unix.EINVAL) { // it ended just now
-				if next := o.threadOf(e.Name()); next != thread {
-					thread = next
-					continue
-				}
+		thread := o.threadOf(e.Name())
+		for tries := 0; thread != ""; tries++ {
+			if tries == 10 {
+				c.note("pid %s: its threads end before their mounts are read", e.Name())
+				break
 			}
+			mounts, err := parseAccessMounts(o.proc(thread, "mountinfo"))
+			var next string
 			if err == nil {
-				scan(mounts, thread, mustAtoi(e.Name()), accessCommand(o.proc(thread)), false)
-			} else if alive(err) {
+				next = scan(mounts, thread, mustAtoi(e.Name()), accessCommand(o.proc(thread)), false)
+			} else {
+				next = o.threadOf(e.Name())
+			}
+			if next != thread { // it ended just now
+				thread = next
+				continue
+			}
+			if err != nil && alive(err) {
 				c.note("pid %s: cannot read mountinfo: %v", e.Name(), err)
 			}
 			break
